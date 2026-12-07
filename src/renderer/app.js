@@ -279,7 +279,7 @@ function render() {
   for (const t of S.tabs) ensureTerm(t.id);
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
-  if (window.Notes) Notes.show(S.activeTabId === NOTES);
+  if (window.Notes) { Notes.show(S.activeTabId === NOTES); Notes.refresh(); }
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
   else if (empty) empty.remove();
@@ -345,6 +345,8 @@ function renderTabs() {
 function notesTab() {
   const el = h('div', 'tab pinned notes' + (S.activeTabId === NOTES ? ' active' : ''));
   el.append(h('span', 'nm', '📝 Notes'));
+  const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
+  if (lp) { const b = h('span', 'nbadge', lp); b.title = lp + ' lesson(s) waiting in the Playbook'; el.append(b); }
   el.title = 'Notes (pinned) · Ctrl+Shift+N quick capture from anywhere';
   el.onclick = () => hq.activate(NOTES);
   return el;
@@ -372,8 +374,46 @@ function bucket(t, c) {
 }
 const BUCKETS = ['Needs you', 'Working', 'Waiting / idle', 'Done'];
 const openHist = new Set();
+let fbOpen = null; // { id, kind, text } while the manager writes feedback on a card
+function feedbackBox(t, c) {
+  const box = h('div', 'fb');
+  box.onclick = (e) => e.stopPropagation();
+  box.append(h('div', 'fbq', fbOpen.kind === 'up' ? '👍 What should the team keep doing?' : '👎 What should the team do differently next time?'));
+  const ta = h('textarea'); ta.rows = 3; ta.value = fbOpen.text || '';
+  ta.placeholder = fbOpen.kind === 'up' ? 'e.g. "Post a screenshot of the result with the summary."' : 'e.g. "Ask before changing the database schema."';
+  ta.oninput = () => { fbOpen.text = ta.value; };
+  const sc = h('select');
+  sc.append(new Option('All sessions', 'all'), new Option('Only project ' + base(t.cwd), 'project'));
+  const send = h('button', 'primary', 'Propose lesson');
+  const cancel = h('button', null, 'Cancel');
+  const close = () => { fbOpen = null; if (box.contains(document.activeElement)) document.activeElement.blur(); renderBoard(); };
+  cancel.onclick = close;
+  send.onclick = async () => {
+    const text = ta.value.trim(); if (!text) { ta.focus(); return; }
+    const r = await hq.lessonPropose({ text, scope: sc.value, folder: t.cwd, source: fbOpen.kind === 'up' ? 'manager-up' : 'manager-down', from: t.name, context: `${t.name}: ${c.headline || ''}` });
+    if (!r.ok) { toast(r.error); return; }
+    hq.boardFeedback(t.id, fbOpen.kind);
+    close();
+    toast(r.duplicate ? 'That lesson is already in the Playbook.' : 'Added to the Playbook for your review.', 'Open Playbook', () => { hq.activate(NOTES); Notes.setView('playbook'); });
+  };
+  ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) send.click(); if (e.key === 'Escape') cancel.click(); };
+  const row = h('div', 'fbrow'); row.append(sc, h('span', 'grow'), cancel, send);
+  box.append(ta, row, h('div', 'fbhint', 'It becomes a proposed lesson in Notes → 📘 Playbook. Nothing applies until you keep it there.'));
+  setTimeout(() => { if (!ta.isConnected) return; if (document.activeElement === document.body || !document.activeElement || document.activeElement.closest('.card')) ta.focus(); }, 0);
+  return box;
+}
+let boardDirty = false;
+document.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('.fb') && boardDirty) setTimeout(() => { if (!document.activeElement || !document.activeElement.closest('.fb')) renderBoard(); }, 0); });
 function renderBoard() {
   if (!S) return;
+  // don't rebuild the cards while the manager is typing feedback in one of them
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('#cards .fb')) { boardDirty = true; return; }
+  boardDirty = false;
+  const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
+  const pl = $('#pbLink');
+  pl.textContent = lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} to review` : '';
+  pl.onclick = () => { hq.activate(NOTES); if (window.Notes) Notes.setView('playbook'); };
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
@@ -406,7 +446,17 @@ function renderBoard() {
     if (c.status === 'done' || c.status === 'needs_input') {
       const a = h('a', null, 'clear'); a.title = 'Mark as seen'; a.onclick = (e) => { e.stopPropagation(); hq.clearCard(t.id); }; meta.append(a);
     }
+    // 👍 / 👎: the manager's feedback becomes a proposed Playbook lesson
+    const thumbs = h('span', 'thumbs');
+    for (const [kind, icon, tip] of [['up', '👍', 'Good work: propose a lesson to keep doing this'], ['down', '👎', 'Something to fix: propose a lesson for next time']]) {
+      const b = h('a', 'thumb' + (c.feedback && c.feedback.kind === kind ? ' on' : '') + (fbOpen && fbOpen.id === t.id && fbOpen.kind === kind ? ' open' : ''), icon);
+      b.title = tip;
+      b.onclick = (e) => { e.stopPropagation(); fbOpen = fbOpen && fbOpen.id === t.id && fbOpen.kind === kind ? null : { id: t.id, kind, text: '' }; renderBoard(); };
+      thumbs.append(b);
+    }
+    meta.append(thumbs);
     card.append(meta);
+    if (fbOpen && fbOpen.id === t.id) card.append(feedbackBox(t, c));
     if (openHist.has(t.id) && c.history) {
       const hi = h('div', 'hist');
       for (const x of c.history) hi.append(h('div', null, `${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${STATUS_TEXT[x.status] || x.status} · ${x.headline}`));

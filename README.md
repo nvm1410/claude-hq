@@ -51,6 +51,17 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
     waits while a session sits at an approval prompt. A task line then shows **→ Session** (click it to open the
     session), and its box ticks itself when that session's board card turns *done*. That tick is the only change Claude
     HQ ever makes to a note on its own; sessions can read notes but never write them.
+- **Playbook** (📘, pinned first in the Notes tab): the team learns from your feedback and from its own mistakes.
+  Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
+  worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result
+  against the request. Each lesson is tagged *All sessions* or *Only project <folder>*. **Nothing applies on its own:**
+  proposals wait under *Waiting for you* (the Notes tab and the board header show how many), where you **Keep**,
+  **Edit** or **Reject** each one, or write one yourself. Approved lessons are added to every new session's system
+  prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read the current list
+  with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it sees newer
+  lessons). When the list passes 15, *Ask the Team Lead to merge duplicates* has it propose merged lessons, which replace
+  the old ones once you keep them. **Promote to CLAUDE.md** appends a lesson to `D:\Code\CLAUDE.md` (your first code
+  root), only when you click it and confirm.
 
 ## Closing and reopening
 
@@ -66,21 +77,25 @@ active one start when you first click them.
 |---|---|
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
+| Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
+| Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
-| UI: tree, tabs, xterm.js terminals, board | `src/renderer/` |
+| UI: tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`) | `src/renderer/` |
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only) for everyone, and `list_projects`, `spawn_session`, `send_to_session`
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson` for everyone, and `list_projects`, `spawn_session`, `send_to_session`
   for the Team Lead. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
-- `--append-system-prompt` explaining the team and the board
+- `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder
 
 App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. Notes are plain `.md` files in
 `%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active
 note and cursor positions). A `.md` file you drop into that folder shows up as a note on the next start.
+Playbook lessons are in `%APPDATA%Claude HQlessons.json` (all of them, with status and source), and the approved
+ones are mirrored to `playbook.md` in the same folder for reading.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It

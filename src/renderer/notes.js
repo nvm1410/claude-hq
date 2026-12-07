@@ -37,12 +37,12 @@ const Notes = (() => {
     const tools = el('div', 'ntools'); tools.id = 'ntools';
     const B = (label, title, fn, cls) => { const b = el('button', cls || null, label); b.title = title; b.onmousedown = (e) => { e.preventDefault(); fn(); }; return b; };
     tools.append(
-      B('B', 'Bold (Ctrl+B)', () => ed.wrap('**'), 'fb'),
-      B('I', 'Italic (Ctrl+I)', () => ed.wrap('*'), 'fi'),
+      B('B', 'Bold (Ctrl+B)', () => ed.wrap('**'), 'tb-b'),
+      B('I', 'Italic (Ctrl+I)', () => ed.wrap('*'), 'tb-i'),
       B('H', 'Heading (Ctrl+H cycles, Ctrl+Alt+1/2/3)', () => ed.heading()),
       B('•', 'Bullet list (Ctrl+Shift+8)', () => ed.bullet()),
       B('☐', 'Checkbox (Ctrl+Shift+9, Ctrl+Enter ticks)', () => ed.toggleCheck()),
-      B('</>', 'Inline code (Ctrl+E)', () => ed.wrap('`'), 'fc'),
+      B('</>', 'Inline code (Ctrl+E)', () => ed.wrap('`'), 'tb-c'),
       B('🔗', 'Link (Ctrl+K)', () => ed.link()),
       el('span', 'grow'),
       B('▶ Send note to…', 'Send the whole note to the Team Lead or a session', () => sendMenu(null, 'note')),

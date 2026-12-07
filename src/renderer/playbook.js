@@ -1,0 +1,137 @@
+/* Playbook: a pinned view in the Notes tab where proposed lessons wait for the manager.
+   Keep / edit / reject proposals; edit, retire or promote approved lessons. Only approved ones reach sessions. */
+(() => {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+  const SRC = { 'manager-up': '👍 your feedback', 'manager-down': '👎 your feedback', manager: 'you', 'self-review': 'worker self-review', 'lead-review': 'Team Lead review' };
+  let editing = null, confirmId = null, showOld = false, lastBox = null;
+
+  const all = () => (S && S.lessons) || [];
+  const pending = () => all().filter((l) => l.status === 'proposed');
+
+  function folders(l) {
+    const set = new Map();
+    if (l && l.folder) set.set(l.folder.toLowerCase(), l.folder);
+    for (const t of (S ? S.tabs : [])) if (t.role !== 'lead') set.set(t.cwd.toLowerCase(), t.cwd);
+    return [...set.values()];
+  }
+  function scopeSelect(l) {
+    const s = el('select', 'lscope');
+    s.append(new Option('All sessions', 'all'));
+    for (const f of folders(l)) s.append(new Option('Only project ' + baseName(f), 'project|' + f));
+    s.value = l && l.scope === 'project' ? 'project|' + l.folder : 'all';
+    return s;
+  }
+  const scopeOf = (v) => (v === 'all' ? { scope: 'all' } : { scope: 'project', folder: v.slice(8) });
+  const when = (t) => (t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '');
+
+  function card(l) {
+    const c = el('div', 'lesson s-' + l.status);
+    if (editing === l.id) {
+      const ta = el('textarea', 'ledit'); ta.value = l.text; ta.rows = 3;
+      const sc = scopeSelect(l);
+      const save = el('button', 'primary', 'Save');
+      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, ...scopeOf(sc.value) }); editing = null; rerender(); };
+      const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { editing = null; rerender(); };
+      ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) save.click(); if (e.key === 'Escape') cancel.click(); };
+      const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), cancel, save);
+      c.append(ta, row);
+      setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+      return c;
+    }
+    c.append(el('div', 'ltext', l.text));
+    const meta = el('div', 'lmeta');
+    meta.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All sessions' : 'Only ' + baseName(l.folder)));
+    meta.append(el('span', null, `${SRC[l.source] || l.source}${l.from ? ' · ' + l.from : ''} · ${when(l.createdAt)}`));
+    if (l.promotedAt) meta.append(el('span', 'chip prom', '✓ in CLAUDE.md'));
+    c.append(meta);
+    if (l.context) c.append(el('div', 'lwhy', 'On: ' + l.context));
+    if (l.why) c.append(el('div', 'lwhy', 'Why: ' + l.why));
+    if (l.replaces && l.replaces.length) {
+      const m = el('div', 'lwhy', 'Merges and replaces: ');
+      for (const id of l.replaces) { const r = all().find((x) => x.id === id); m.append(el('div', 'lrep', '• ' + (r ? r.text : id))); }
+      c.append(m);
+    }
+    const act = el('div', 'lact');
+    const B = (label, fn, cls) => { const b = el('button', cls || null, label); b.onclick = fn; act.append(b); return b; };
+    if (l.status === 'proposed') {
+      B('✓ Keep', async () => { await hq.lessonStatus(l.id, 'approved'); toast('Approved. New sessions and briefs will include it.'); }, 'primary');
+      B('Edit', () => { editing = l.id; rerender(); });
+      B('Reject', () => hq.lessonStatus(l.id, 'rejected'));
+    } else if (l.status === 'approved') {
+      B('Edit', () => { editing = l.id; rerender(); });
+      if (!l.promotedAt) {
+        if (confirmId === l.id) {
+          act.append(el('span', 'lconfirm', `Append to ${S.promoteFile}?`));
+          B('Append', async () => { confirmId = null; const r = await hq.lessonPromote(l.id); toast(r.ok ? `Added to ${r.file}` : 'Could not promote: ' + r.error); rerender(); }, 'primary');
+          B('Cancel', () => { confirmId = null; rerender(); });
+        } else B('Promote to CLAUDE.md', () => { confirmId = l.id; rerender(); });
+      }
+      B('Retire', () => hq.lessonStatus(l.id, 'retired'));
+    } else {
+      act.append(el('span', 'lstate', { rejected: 'Rejected', retired: 'Retired', merged: 'Merged into another lesson' }[l.status] || l.status));
+      B('Bring back for review', () => hq.lessonStatus(l.id, 'proposed'));
+    }
+    c.append(act);
+    return c;
+  }
+
+  function render(box) {
+    lastBox = box;
+    // never wipe what the manager is typing
+    const ae = document.activeElement;
+    if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) return;
+    const wrap = el('div', 'pbook');
+    wrap.append(el('h2', null, '📘 Playbook'));
+    wrap.append(el('p', 'pintro', 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until you keep it. Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.'));
+
+    const pend = pending();
+    wrap.append(el('h3', null, `Waiting for you (${pend.length})`));
+    if (!pend.length) wrap.append(el('div', 'lempty', 'Nothing to review.'));
+    for (const l of pend.slice().reverse()) wrap.append(card(l));
+
+    const ap = all().filter((l) => l.status === 'approved');
+    wrap.append(el('h3', null, `Approved (${ap.length})`));
+    if (ap.length > 15) {
+      const b = el('div', 'lbanner');
+      b.append(document.createTextNode(`The list is getting long (${ap.length}). `));
+      const a = el('button', null, 'Ask the Team Lead to merge duplicates');
+      a.onclick = () => { hq.lessonAskMerge(); toast('Asked the Team Lead. Its merge proposals will appear above for you to keep or reject.'); };
+      b.append(a); wrap.append(b);
+    }
+    for (const l of ap.slice().reverse()) wrap.append(card(l));
+
+    // add a lesson yourself (you wrote it, so it is approved straight away)
+    const add = el('div', 'ladd');
+    const ta = el('textarea'); ta.rows = 2; ta.placeholder = 'Write a lesson yourself, e.g. "Run the tests before reporting done."';
+    const sc = scopeSelect(null);
+    const b = el('button', 'primary', 'Add lesson');
+    b.onclick = async () => {
+      if (!ta.value.trim()) return;
+      const r = await hq.lessonPropose({ text: ta.value, ...scopeOf(sc.value), source: 'manager', from: '', approved: true });
+      if (!r.ok) toast(r.error); else { ta.value = ''; ta.blur(); rerender(); }
+    };
+    const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), b);
+    add.append(ta, row);
+    wrap.append(add);
+
+    const old = all().filter((l) => !['proposed', 'approved'].includes(l.status));
+    if (old.length) {
+      const h = el('h3', 'lold', `${showOld ? '▾' : '▸'} Rejected, retired and merged (${old.length})`);
+      h.onclick = () => { showOld = !showOld; rerender(); };
+      wrap.append(h);
+      if (showOld) for (const l of old.slice().reverse()) wrap.append(card(l));
+    }
+    const foot = el('p', 'pintro', `Stored in lessons.json next to the app's state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ${S.promoteFile}, only when you click it.`);
+    wrap.append(foot);
+    box.replaceChildren(wrap);
+  }
+  function rerender() { if (lastBox && Notes.view === 'playbook') { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); render(lastBox); } }
+
+  Notes.register('playbook', {
+    label: '📘 Playbook',
+    title: 'Lessons waiting for your approval, and the approved ones',
+    badge: () => pending().length || '',
+    render,
+  });
+})();

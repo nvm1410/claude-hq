@@ -13,6 +13,7 @@ const pty = require('@lydell/node-pty');
 const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const { createNotes } = require('./notes');
+const { createLessons } = require('./lessons');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -29,6 +30,7 @@ fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
 const notes = createNotes(DATA, log);
+const lessons = createLessons(DATA, log);
 const NOTES_TAB = 'notes'; // the pinned Notes tab's id in activeTabId (it is not a session)
 
 // ---------------------------------------------------------------- state
@@ -92,6 +94,7 @@ function publicState() {
     roots: state.roots, expanded: state.expanded, selected: state.selected,
     activeTabId: state.activeTabId, layout: state.layout, board: state.board,
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
+    lessons: lessons.snapshot(), promoteFile: promoteFile(),
   };
 }
 let pushTimer = null;
@@ -197,10 +200,10 @@ function startPty(tab, cols = 120, rows = 32) {
   if (hasTranscript) args.push('--resume', tab.sessionId);
   else args.push('--session-id', tab.sessionId, '--name', tab.name);
   args.push('--settings', setPath);
-  args.push('--append-system-prompt', prompts.system(tab, state));
+  args.push('--append-system-prompt', prompts.system(tab, state, lessons.promptText(tab)));
   args.push('--allowedTools', 'mcp__hq__*');
   args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
-  if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab));
+  if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab, tab.assignedBy ? lessons.promptText(tab) : ''));
 
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription
@@ -322,7 +325,7 @@ function reportToLead(tab) {
   if (tab.lastReported === key) return;
   tab.lastReported = key; save();
   const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  sendText(lead, `[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. If this finishes what the manager asked for, give a short plain-language report.`);
+  sendText(lead, `[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson.' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
 }
 
 // ---------------------------------------------------------------- MCP tools
@@ -357,6 +360,20 @@ const T = {
   notes_read: {
     description: 'Read one of the manager\'s notes by name (e.g. "Ideas"), as markdown. Use it when the manager says "see my note X". Read-only: sessions can never change notes.',
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
+  },
+  lessons_read: {
+    description: 'Read the Playbook: lessons the manager approved from past work that apply to you (to your project folder, or to all sessions). Your system prompt only has the lessons that existed when this session started, so call this at the start of each new task.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  propose_lesson: {
+    description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits for the manager\'s approval and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
+    inputSchema: { type: 'object', properties: {
+      lesson: { type: 'string', description: 'The lesson: one short sentence, an instruction for next time.' },
+      scope: { type: 'string', enum: ['all', 'project'], description: '"all" if every session should follow it; "project" if it only concerns one project folder.' },
+      folder: { type: 'string', description: 'For scope "project": the project folder (default: your own folder).' },
+      why: { type: 'string', description: 'One sentence: what happened that taught this.' },
+      replaces: { type: 'array', items: { type: 'string' }, description: 'When merging duplicates: the ids (from lessons_read) of the approved lessons this one replaces.' },
+    }, required: ['lesson', 'scope'] },
   },
 };
 const LEAD_T = {
@@ -449,6 +466,21 @@ async function callTool(tab, name, a = {}) {
       const n = notes.read(a.name);
       if (!n) throw new Error('No note matches "' + a.name + '". Notes: \n' + notes.listText());
       return `Note "${n.title}"${n.archived ? ' (archived)' : ''}:\n\n${n.text.replace(/\s*\[→ ([^\]]*)\]\(hq:tab\/[0-9a-f]+\/\d+\)/g, ' (sent to $1)') || '(empty)'}`;
+    }
+    case 'lessons_read':
+      return lessons.readText(tab);
+    case 'propose_lesson': {
+      let folder = null;
+      if (a.scope === 'project') {
+        folder = a.folder ? resolveFolder(a.folder) : tab.cwd;
+        if (!folder) throw new Error('Folder not found: ' + a.folder);
+        if (lead && !a.folder) throw new Error('As team lead, give the folder of the project this lesson is for.');
+      }
+      const r = lessons.propose({ text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, source: lead ? 'lead-review' : 'self-review', from: tab.name });
+      changed();
+      if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
+      log('lesson proposed', tab.name, r.lesson.id);
+      return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the manager's Playbook and applies only once approved.`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -639,6 +671,33 @@ ipcMain.on('open:url', (_e, u) => { if (/^https?:\/\//i.test(u)) shell.openExter
 ipcMain.handle('clip:read', () => clipboard.readText());
 ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
+
+// Playbook. Promote appends to <first code root>\CLAUDE.md (D:\Code\CLAUDE.md), and only on the manager's click.
+// A dev instance never writes the real file: it uses HQ_PROMOTE_FILE or a file in its own data folder.
+function promoteFile() {
+  if (process.env.HQ_PROMOTE_FILE) return process.env.HQ_PROMOTE_FILE;
+  if (DEV) return path.join(DATA, 'promote-test', 'CLAUDE.md');
+  return path.join(state.roots[0] || defaultRoot(), 'CLAUDE.md');
+}
+ipcMain.handle('lessons:propose', (_e, p) => {
+  try {
+    const r = lessons.propose({ text: p.text, scope: p.scope, folder: p.folder, source: p.source || 'manager', from: p.from, context: p.context, approved: !!p.approved });
+    changed();
+    return { ok: true, id: r.lesson.id, duplicate: r.duplicate };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('lessons:update', (_e, id, patch) => { lessons.update(id, patch || {}); changed(); return true; });
+ipcMain.handle('lessons:status', (_e, id, status) => { lessons.setStatus(id, status); changed(); return true; });
+ipcMain.handle('lessons:promote', (_e, id) => {
+  try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.on('lessons:askMerge', () => {
+  ensureLead();
+  const n = lessons.snapshot().filter(l => l.status === 'approved').length;
+  sendText(leadTab(), `The Playbook has ${n} approved lessons. Please call lessons_read, find duplicates or overlapping lessons, and propose one merged lesson per group with propose_lesson (replaces = the ids it replaces). I will approve the merges in the Playbook.`);
+});
+ipcMain.on('board:feedback', (_e, id, kind) => { const c = state.board[id]; if (c) { c.feedback = { kind, at: Date.now() }; changed(); } });
 
 // notes (main owns the files; the renderer sends every edit)
 ipcMain.handle('notes:init', () => notes.snapshot());
