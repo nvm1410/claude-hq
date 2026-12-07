@@ -529,7 +529,9 @@ function renderBoard() {
     card.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     frag.append(card);
   }
+  const top = wrap.scrollTop; // keep the manager's place in a long board across re-renders
   wrap.replaceChildren(frag);
+  wrap.scrollTop = top;
 }
 
 // ------------------------------------------------------------ ask the lead

@@ -229,23 +229,30 @@ function startPty(tab, cols, rows) {
     return;
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)));
-  r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript;
+  r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
-  proc.onData(d => { if (r.proc === proc) emit(tab.id, d); }); // output of a killed process is dropped (e.g. its goodbye after a lead switch)
+  proc.onData(d => {
+    if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
+    if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
+    emit(tab.id, d);
+  });
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
     r.proc = null;
     // `--resume` that fails straight away without ever reaching Claude's prompt ("No conversation found", exit 1):
-    // never leave a dead terminal, start a fresh conversation in the same tab instead (once).
-    if (r.resumed && !r.ready && exitCode !== 0 && Date.now() - r.startedAt < 30000 && !r.resumeFailed) {
+    // never leave a dead terminal, start a fresh conversation in the same tab instead (once). A worker only does this
+    // when Claude said the conversation is gone (other early failures keep the old id, so Enter retries the resume);
+    // the lead does it on any early failure, since "Switch back" keeps its old conversation.
+    const gone = /No conversation found/i.test(r.startOut || '');
+    if (r.resumed && !r.ready && exitCode !== 0 && Date.now() - r.startedAt < 30000 && !r.resumeFailed && (gone || tab.role === 'lead')) {
       r.resumeFailed = true;
       log('resume failed', tab.name, tab.sessionId, 'exit', exitCode);
       if (tab.role === 'lead') rememberLeadSession(tab);
       tab.sessionId = crypto.randomUUID(); delete tab.transcriptPath; save();
       emit(tab.id, `\r\n\x1b[33m[The previous conversation could not be resumed. Starting a fresh one.]\x1b[0m\r\n`);
       r.freshStart = true;
-      setTimeout(() => startPty(tab), 300);
+      setTimeout(() => { if (tabById(tab.id) === tab) startPty(tab); }, 300); // unless the tab was closed meanwhile
       return;
     }
     r.ready = false;
