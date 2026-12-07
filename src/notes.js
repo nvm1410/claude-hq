@@ -1,0 +1,214 @@
+// Notes: plain .md files in <userData>/notes (archived ones in notes/archive), plus notes/index.json
+// for the tab order, titles, the active note and cursor positions. Main owns the text and writes it
+// (debounced, atomic); the renderer sends every edit. Sessions can only read notes (notes_list / notes_read).
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+
+function createNotes(dataDir, log = () => {}) {
+  const DIR = path.join(dataDir, 'notes');
+  const ARCH = path.join(DIR, 'archive');
+  const INDEX = path.join(DIR, 'index.json');
+  fs.mkdirSync(ARCH, { recursive: true });
+
+  let idx = { order: [], notes: {}, active: null, cursors: {} };
+  const text = new Map();   // id -> current text
+  const dirty = new Set();
+  let timer = null, idxTimer = null;
+
+  function atomic(file, data) {
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  }
+  function fileOf(n) { return path.join(n.archived ? ARCH : DIR, n.file); }
+  function safeName(title) {
+    let s = String(title).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '').replace(/^[. ]+/, '').slice(0, 80);
+    if (!s) s = 'Note';
+    if (RESERVED.test(s)) s += '_';
+    return s;
+  }
+  function uniqueFile(title, archived, exceptId) {
+    const base = safeName(title);
+    const dir = archived ? ARCH : DIR;
+    const me = exceptId && idx.notes[exceptId];
+    const own = me && !!me.archived === !!archived ? me.file.toLowerCase() : null;
+    const taken = new Set(Object.entries(idx.notes).filter(([id, n]) => id !== exceptId && !!n.archived === !!archived).map(([, n]) => n.file.toLowerCase()));
+    let f = base + '.md', i = 2;
+    while (taken.has(f.toLowerCase()) || (f.toLowerCase() !== own && fs.existsSync(path.join(dir, f)))) f = `${base} (${i++}).md`;
+    return f;
+  }
+  function uniqueTitle(title, exceptId) {
+    const t = String(title || '').trim() || 'Untitled';
+    const live = Object.entries(idx.notes).filter(([id, n]) => id !== exceptId && !n.archived).map(([, n]) => n.title.toLowerCase());
+    let s = t, i = 2;
+    while (live.includes(s.toLowerCase())) s = `${t} ${i++}`;
+    return s;
+  }
+
+  function load() {
+    try { idx = Object.assign(idx, JSON.parse(fs.readFileSync(INDEX, 'utf8'))); } catch {}
+    idx.order = (idx.order || []).filter(id => idx.notes[id]);
+    for (const [id, n] of Object.entries(idx.notes)) {
+      try { text.set(id, fs.readFileSync(fileOf(n), 'utf8')); }
+      catch { text.set(id, ''); }
+      if (!n.archived && !idx.order.includes(id)) idx.order.push(id);
+    }
+    // .md files dropped into the folder by hand become notes too
+    for (const [dir, archived] of [[DIR, false], [ARCH, true]]) {
+      let files = [];
+      try { files = fs.readdirSync(dir).filter(f => /\.md$/i.test(f)); } catch {}
+      for (const f of files) {
+        if (Object.values(idx.notes).some(n => !!n.archived === archived && n.file.toLowerCase() === f.toLowerCase())) continue;
+        const id = crypto.randomBytes(4).toString('hex');
+        idx.notes[id] = { title: uniqueTitle(f.replace(/\.md$/i, ''), id), file: f, archived, createdAt: Date.now(), archivedAt: archived ? Date.now() : undefined };
+        text.set(id, fs.readFileSync(path.join(dir, f), 'utf8'));
+        if (!archived) idx.order.push(id);
+      }
+    }
+    if (!idx.order.length) create('Notes', '');
+    if (!idx.active || !idx.order.includes(idx.active)) idx.active = idx.order[0];
+    writeIndex();
+  }
+
+  function writeIndex() { clearTimeout(idxTimer); try { atomic(INDEX, JSON.stringify(idx, null, 2)); } catch (e) { log('notes index', e.message); } }
+  function saveIndex() { clearTimeout(idxTimer); idxTimer = setTimeout(writeIndex, 400); }
+  function flush() {
+    clearTimeout(timer);
+    for (const id of [...dirty]) {
+      const n = idx.notes[id]; dirty.delete(id);
+      if (!n) continue;
+      try { atomic(fileOf(n), text.get(id) || ''); } catch (e) { log('notes write', n.file, e.message); }
+    }
+    writeIndex();
+  }
+
+  function create(title, body = '') {
+    const id = crypto.randomBytes(4).toString('hex');
+    const t = uniqueTitle(title || 'Untitled');
+    idx.notes[id] = { title: t, file: uniqueFile(t, false), archived: false, createdAt: Date.now() };
+    idx.order.push(id);
+    text.set(id, body);
+    atomic(fileOf(idx.notes[id]), body);
+    saveIndex();
+    return id;
+  }
+  function setText(id, t) {
+    if (!idx.notes[id] || typeof t !== 'string') return false;
+    if (text.get(id) === t) return true;
+    text.set(id, t); dirty.add(id);
+    clearTimeout(timer); timer = setTimeout(flush, 500);
+    return true;
+  }
+  function rename(id, title) {
+    const n = idx.notes[id]; if (!n || !String(title).trim()) return;
+    flush();
+    n.title = uniqueTitle(title, id);
+    const f = uniqueFile(n.title, n.archived, id);
+    if (f !== n.file) {
+      try { fs.renameSync(fileOf(n), path.join(n.archived ? ARCH : DIR, f)); n.file = f; } catch (e) { log('notes rename', e.message); }
+    }
+    writeIndex();
+  }
+  function move(id, to) {
+    const i = idx.order.indexOf(id); if (i < 0) return;
+    idx.order.splice(i, 1); idx.order.splice(Math.max(0, Math.min(to, idx.order.length)), 0, id);
+    saveIndex();
+  }
+  // closing a note tab archives it (moves the file to notes/archive); nothing is ever deleted
+  function archive(id) {
+    const n = idx.notes[id]; if (!n || n.archived) return;
+    flush();
+    const from = fileOf(n);
+    const f = uniqueFile(n.title, true, id);
+    try { fs.renameSync(from, path.join(ARCH, f)); } catch (e) { log('notes archive', e.message); return; }
+    n.file = f; n.archived = true; n.archivedAt = Date.now();
+    idx.order = idx.order.filter(x => x !== id);
+    if (!idx.order.length) create('Notes', '');
+    if (idx.active === id) idx.active = idx.order[0];
+    writeIndex();
+  }
+  function restore(id) {
+    const n = idx.notes[id]; if (!n || !n.archived) return;
+    flush();
+    const from = fileOf(n);
+    const title = uniqueTitle(n.title, id);
+    const f = uniqueFile(title, false, id);
+    try { fs.renameSync(from, path.join(DIR, f)); } catch (e) { log('notes restore', e.message); return; }
+    n.title = title; n.file = f; n.archived = false; delete n.archivedAt;
+    idx.order.push(id); idx.active = id;
+    writeIndex();
+  }
+  function setActive(id) { if (idx.notes[id] && !idx.notes[id].archived) { idx.active = id; saveIndex(); } }
+  function setCursor(id, pos) { if (idx.notes[id]) { idx.cursors[id] = pos; saveIndex(); } }
+
+  function snapshot() {
+    return {
+      dir: DIR,
+      order: idx.order, active: idx.active, cursors: idx.cursors,
+      notes: Object.entries(idx.notes).map(([id, n]) => ({ id, title: n.title, archived: !!n.archived, archivedAt: n.archivedAt, createdAt: n.createdAt, text: text.get(id) || '' })),
+    };
+  }
+
+  function find(name) {
+    const r = String(name || '').trim().toLowerCase().replace(/\.md$/, '');
+    const all = Object.entries(idx.notes);
+    const live = all.filter(([, n]) => !n.archived);
+    const hit = live.find(([, n]) => n.title.toLowerCase() === r) || all.find(([, n]) => n.title.toLowerCase() === r) ||
+      all.find(([id]) => id === r) || live.find(([, n]) => n.title.toLowerCase().includes(r)) || all.find(([, n]) => n.title.toLowerCase().includes(r));
+    return hit ? hit[0] : null;
+  }
+  function listText() {
+    const line = (id) => { const n = idx.notes[id]; const t = text.get(id) || ''; const first = (t.split(/\r?\n/).find(l => l.trim()) || '').trim().slice(0, 100); return `- ${n.title} (${t.length} chars)${first ? ' — ' + first : ''}`; };
+    const live = idx.order.map(line);
+    const arch = Object.entries(idx.notes).filter(([, n]) => n.archived).map(([id]) => line(id) + ' [archived]');
+    return [...live, ...arch].join('\n') || 'No notes.';
+  }
+  function read(name) {
+    const id = find(name);
+    if (!id) return null;
+    const n = idx.notes[id];
+    return { title: n.title, archived: !!n.archived, text: text.get(id) || '' };
+  }
+
+  // The only automatic change ever made to a note: when a session's board card turns done, tick the
+  // task lines that were sent to it before that moment. Lines carry their own marker: [→ Name](hq:tab/<id>/<sentAt>)
+  function tick(tabId, at) {
+    const changed = [];
+    for (const [id] of Object.entries(idx.notes)) {
+      const t = text.get(id); if (!t || !t.includes('hq:tab/' + tabId + '/')) continue;
+      const out = tickText(t, tabId, at);
+      if (out !== t) { setText(id, out); changed.push(id); }
+    }
+    return changed;
+  }
+
+  function inboxAppend(line) {
+    let id = Object.entries(idx.notes).find(([, n]) => !n.archived && n.title.toLowerCase() === 'inbox')?.[0];
+    if (!id) {
+      const arch = Object.entries(idx.notes).find(([, n]) => n.archived && n.title.toLowerCase() === 'inbox');
+      if (arch) { restore(arch[0]); id = arch[0]; }
+      else id = create('Inbox', '');
+    }
+    const t = text.get(id) || '';
+    setText(id, t + (t && !t.endsWith('\n') ? '\n' : '') + line + '\n');
+    return id;
+  }
+
+  load();
+  return { snapshot, setText, create, rename, move, archive, restore, setActive, setCursor, flush, listText, read, tick, inboxAppend, dir: DIR };
+}
+
+const TASK_OPEN = /^(\s*[-*+] )\[ \]( .*)$/;
+function tickText(t, tabId, at) {
+  const re = new RegExp('\\(hq:tab/' + tabId.replace(/[^0-9a-f]/gi, '') + '/(\\d+)\\)');
+  return t.split('\n').map(l => {
+    const m = l.match(re);
+    if (!m || +m[1] > at) return l;
+    return l.replace(TASK_OPEN, '$1[x]$2');
+  }).join('\n');
+}
+
+module.exports = { createNotes, tickText };

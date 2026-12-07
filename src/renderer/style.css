@@ -111,3 +111,69 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 ::-webkit-scrollbar { width: 10px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #2f343c; border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: #3d434c; }
+
+/* pinned tabs */
+.tab.pinned { min-width: 0; padding: 0 14px; }
+.tab.notes .nm { color: inherit; }
+
+/* notes view (sits over the terminals, which keep their size) */
+#notesView { position: absolute; inset: 0; z-index: 3; background: var(--bg); display: flex; flex-direction: column; }
+.ntabs { display: flex; align-items: stretch; gap: 0; overflow-y: hidden; background: #17191d; border-bottom: 1px solid var(--line); min-height: 32px; overflow-x: auto; scrollbar-width: thin; }
+.ntab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 220px; position: relative; }
+.ntab:hover { background: #1e2227; color: var(--text); }
+.ntab.active { background: var(--bg); color: var(--text); }
+.ntab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); }
+.ntab .nm { overflow: hidden; text-overflow: ellipsis; }
+.ntab.pinned { padding-right: 12px; font-weight: 600; }
+.ntab .x { border: 0; background: transparent; padding: 0 4px; color: var(--faint); visibility: hidden; }
+.ntab:hover .x, .ntab.active .x { visibility: visible; }
+.ntab .x:hover { color: var(--text); background: #333; }
+.ntab input { background: #0e1013; color: var(--text); border: 1px solid var(--accent); font: inherit; width: 140px; }
+.ntab.dragover { box-shadow: inset 3px 0 var(--accent); }
+.nbadge { font-size: 10px; background: var(--need); color: #1a1310; border-radius: 8px; padding: 0 6px; font-weight: 700; }
+.nadd { border: 0; border-radius: 0; background: transparent; font-size: 16px; padding: 0 12px; color: var(--dim); }
+.narch { border: 0; border-radius: 0; background: transparent; color: var(--dim); font-size: 12px; padding: 0 12px; }
+.narch:disabled { opacity: .4; cursor: default; }
+.ntools { display: flex; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.ntools button { min-width: 30px; padding: 2px 8px; font-size: 12.5px; }
+.ntools .fb { font-weight: 800; } .ntools .fi { font-style: italic; font-family: Georgia, serif; } .ntools .fc { font-family: var(--mono); font-size: 11.5px; }
+.nedwrap { flex: 1; overflow: auto; position: relative; }
+.nother { flex: 1; overflow: auto; }
+
+/* the editor: each .ln is one markdown line */
+.md { outline: none; padding: 18px 28px 40vh; max-width: 900px; margin: 0 auto; font: 14.5px/1.6 var(--ui); color: #e3e6ea; white-space: pre-wrap; word-wrap: break-word; caret-color: var(--accent); tab-size: 2; }
+.md .ln { min-height: 1.6em; }
+.md .mk { color: #5f6873; }
+.md .ln:not(.act) .mk { display: none; }
+.md .h1 { font-size: 1.75em; font-weight: 700; line-height: 1.35; margin: .35em 0 .15em; color: #f3f4f6; }
+.md .h2 { font-size: 1.4em; font-weight: 700; line-height: 1.35; margin: .3em 0 .1em; color: #f0f1f3; }
+.md .h3 { font-size: 1.17em; font-weight: 650; margin: .2em 0 0; }
+.md .h4 { font-weight: 650; color: #cfd4da; }
+.md .b { font-weight: 700; color: #f2f3f5; }
+.md .i { font-style: italic; }
+.md .code { font-family: var(--mono); font-size: .9em; background: #23272e; border: 1px solid #2f353d; border-radius: 4px; padding: 0 4px; color: #f0b9a4; }
+.md .a { color: #6cb6ff; text-decoration: underline; text-decoration-color: rgba(108,182,255,.4); cursor: pointer; }
+.md .a.sent { color: var(--done); text-decoration: none; background: rgba(76,195,138,.1); border: 1px solid rgba(76,195,138,.3); border-radius: 9px; padding: 0 6px; font-size: .85em; white-space: nowrap; }
+.md .ln:not(.act) .a.sent { margin-left: .3em; }
+.md .bul { position: relative; color: transparent; }
+.md .bul::before { content: "•"; position: absolute; left: 0; color: var(--accent); font-weight: 700; }
+.md .oln { color: var(--accent); font-variant-numeric: tabular-nums; }
+.md .box { position: relative; color: transparent; cursor: pointer; user-select: none; }
+.md .box::before { content: "☐"; position: absolute; left: 0; top: -.08em; color: #aab2bc; font-size: 1.15em; }
+.md .box.on::before { content: "☑"; color: var(--done); }
+.md .checked .tbody { color: #7b838d; text-decoration: line-through; text-decoration-color: #59616b; }
+.md .quote { border-left: 3px solid #3a414b; padding-left: 10px; color: #b6bcc4; }
+.md .hr { color: #3a414b; border-bottom: 1px solid #343a43; line-height: .8; margin-bottom: .6em; }
+.md .hr:not(.act) .mk { display: inline; color: transparent; }
+.md .fence, .md .codeblock { font-family: var(--mono); font-size: 13px; background: #191c21; padding: 0 10px; }
+.md .fence .mk { display: inline !important; }
+.nsend { position: absolute; z-index: 4; font-size: 11.5px; padding: 1px 9px; background: #2a2420; border-color: #5a4032; color: var(--accent2); border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.nsend:hover { background: var(--accent); color: #1a1310; }
+
+/* quick capture + toast */
+.capture { position: fixed; z-index: 60; top: 64px; left: 50%; transform: translateX(-50%); width: min(560px, 80vw); background: #22262c; border: 1px solid var(--accent); border-radius: 10px; padding: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
+.capture input { width: 100%; background: #111317; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; font: 14px var(--ui); outline: none; }
+.capture .hint { color: var(--faint); font-size: 11px; margin-top: 6px; }
+#toast { position: fixed; z-index: 70; left: 50%; bottom: 34px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: #2b3038; border: 1px solid #3c434d; color: var(--text); padding: 8px 14px; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.45); transition: .18s; }
+#toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+#toast a { margin-left: 12px; color: var(--accent2); cursor: pointer; font-weight: 600; }

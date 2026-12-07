@@ -6,6 +6,7 @@ const join = (a, b) => a.replace(/[\\/]+$/, '') + '\\' + b;
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.round(s / 60) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago'; };
 
 let S = null;            // state from main
+const NOTES = 'notes';   // id of the pinned Notes tab (not a session)
 const terms = new Map(); // tabId -> { term, fit, el }
 const kids = new Map();  // dir -> children (cache)
 let expanded = new Set();
@@ -246,13 +247,22 @@ function appShortcut(e) {
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'w') { if (S.activeTabId) closeTab(S.activeTabId); return true; }
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { hq.devtools(); return true; }
   if (e.ctrlKey && e.key.toLowerCase() === 'l' && e.shiftKey) { $('#askText').focus(); return true; }
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') { if (window.Notes) Notes.capture(); return true; }
   return false;
 }
 addEventListener('keydown', (e) => { if (!e.target.closest('.xterm') && appShortcut(e)) e.preventDefault(); });
+// tab order as shown: ★ Team Lead, then the pinned Notes tab, then the sessions
+function tabOrder() {
+  const ids = S.tabs.map((t) => t.id);
+  const at = S.tabs.length && S.tabs[0].role === 'lead' ? 1 : 0;
+  ids.splice(at, 0, NOTES);
+  return ids;
+}
 function cycle(d) {
-  const i = S.tabs.findIndex((t) => t.id === S.activeTabId);
-  const t = S.tabs[(i + d + S.tabs.length) % S.tabs.length];
-  if (t) { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); }
+  const ids = tabOrder();
+  const i = ids.indexOf(S.activeTabId);
+  const id = ids[(i + d + ids.length) % ids.length];
+  if (id) { hq.activate(id); if (id !== NOTES) setTimeout(() => focusTerm(id), 30); }
 }
 function closeTab(id) {
   const t = S.tabs.find((x) => x.id === id); if (!t) return;
@@ -269,12 +279,15 @@ function render() {
   for (const t of S.tabs) ensureTerm(t.id);
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
+  if (window.Notes) Notes.show(S.activeTabId === NOTES);
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
   else if (empty) empty.remove();
   if (S.activeTabId && S.activeTabId !== lastActive) {
     lastActive = S.activeTabId;
     const x = terms.get(S.activeTabId);
+    if (!x) { if (S.activeTabId === NOTES && window.Notes) Notes.focus(); }
+    else
     requestAnimationFrame(() => {
       try { x.fit.fit(); } catch {}
       hq.ensure(S.activeTabId, x.term.cols, x.term.rows); // start (or resume) claude when its tab is first shown
@@ -286,6 +299,7 @@ function render() {
   renderTree();
 }
 function updateInfo() {
+  if (S.activeTabId === NOTES) { $('#termInfo').textContent = window.Notes ? Notes.info() : ''; return; }
   const t = S.tabs.find((x) => x.id === S.activeTabId);
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
@@ -324,7 +338,16 @@ function renderTabs() {
     el.ondragleave = () => el.classList.remove('dragover');
     el.ondrop = (e) => { e.preventDefault(); el.classList.remove('dragover'); if (dragTab && dragTab !== t.id) hq.moveTab(dragTab, S.tabs.findIndex((x) => x.id === t.id)); dragTab = null; };
     bar.append(el);
+    if (t.role === 'lead') bar.append(notesTab());
   }
+  if (!S.tabs.length || S.tabs[0].role !== 'lead') bar.prepend(notesTab());
+}
+function notesTab() {
+  const el = h('div', 'tab pinned notes' + (S.activeTabId === NOTES ? ' active' : ''));
+  el.append(h('span', 'nm', '📝 Notes'));
+  el.title = 'Notes (pinned) · Ctrl+Shift+N quick capture from anywhere';
+  el.onclick = () => hq.activate(NOTES);
+  return el;
 }
 function renameTab(el, t) {
   const nm = el.querySelector('.nm');

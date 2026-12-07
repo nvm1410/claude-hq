@@ -12,17 +12,24 @@ const crypto = require('crypto');
 const pty = require('@lydell/node-pty');
 const prompts = require('./prompts');
 const transcripts = require('./transcripts');
+const { createNotes } = require('./notes');
 
 app.setName('Claude HQ');
-app.setPath('userData', path.join(app.getPath('appData'), 'Claude HQ'));
+// A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
+// notes and single-instance lock. HQ_DATA_DIR overrides the folder outright.
+const DEV = process.env.HQ_DEV === '1';
+app.setPath('userData', process.env.HQ_DATA_DIR || path.join(app.getPath('appData'), DEV ? 'Claude HQ Dev' : 'Claude HQ'));
 const DATA = app.getPath('userData');
 const SESS_DIR = path.join(DATA, 'sessions');
 const STATE_FILE = path.join(DATA, 'state.json');
-fs.mkdirSync(SESS_DIR, { recursive: true });
 
-if (!app.requestSingleInstanceLock()) { app.quit(); }
+const GOT_LOCK = app.requestSingleInstanceLock();
+if (!GOT_LOCK) { app.exit(0); process.exit(0); }
+fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
+const notes = createNotes(DATA, log);
+const NOTES_TAB = 'notes'; // the pinned Notes tab's id in activeTabId (it is not a session)
 
 // ---------------------------------------------------------------- state
 function defaultRoot() {
@@ -111,7 +118,7 @@ function notify(title, body, tabId) {
   n.show();
 }
 function activate(tabId) {
-  if (!tabById(tabId)) return;
+  if (tabId !== NOTES_TAB && !tabById(tabId)) return;
   state.activeTabId = tabId;
   changed();
 }
@@ -292,7 +299,17 @@ function boardUpdate(tab, a) {
   card.history = [{ at: card.updatedAt, status: card.status, headline: card.headline }, ...(prev.history || [])].slice(0, 30);
   state.board[tab.id] = card;
   changed();
+  if (card.status === 'done') tickNotes(tab, card.updatedAt);
   if (card.status === 'needs_input' || card.status === 'blocked') notify(`${tab.name}: ${card.status === 'blocked' ? 'blocked' : 'needs you'}`, card.needs || card.headline, tab.id);
+}
+
+// A task line sent to this session ("▶ Send to…") ticks itself when the session's card turns done.
+function tickNotes(tab, at) {
+  const changedIds = notes.tick(tab.id, at);
+  if (changedIds.length) {
+    log('notes tick', tab.name, changedIds.join(','));
+    if (win && !win.isDestroyed()) win.webContents.send('notes:tick', tab.id, at);
+  }
 }
 
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
@@ -332,6 +349,14 @@ const T = {
       session: { type: 'string', description: 'Session name or id from list_sessions.' },
       last_messages: { type: 'number', description: 'How many recent messages to return (default 30, max 200).' },
     }, required: ['session'] },
+  },
+  notes_list: {
+    description: 'List the manager\'s notes in Claude HQ (the Notes tab): title, size and first line. Read-only.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  notes_read: {
+    description: 'Read one of the manager\'s notes by name (e.g. "Ideas"), as markdown. Use it when the manager says "see my note X". Read-only: sessions can never change notes.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
 };
 const LEAD_T = {
@@ -417,6 +442,13 @@ async function callTool(tab, name, a = {}) {
       const c = state.board[t.id] || {};
       const conv = transcripts.read(t.sessionId, t.transcriptPath, n);
       return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}\n--- last ${n} messages ---\n${conv}`;
+    }
+    case 'notes_list':
+      return notes.listText();
+    case 'notes_read': {
+      const n = notes.read(a.name);
+      if (!n) throw new Error('No note matches "' + a.name + '". Notes: \n' + notes.listText());
+      return `Note "${n.title}"${n.archived ? ' (archived)' : ''}:\n\n${n.text.replace(/\s*\[→ ([^\]]*)\]\(hq:tab\/[0-9a-f]+\/\d+\)/g, ' (sent to $1)') || '(empty)'}`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -608,6 +640,32 @@ ipcMain.handle('clip:read', () => clipboard.readText());
 ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
 
+// notes (main owns the files; the renderer sends every edit)
+ipcMain.handle('notes:init', () => notes.snapshot());
+ipcMain.on('notes:set', (_e, id, text) => notes.setText(id, text));
+ipcMain.on('notes:cursor', (_e, id, pos) => notes.setCursor(id, pos));
+ipcMain.on('notes:active', (_e, id) => notes.setActive(id));
+ipcMain.on('notes:move', (_e, id, to) => notes.move(id, to));
+ipcMain.handle('notes:create', (_e, title) => { const id = notes.create(title); notes.setActive(id); return { id, snap: notes.snapshot() }; });
+ipcMain.handle('notes:rename', (_e, id, title) => { notes.rename(id, title); return notes.snapshot(); });
+ipcMain.handle('notes:archive', (_e, id) => { notes.archive(id); return notes.snapshot(); });
+ipcMain.handle('notes:restore', (_e, id) => { notes.restore(id); return notes.snapshot(); });
+ipcMain.handle('notes:capture', (_e, text) => {
+  const line = String(text).replace(/\r?\n/g, ' ').trim();
+  const id = notes.inboxAppend('- ' + line);
+  return { id, snap: notes.snapshot() };
+});
+// "▶ Send to…": type the text into a session through the same guarded queue as everything else
+ipcMain.handle('notes:send', (_e, target, text) => {
+  let t = target === 'lead' ? null : tabById(target);
+  if (!t && target === 'lead') { ensureLead(); t = leadTab(); }
+  if (!t) return { ok: false, error: 'That session is closed.' };
+  const r = R(t.id);
+  const held = !canType(r);
+  sendText(t, String(text));
+  return { ok: true, tabId: t.id, name: t.name, at: Date.now(), held };
+});
+
 // ---------------------------------------------------------------- window
 function createWindow() {
   const b = state.window || {};
@@ -652,7 +710,34 @@ function devControl() {
       }
       try { dbg.detach(); } catch {}
     }
-    if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
+    if (c.type === 'activate') { if (c.tab === NOTES_TAB) activate(NOTES_TAB); else { const t = findTab(c.tab); if (t) activate(t.id); } }
+    if (c.type === 'quit') app.quit();
+    // real (trusted) keyboard / mouse input, for testing the notes editor
+    const wc = win && win.webContents;
+    const pause = (ms) => new Promise(r => setTimeout(r, ms));
+    if (c.type === 'type' && wc) {
+      for (const ch of c.text) {
+        if (ch === '\n') { wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); wc.sendInputEvent({ type: 'char', keyCode: '\r' }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); }
+        else wc.sendInputEvent({ type: 'char', keyCode: ch });
+        await pause(12);
+      }
+    }
+    if (c.type === 'key' && wc) {
+      for (const k of [].concat(c.keys)) {
+        const parts = k.split('+'); const key = parts.pop(); const mods = parts.map(m => m.toLowerCase());
+        wc.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods });
+        wc.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods });
+        await pause(40);
+      }
+    }
+    if (c.type === 'click' && wc) {
+      const ev = { x: c.x, y: c.y, button: c.button || 'left', clickCount: 1, modifiers: c.mods || [] };
+      wc.sendInputEvent({ ...ev, type: 'mouseMove' }); await pause(30);
+      wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30);
+      wc.sendInputEvent({ ...ev, type: 'mouseUp' });
+      if (c.double) { await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseDown', clickCount: 2 }); wc.sendInputEvent({ ...ev, type: 'mouseUp', clickCount: 2 }); }
+    }
+    if (c.type === 'move' && wc) wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
     if (c.type === 'new') { const t = newTab({ cwd: c.cwd, name: c.name }); activate(t.id); }
     if (c.type === 'dump') fs.writeFileSync(path.join(DATA, 'dump.txt'), state.tabs.map(t => `==== ${t.name} [${R(t.id).live}]\n` + stripAnsi(R(t.id).buf.slice(-20000)).slice(-5000)).join('\n'));
     if (c.type === 'js' && win) { try { const v = await win.webContents.executeJavaScript(c.code); fs.writeFileSync(path.join(DATA, 'js-out.txt'), JSON.stringify(v, null, 2)); } catch (e) { fs.writeFileSync(path.join(DATA, 'js-out.txt'), String(e)); } }
@@ -665,7 +750,7 @@ app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
     port = server.address().port;
     ensureLead();
-    if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id;
+    if (!state.activeTabId || (state.activeTabId !== NOTES_TAB && !tabById(state.activeTabId))) state.activeTabId = state.tabs[0].id;
     saveNow();
     createWindow();
     devControl();
@@ -675,5 +760,6 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   for (const id of rt.keys()) killPty(id);
   try { saveNow(); } catch {}
+  try { notes.flush(); } catch {}
 });
 app.on('window-all-closed', () => app.quit());
