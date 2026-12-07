@@ -1,0 +1,404 @@
+/* Claude HQ renderer: folder tree, tabbed xterm terminals, manager board. */
+const $ = (s) => document.querySelector(s);
+const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const base = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+const join = (a, b) => a.replace(/[\\/]+$/, '') + '\\' + b;
+const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.round(s / 60) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago'; };
+
+let S = null;            // state from main
+const terms = new Map(); // tabId -> { term, fit, el }
+const kids = new Map();  // dir -> children (cache)
+let expanded = new Set();
+let selected = null;
+
+// ------------------------------------------------------------ boot
+(async () => {
+  const init = await hq.init();
+  S = init.state;
+  expanded = new Set(S.expanded || []);
+  selected = S.selected || S.roots[0];
+  applyLayout();
+  for (const t of S.tabs) { const x = ensureTerm(t.id); if (init.buffers[t.id]) x.term.write(init.buffers[t.id]); }
+  await renderTree();
+  render();
+  hq.onState((s) => { S = s; render(); });
+  hq.onData((id, d) => ensureTerm(id).term.write(d));
+  setInterval(renderBoard, 30000);
+})();
+
+// ------------------------------------------------------------ layout + splitters
+function applyLayout() {
+  document.documentElement.style.setProperty('--sw', (S.layout.sidebar || 270) + 'px');
+  document.documentElement.style.setProperty('--bw', (S.layout.board || 380) + 'px');
+}
+document.querySelectorAll('.split').forEach((sp) => {
+  sp.addEventListener('mousedown', (e) => {
+    e.preventDefault(); sp.classList.add('drag');
+    const which = sp.dataset.split;
+    const move = (ev) => {
+      if (which === 'sidebar') S.layout.sidebar = Math.max(160, Math.min(600, ev.clientX));
+      else S.layout.board = Math.max(240, Math.min(760, window.innerWidth - ev.clientX));
+      applyLayout(); fitActive();
+    };
+    const up = () => { sp.classList.remove('drag'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); hq.setUi({ layout: S.layout }); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  });
+});
+addEventListener('resize', () => fitActive());
+
+// ------------------------------------------------------------ tree
+async function children(dir, force) {
+  if (!force && kids.has(dir)) return kids.get(dir);
+  const c = await hq.listDir(dir); kids.set(dir, c); return c;
+}
+let treeGen = 0;
+async function renderTree() {
+  const gen = ++treeGen;
+  const tree = $('#tree');
+  const frag = document.createDocumentFragment();
+  const sessionsIn = {};
+  for (const t of (S.tabs || [])) sessionsIn[t.cwd.toLowerCase()] = (sessionsIn[t.cwd.toLowerCase()] || 0) + 1;
+  async function add(p, name, isDir, depth, isRoot) {
+    const row = h('div', 'node' + (isDir ? ' dir' : ' file') + (name.startsWith('.') ? ' dotf' : '') + (isRoot ? ' root' : '') + (p === selected ? ' sel' : ''));
+    row.style.setProperty('--d', depth);
+    row.dataset.path = p; row.dataset.dir = isDir ? '1' : '';
+    const open = isDir && expanded.has(p);
+    row.append(h('span', 'tw', isDir ? (open ? '▾' : '▸') : ''), h('span', 'ic', isDir ? (open ? '📂' : '📁') : fileIcon(name)), h('span', 'nm', isRoot ? p : name));
+    const n = sessionsIn[p.toLowerCase()]; if (n) row.append(h('span', 'badge', n));
+    row.draggable = true;
+    frag.append(row);
+    if (open) for (const c of await children(p)) await add(join(p, c.name), c.name, c.dir, depth + 1, false);
+  }
+  for (const r of S.roots) await add(r, r, true, 0, true);
+  if (gen !== treeGen) return;
+  tree.replaceChildren(frag);
+  $('#selName').textContent = base(selected || S.roots[0]);
+}
+function fileIcon(n) {
+  const e = n.split('.').pop().toLowerCase();
+  if (['md', 'txt'].includes(e)) return '📝';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(e)) return '🖼';
+  if (['json', 'yml', 'yaml', 'toml', 'env'].includes(e)) return '⚙';
+  return '📄';
+}
+const tree = $('#tree');
+tree.addEventListener('click', async (e) => {
+  const row = e.target.closest('.node'); if (!row) return;
+  const p = row.dataset.path;
+  if (row.dataset.dir) {
+    selected = p;
+    {
+      if (expanded.has(p)) expanded.delete(p); else { expanded.add(p); await children(p, true); }
+    }
+    hq.setUi({ expanded: [...expanded], selected });
+    renderTree();
+  }
+});
+tree.addEventListener('dblclick', (e) => {
+  const row = e.target.closest('.node'); if (!row) return;
+  if (row.dataset.dir) newSession(row.dataset.path); else hq.openPath(row.dataset.path);
+});
+tree.addEventListener('dragstart', (e) => {
+  const row = e.target.closest('.node'); if (!row) return;
+  e.dataTransfer.setData('application/x-hq-path', row.dataset.path);
+  e.dataTransfer.setData('text/plain', row.dataset.path);
+  e.dataTransfer.effectAllowed = 'copy';
+});
+tree.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.node'); if (!row) return;
+  e.preventDefault();
+  const p = row.dataset.path, isDir = !!row.dataset.dir;
+  const items = [];
+  if (isDir) items.push(['New Claude session here', () => newSession(p)]);
+  if (isDir) items.push(['Ask Team Lead about this folder…', () => { const t = $('#askText'); t.value = `In ${p}: `; t.focus(); }]);
+  items.push(['Insert path into current session', () => S.activeTabId && insertPaths(S.activeTabId, [p])]);
+  items.push(null);
+  items.push([isDir ? 'Open in Explorer' : 'Open', () => isDir ? hq.openPath(p) : hq.openPath(p)]);
+  items.push(['Reveal in Explorer', () => hq.reveal(p)]);
+  items.push(['Copy path', () => hq.clipWrite(p)]);
+  if (isDir) items.push(['Refresh', async () => { await children(p, true); renderTree(); }]);
+  if (row.classList.contains('root')) items.push(null, ['Remove root', () => hq.removeRoot(p)]);
+  showMenu(e.clientX, e.clientY, items);
+});
+$('#addRoot').onclick = () => hq.addRoot();
+$('#newHere').onclick = () => newSession(selected);
+$('#newTab').onclick = () => newSession(selected);
+
+function showMenu(x, y, items) {
+  const m = $('#menu'); m.replaceChildren();
+  for (const it of items) {
+    if (!it) { m.append(h('hr')); continue; }
+    const d = h('div', null, it[0]); d.onclick = () => { hideMenu(); it[1](); }; m.append(d);
+  }
+  m.classList.remove('hidden');
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 4) + 'px';
+}
+function hideMenu() { $('#menu').classList.add('hidden'); }
+addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(); });
+addEventListener('blur', hideMenu);
+
+async function newSession(cwd) {
+  const id = await hq.newTab(cwd || selected || S.roots[0]);
+  setTimeout(() => focusTerm(id), 50);
+}
+
+// ------------------------------------------------------------ terminals
+const THEME = {
+  background: '#14161a', foreground: '#d7dbe0', cursor: '#d97757', cursorAccent: '#14161a', selectionBackground: '#3b4250',
+  black: '#1e2127', red: '#e5534b', green: '#57ab5a', yellow: '#c69026', blue: '#539bf5', magenta: '#b083f0', cyan: '#39c5cf', white: '#d7dbe0',
+  brightBlack: '#636e7b', brightRed: '#ff938a', brightGreen: '#6bc46d', brightYellow: '#daaa3f', brightBlue: '#6cb6ff', brightMagenta: '#dcbdfb', brightCyan: '#56d4dd', brightWhite: '#f0f3f6',
+};
+function quotePath(p) { return /[\s&()\[\]{}^=;!'+,`~]/.test(p) ? `"${p}"` : p; }
+function insertPaths(id, paths) {
+  if (!paths.length) return;
+  hq.input(id, paths.map(quotePath).join(' ') + ' ');
+  focusTerm(id);
+}
+
+function ensureTerm(id) {
+  if (terms.has(id)) return terms.get(id);
+  const el = h('div', 'term'); el.dataset.id = id;
+  $('#terms').append(el);
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', fontSize: 13, lineHeight: 1.15,
+    cursorBlink: true, scrollback: 20000, allowProposedApi: true, theme: THEME, macOptionIsMeta: true,
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => { if (ev.ctrlKey) hq.openUrl(uri); }));
+  term.open(el);
+  term.onData((d) => hq.input(id, d));
+  term.onResize(({ cols, rows }) => hq.resize(id, cols, rows));
+
+  // Windows file paths become Ctrl+clickable, like VS Code
+  term.registerLinkProvider({
+    provideLinks(y, cb) {
+      const line = term.buffer.active.getLine(y - 1);
+      if (!line) return cb(undefined);
+      const text = line.translateToString(true);
+      const re = /(?:"([A-Za-z]:\\[^"\r\n]+)"|([A-Za-z]:\\[^\s"'<>|*?`]+))/g;
+      const links = []; let m;
+      while ((m = re.exec(text))) {
+        const p = (m[1] || m[2]).replace(/[.,:;)\]]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+        const start = m.index + (m[1] ? 1 : 0);
+        links.push({
+          range: { start: { x: start + 1, y }, end: { x: start + p.length, y } },
+          text: p,
+          decorations: { underline: true, pointerCursor: true },
+          activate: (ev) => { if (ev.ctrlKey) hq.openPath(p); },
+          hover: () => { $('#termInfo').textContent = 'Ctrl+click to open ' + p; },
+          leave: () => updateInfo(),
+        });
+      }
+      cb(links.length ? links : undefined);
+    },
+  });
+
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true;
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'c' && term.hasSelection()) { hq.clipWrite(term.getSelection()); term.clearSelection(); return false; }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { if (term.hasSelection()) hq.clipWrite(term.getSelection()); return false; }
+    if (e.ctrlKey && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      hq.clipRead().then((t) => { if (t) term.paste(t); else hq.input(id, '\x16'); }); // no text: let Claude read an image from the clipboard
+      return false;
+    }
+    if (e.shiftKey && e.key === 'Enter') { hq.input(id, '\x1b\r'); return false; } // newline in the Claude prompt
+    if (appShortcut(e)) return false;
+    return true;
+  });
+
+  // drag & drop: files from Explorer or from the folder tree -> insert their paths
+  el.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; el.classList.add('drop'); });
+  el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
+  el.addEventListener('drop', (e) => {
+    e.preventDefault(); el.classList.remove('drop');
+    const inner = e.dataTransfer.getData('application/x-hq-path');
+    const paths = inner ? [inner] : [...e.dataTransfer.files].map((f) => hq.pathForFile(f)).filter(Boolean);
+    if (!paths.length) { const t = e.dataTransfer.getData('text/plain'); if (t) paths.push(t); }
+    insertPaths(id, paths);
+  });
+
+  const x = { term, fit, el, opened: false };
+  terms.set(id, x);
+  try { fit.fit(); } catch {}
+  hq.resize(id, term.cols, term.rows);
+  return x;
+}
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => e.preventDefault());
+
+// Hidden terminals use visibility:hidden, so they can be fitted too; keeping every tab at the
+// real size means background sessions (e.g. ones the Team Lead opened) render at the right width.
+let fitRaf = 0;
+function fitActive() {
+  cancelAnimationFrame(fitRaf);
+  fitRaf = requestAnimationFrame(() => { for (const x of terms.values()) { try { x.fit.fit(); } catch {} } });
+}
+function focusTerm(id) { const x = terms.get(id); if (x) x.term.focus(); }
+
+function appShortcut(e) {
+  if (e.ctrlKey && e.key === 'Tab') { cycle(e.shiftKey ? -1 : 1); return true; }
+  // Ctrl+Shift so Claude keeps its own Ctrl+W / Ctrl+T in the prompt
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { newSession(selected); return true; }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'w') { if (S.activeTabId) closeTab(S.activeTabId); return true; }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { hq.devtools(); return true; }
+  if (e.ctrlKey && e.key.toLowerCase() === 'l' && e.shiftKey) { $('#askText').focus(); return true; }
+  return false;
+}
+addEventListener('keydown', (e) => { if (!e.target.closest('.xterm') && appShortcut(e)) e.preventDefault(); });
+function cycle(d) {
+  const i = S.tabs.findIndex((t) => t.id === S.activeTabId);
+  const t = S.tabs[(i + d + S.tabs.length) % S.tabs.length];
+  if (t) { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); }
+}
+function closeTab(id) {
+  const t = S.tabs.find((x) => x.id === id); if (!t) return;
+  if (['working', 'needs_approval', 'starting'].includes(t.live) && !confirm(`"${t.name}" is still running. Close it?`)) return;
+  hq.closeTab(id);
+  const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); }
+}
+
+// ------------------------------------------------------------ render
+let lastActive = null;
+function render() {
+  applyLayout();
+  renderTabs();
+  for (const t of S.tabs) ensureTerm(t.id);
+  for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
+  for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
+  let empty = $('#terms .empty');
+  if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
+  else if (empty) empty.remove();
+  if (S.activeTabId && S.activeTabId !== lastActive) {
+    lastActive = S.activeTabId;
+    const x = terms.get(S.activeTabId);
+    requestAnimationFrame(() => {
+      try { x.fit.fit(); } catch {}
+      hq.ensure(S.activeTabId, x.term.cols, x.term.rows); // start (or resume) claude when its tab is first shown
+      x.term.focus();
+    });
+  }
+  updateInfo();
+  renderBoard();
+  renderTree();
+}
+function updateInfo() {
+  const t = S.tabs.find((x) => x.id === S.activeTabId);
+  $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
+}
+
+let dragTab = null;
+function renderTabs() {
+  const bar = $('#tabs');
+  const editing = bar.querySelector('input');
+  if (editing) return;
+  bar.replaceChildren();
+  for (const t of S.tabs) {
+    const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : ''));
+    el.title = `${t.name}\n${t.cwd}\n${liveText(t.live)}`;
+    const dot = h('span', 'dot ' + t.live);
+    const nm = h('span', 'nm', t.name);
+    const x = h('button', 'x', '✕'); x.title = 'Close (Ctrl+Shift+W)';
+    x.onclick = (e) => { e.stopPropagation(); closeTab(t.id); };
+    el.append(dot, nm, x);
+    el.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
+    el.onauxclick = (e) => { if (e.button === 1) closeTab(t.id); };
+    el.ondblclick = () => renameTab(el, t);
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        ['Rename', () => renameTab(el, t)],
+        ['Restart Claude (resume)', () => hq.restart(t.id)],
+        ['Reveal folder', () => hq.openPath(t.cwd)],
+        ['Copy session id', () => hq.clipWrite(t.sessionId)],
+        null,
+        ['Close', () => closeTab(t.id)],
+      ]);
+    };
+    el.draggable = true;
+    el.ondragstart = (e) => { dragTab = t.id; e.dataTransfer.effectAllowed = 'move'; };
+    el.ondragover = (e) => { if (dragTab) { e.preventDefault(); el.classList.add('dragover'); } };
+    el.ondragleave = () => el.classList.remove('dragover');
+    el.ondrop = (e) => { e.preventDefault(); el.classList.remove('dragover'); if (dragTab && dragTab !== t.id) hq.moveTab(dragTab, S.tabs.findIndex((x) => x.id === t.id)); dragTab = null; };
+    bar.append(el);
+  }
+}
+function renameTab(el, t) {
+  const nm = el.querySelector('.nm');
+  const inp = h('input'); inp.value = t.name;
+  nm.replaceWith(inp); inp.focus(); inp.select();
+  const done = (ok) => { if (ok && inp.value.trim()) hq.rename(t.id, inp.value); inp.remove(); renderTabs(); };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); e.stopPropagation(); };
+  inp.onblur = () => done(true);
+  inp.onclick = (e) => e.stopPropagation();
+}
+
+// ------------------------------------------------------------ board
+function liveText(l) {
+  return { paused: 'Paused — open to resume', starting: 'Starting…', working: 'Working', waiting: 'Waiting for you', needs_approval: 'Needs your approval', exited: 'Stopped' }[l] || l;
+}
+const STATUS_TEXT = { working: 'Working', needs_input: 'Needs you', blocked: 'Blocked', done: 'Done', idle: 'Idle' };
+function bucket(t, c) {
+  if (t.live === 'needs_approval' || c.status === 'needs_input' || c.status === 'blocked') return 0;
+  if (t.live === 'working' || t.live === 'starting') return 1;
+  if (c.status === 'done') return 3;
+  return 2;
+}
+const BUCKETS = ['Needs you', 'Working', 'Waiting / idle', 'Done'];
+const openHist = new Set();
+function renderBoard() {
+  if (!S) return;
+  const wrap = $('#cards');
+  const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
+  items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
+  const counts = [0, 0, 0, 0]; items.forEach((o) => counts[o.b]++);
+  $('#boardCounts').textContent = counts[0] ? `${counts[0]} need you` : `${counts[1]} working`;
+  const frag = document.createDocumentFragment();
+  let g = -1;
+  for (const { t, c, b } of items) {
+    if (b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
+    const st = t.live === 'needs_approval' ? 'needs' : c.status || 'idle';
+    const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : ''));
+    const top = h('div', 'top');
+    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting') ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
+    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
+    top.append(h('span', 'dot ' + t.live), h('span', 'who', (t.role === 'lead' ? '★ ' : '') + t.name), h('span', 'pill ' + pillState, pillText));
+    card.append(top);
+    card.append(h('div', 'where', t.cwd));
+    if (c.headline) card.append(h('div', 'hl', c.headline));
+    if (c.summary) card.append(h('div', 'sum', c.summary));
+    if (c.needs) { const n = h('div', 'needs'); n.append(h('b', null, 'Needs from you: '), document.createTextNode(c.needs)); card.append(n); }
+    if (c.next && c.status !== 'done') card.append(h('div', 'next', 'Next: ' + c.next));
+    if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
+    const meta = h('div', 'meta');
+    meta.append(h('span', null, c.updatedAt ? 'updated ' + ago(c.updatedAt) : ''));
+    if (c.history && c.history.length > 1) {
+      const a = h('a', null, openHist.has(t.id) ? 'hide history' : `history (${c.history.length})`);
+      a.onclick = (e) => { e.stopPropagation(); openHist.has(t.id) ? openHist.delete(t.id) : openHist.add(t.id); renderBoard(); };
+      meta.append(a);
+    }
+    if (c.status === 'done' || c.status === 'needs_input') {
+      const a = h('a', null, 'clear'); a.title = 'Mark as seen'; a.onclick = (e) => { e.stopPropagation(); hq.clearCard(t.id); }; meta.append(a);
+    }
+    card.append(meta);
+    if (openHist.has(t.id) && c.history) {
+      const hi = h('div', 'hist');
+      for (const x of c.history) hi.append(h('div', null, `${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${STATUS_TEXT[x.status] || x.status} · ${x.headline}`));
+      card.append(hi);
+    }
+    card.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
+    frag.append(card);
+  }
+  wrap.replaceChildren(frag);
+}
+
+// ------------------------------------------------------------ ask the lead
+$('#ask').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $('#askText').value.trim(); if (!v) return;
+  hq.askLead(v); $('#askText').value = '';
+});
+$('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });

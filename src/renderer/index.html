@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:">
+<title>Claude HQ</title>
+<link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="pane-head">
+      <span>Folders</span>
+      <span class="grow"></span>
+      <button id="addRoot" title="Add a root folder">+</button>
+    </div>
+    <div id="tree" tabindex="0"></div>
+    <div id="sideFoot">
+      <button id="newHere" class="primary" title="Ctrl+Shift+T">New session in <b id="selName">…</b></button>
+    </div>
+  </aside>
+  <div class="split" data-split="sidebar"></div>
+  <main id="center">
+    <div id="tabbar">
+      <div id="tabs"></div>
+      <button id="newTab" title="New session in the selected folder (Ctrl+Shift+T)">+</button>
+    </div>
+    <div id="terms"></div>
+    <div id="termInfo"></div>
+  </main>
+  <div class="split" data-split="board"></div>
+  <aside id="board">
+    <div class="pane-head"><span>Board</span><span class="grow"></span><span id="boardCounts"></span></div>
+    <form id="ask">
+      <textarea id="askText" rows="3" placeholder="Ask the Team Lead for something… (Ctrl+Enter)"></textarea>
+      <button class="primary" type="submit">Send to Team Lead</button>
+    </form>
+    <div id="cards"></div>
+  </aside>
+</div>
+<div id="menu" class="menu hidden"></div>
+<script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

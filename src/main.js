@@ -1,0 +1,679 @@
+// Claude HQ — main process.
+// Owns: persisted state (tabs, board, layout), one pty per tab running the real `claude` CLI
+// (your logged-in subscription), a local MCP server the sessions use to talk to the board and
+// to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
+
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
+const pty = require('@lydell/node-pty');
+const prompts = require('./prompts');
+const transcripts = require('./transcripts');
+
+app.setName('Claude HQ');
+app.setPath('userData', path.join(app.getPath('appData'), 'Claude HQ'));
+const DATA = app.getPath('userData');
+const SESS_DIR = path.join(DATA, 'sessions');
+const STATE_FILE = path.join(DATA, 'state.json');
+fs.mkdirSync(SESS_DIR, { recursive: true });
+
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+const LOG = path.join(DATA, 'hq.log');
+function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
+
+// ---------------------------------------------------------------- state
+function defaultRoot() {
+  return fs.existsSync('D:\\Code') ? 'D:\\Code' : os.homedir();
+}
+function defaultState() {
+  return {
+    version: 1,
+    roots: [defaultRoot()],
+    expanded: [],
+    selected: null,
+    tabs: [],
+    activeTabId: null,
+    board: {},
+    window: { width: 1500, height: 920 },
+    layout: { sidebar: 270, board: 380 },
+    secret: crypto.randomBytes(18).toString('hex'),
+  };
+}
+function loadState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    return Object.assign(defaultState(), s);
+  } catch { return defaultState(); }
+}
+let state = loadState();
+let saveTimer = null;
+function saveNow() {
+  clearTimeout(saveTimer);
+  const tmp = STATE_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+  fs.renameSync(tmp, STATE_FILE);
+}
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
+
+// ---------------------------------------------------------------- runtime (not persisted)
+const rt = new Map(); // tabId -> { proc, buf, live, queue[], ready, startedAt }
+function R(tabId) {
+  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false });
+  return rt.get(tabId);
+}
+const BUF_MAX = 400_000;
+
+let win = null;
+let port = 0;
+
+function tabById(id) { return state.tabs.find(t => t.id === id); }
+function findTab(ref) {
+  if (!ref) return null;
+  const r = String(ref).trim().toLowerCase();
+  return state.tabs.find(t => t.id === r) ||
+    state.tabs.find(t => t.name.toLowerCase() === r) ||
+    state.tabs.find(t => t.id.startsWith(r)) ||
+    state.tabs.find(t => t.name.toLowerCase().includes(r));
+}
+function leadTab() { return state.tabs.find(t => t.role === 'lead'); }
+
+function publicState() {
+  return {
+    roots: state.roots, expanded: state.expanded, selected: state.selected,
+    activeTabId: state.activeTabId, layout: state.layout, board: state.board,
+    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
+  };
+}
+let pushTimer = null;
+function push() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('state', publicState()); }, 30);
+}
+function changed() { save(); push(); }
+
+function setLive(tab, live) {
+  const r = R(tab.id);
+  if (r.live === live) return;
+  const prev = r.live;
+  r.live = live;
+  push();
+  if (r.queue.length && (live === 'waiting' || live === 'working')) setTimeout(() => flushQueue(tab), 1200);
+  if (live === 'needs_approval') notify(`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id);
+  else if (live === 'waiting' && prev === 'working' && win && !win.isFocused()) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
+}
+function notify(title, body, tabId) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, silent: false });
+  n.on('click', () => { if (win) { win.show(); win.focus(); activate(tabId); } });
+  n.show();
+}
+function activate(tabId) {
+  if (!tabById(tabId)) return;
+  state.activeTabId = tabId;
+  changed();
+}
+
+// ---------------------------------------------------------------- claude binary
+function findClaude() {
+  const cands = [
+    path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
+    path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude', 'claude.exe'),
+  ];
+  for (const c of cands) if (c && fs.existsSync(c)) return { file: c, pre: [] };
+  return { file: process.env.ComSpec || 'cmd.exe', pre: ['/c', 'claude'] }; // whatever is on PATH
+}
+const CLAUDE = findClaude();
+
+// ---------------------------------------------------------------- tabs
+function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null }) {
+  const tab = {
+    id: crypto.randomBytes(4).toString('hex'),
+    role, cwd,
+    name: uniqueName(name || (role === 'lead' ? 'Team Lead' : path.basename(cwd) || cwd)),
+    sessionId: crypto.randomUUID(),
+    createdAt: Date.now(),
+    assignedBy,
+    initialTask: task,
+  };
+  if (role === 'lead') state.tabs.unshift(tab); else state.tabs.push(tab);
+  state.board[tab.id] = {
+    status: task ? 'working' : 'idle',
+    headline: task ? firstLine(task) : (role === 'lead' ? 'Ready. Ask me for anything.' : 'New session, no task yet'),
+    summary: '', needs: '', next: '', progress: null,
+    updatedAt: Date.now(), history: [],
+  };
+  changed();
+  return tab;
+}
+function uniqueName(base) {
+  let n = base, i = 2;
+  while (state.tabs.some(t => t.name === n)) n = `${base} ${i++}`;
+  return n;
+}
+function firstLine(s) { const l = String(s).split(/\r?\n/).find(x => x.trim()) || ''; return l.length > 140 ? l.slice(0, 137) + '…' : l; }
+
+function writeSessionFiles(tab) {
+  const dir = path.join(SESS_DIR, tab.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const auth = { Authorization: `Bearer ${state.secret}` };
+  const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
+  const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
+  const settings = {
+    hooks: {
+      SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${state.secret}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
+      UserPromptSubmit: hook(), PostToolUse: hook(),
+      PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
+    },
+  };
+  const mcpPath = path.join(dir, 'mcp.json');
+  const setPath = path.join(dir, 'settings.json');
+  fs.writeFileSync(mcpPath, JSON.stringify(mcp, null, 2));
+  fs.writeFileSync(setPath, JSON.stringify(settings, null, 2));
+  return { mcpPath, setPath };
+}
+
+function startPty(tab, cols = 120, rows = 32) {
+  const r = R(tab.id);
+  if (r.proc) return;
+  if (!fs.existsSync(tab.cwd)) {
+    emit(tab.id, `\r\n\x1b[31mFolder not found: ${tab.cwd}\x1b[0m\r\n`);
+    setLive(tab, 'exited');
+    return;
+  }
+  const { mcpPath, setPath } = writeSessionFiles(tab);
+  const hasTranscript = !!transcripts.find(tab.sessionId, tab.transcriptPath);
+  const args = [...CLAUDE.pre];
+  if (hasTranscript) args.push('--resume', tab.sessionId);
+  else args.push('--session-id', tab.sessionId, '--name', tab.name);
+  args.push('--settings', setPath);
+  args.push('--append-system-prompt', prompts.system(tab, state));
+  args.push('--allowedTools', 'mcp__hq__*');
+  args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
+  if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab));
+
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription
+  delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ATTACH_CONSOLE;
+  env.CLAUDE_HQ_TAB = tab.id;
+  env.COLORTERM = 'truecolor';
+
+  let proc;
+  try {
+    proc = pty.spawn(CLAUDE.file, args, { name: 'xterm-256color', cols, rows, cwd: tab.cwd, env, useConpty: true });
+  } catch (e) {
+    emit(tab.id, `\r\n\x1b[31mCould not start claude: ${e.message}\x1b[0m\r\n`);
+    setLive(tab, 'exited');
+    return;
+  }
+  log('spawn', tab.name, JSON.stringify(args.slice(0, 4)));
+  r.proc = proc; r.ready = false; r.startedAt = Date.now();
+  setLive(tab, 'starting');
+  if (tab.initialTask) { delete tab.initialTask; save(); }
+  proc.onData(d => emit(tab.id, d));
+  proc.onExit(({ exitCode }) => {
+    if (r.proc !== proc) return;
+    r.proc = null; r.ready = false;
+    emit(tab.id, `\r\n\x1b[90m[Claude exited (${exitCode}). Press Enter to resume this session.]\x1b[0m\r\n`);
+    setLive(tab, 'exited');
+  });
+  // fallback in case SessionStart hook never arrives (e.g. sitting at a trust prompt)
+  // no hook / MCP contact after 20s: most likely a trust prompt, which the manager has to answer
+  setTimeout(() => { if (r.proc === proc && !r.ready) setLive(tab, 'needs_approval'); }, 20000);
+}
+
+function emit(tabId, d) {
+  const r = R(tabId);
+  r.buf += d;
+  if (r.buf.length > BUF_MAX) r.buf = r.buf.slice(r.buf.length - BUF_MAX);
+  if (win && !win.isDestroyed()) win.webContents.send('pty:data', tabId, d);
+}
+
+function killPty(tabId) {
+  const r = rt.get(tabId);
+  if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} }
+}
+
+// type a message into a session as if the manager typed it
+function sendText(tab, text) {
+  const r = R(tab.id);
+  r.queue.push(text);
+  if (!r.proc) startPty(tab);
+  else flushQueue(tab);
+}
+// Typed text ends with Enter, so never type while the session shows an approval or trust prompt:
+// that Enter would accept it. Held messages go out on the next Stop / ready / tool run.
+function canType(r) { return !!r.proc && r.ready && (r.live === 'waiting' || r.live === 'working'); }
+function flushQueue(tab) {
+  const r = R(tab.id);
+  if (!r.queue.length || !canType(r)) return;
+  const msgs = r.queue.splice(0);
+  let delay = 600;
+  for (const m of msgs) {
+    setTimeout(() => {
+      if (!canType(r)) { r.queue.unshift(m); return; }
+      r.proc.write('\x1b[200~' + m.replace(/\r\n/g, '\n') + '\x1b[201~');
+      setTimeout(() => r.proc && r.proc.write('\r'), 250);
+    }, delay);
+    delay += 1200;
+  }
+}
+
+function closeTab(tabId) {
+  killPty(tabId);
+  rt.delete(tabId);
+  state.tabs = state.tabs.filter(t => t.id !== tabId);
+  delete state.board[tabId];
+  if (state.activeTabId === tabId) state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
+  fs.rm(path.join(SESS_DIR, tabId), { recursive: true, force: true }, () => {});
+  changed();
+}
+
+function ensureLead() {
+  if (!leadTab()) newTab({ cwd: state.roots[0], role: 'lead' });
+}
+
+// ---------------------------------------------------------------- board
+function boardUpdate(tab, a) {
+  const prev = state.board[tab.id] || { history: [] };
+  const card = {
+    ...prev,
+    status: a.status || prev.status || 'working',
+    headline: a.headline ?? prev.headline ?? '',
+    summary: a.summary ?? prev.summary ?? '',
+    needs: a.needs_from_manager ?? (a.status && a.status !== 'needs_input' && a.status !== 'blocked' ? '' : prev.needs) ?? '',
+    next: a.next_steps ?? prev.next ?? '',
+    progress: typeof a.progress === 'number' ? Math.max(0, Math.min(100, a.progress)) : prev.progress ?? null,
+    updatedAt: Date.now(),
+  };
+  card.history = [{ at: card.updatedAt, status: card.status, headline: card.headline }, ...(prev.history || [])].slice(0, 30);
+  state.board[tab.id] = card;
+  changed();
+  if (card.status === 'needs_input' || card.status === 'blocked') notify(`${tab.name}: ${card.status === 'blocked' ? 'blocked' : 'needs you'}`, card.needs || card.headline, tab.id);
+}
+
+// When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
+// so it never has to poll or sleep.
+function reportToLead(tab) {
+  if (tab.role === 'lead' || !tab.assignedBy) return;
+  const lead = tabById(tab.assignedBy); if (!lead) return;
+  const c = state.board[tab.id]; if (!c || !['done', 'needs_input', 'blocked'].includes(c.status)) return;
+  const key = c.status + '|' + c.updatedAt;
+  if (tab.lastReported === key) return;
+  tab.lastReported = key; save();
+  const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
+  sendText(lead, `[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. If this finishes what the manager asked for, give a short plain-language report.`);
+}
+
+// ---------------------------------------------------------------- MCP tools
+const STATUS = ['working', 'needs_input', 'blocked', 'done'];
+const T = {
+  board_update: {
+    description: 'Post your status to the manager\'s board. Write for a busy manager who does not read code: plain words, no jargon, no file dumps. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
+    inputSchema: { type: 'object', properties: {
+      status: { type: 'string', enum: STATUS },
+      headline: { type: 'string', description: 'One short sentence: what you are doing, or the result.' },
+      summary: { type: 'string', description: '2-5 short plain sentences: the requirement as you understood it, what you did / are doing, anything risky.' },
+      needs_from_manager: { type: 'string', description: 'Exactly what you need from the manager (a decision, access, an approval). Empty if nothing.' },
+      next_steps: { type: 'string', description: 'What happens next, in one or two sentences.' },
+      progress: { type: 'number', description: 'Rough percent complete, 0-100.' },
+    }, required: ['status', 'headline'] },
+  },
+  list_sessions: {
+    description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  read_session: {
+    description: 'Read another session\'s recent conversation (user requests and assistant replies, tool noise summarised) plus its board card. Use it to pick up context or check on another session\'s work.',
+    inputSchema: { type: 'object', properties: {
+      session: { type: 'string', description: 'Session name or id from list_sessions.' },
+      last_messages: { type: 'number', description: 'How many recent messages to return (default 30, max 200).' },
+    }, required: ['session'] },
+  },
+};
+const LEAD_T = {
+  list_projects: {
+    description: 'List the project folders under the manager\'s code roots, each with a one-line description (from CLAUDE.md / README / package.json) and when it last changed.',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Optional substring to filter folder names.' } } },
+  },
+  spawn_session: {
+    description: 'Open a new Claude session (a new tab, a new "employee") in a project folder and hand it a task. The brief is everything it will know: include the goal, background, constraints and what "done" looks like. Returns the session name.',
+    inputSchema: { type: 'object', properties: {
+      folder: { type: 'string', description: 'Absolute path, or a folder name under a code root.' },
+      task: { type: 'string', description: 'The full, self-contained brief.' },
+      name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
+    }, required: ['folder', 'task'] },
+  },
+  send_to_session: {
+    description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused.',
+    inputSchema: { type: 'object', properties: {
+      session: { type: 'string' }, message: { type: 'string' },
+    }, required: ['session', 'message'] },
+  },
+};
+function toolsFor(tab) {
+  const all = { ...T, ...(tab.role === 'lead' ? LEAD_T : {}) };
+  return Object.entries(all).map(([name, d]) => ({ name, ...d }));
+}
+
+function liveLabel(l) {
+  return { paused: 'paused (not running)', starting: 'starting', working: 'working', waiting: 'idle, waiting for input', needs_approval: 'waiting for the manager to approve an action', exited: 'stopped' }[l] || l;
+}
+
+function resolveFolder(f) {
+  if (!f) return null;
+  if (path.isAbsolute(f)) return fs.existsSync(f) ? path.resolve(f) : null;
+  for (const root of state.roots) {
+    const p = path.join(root, f);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function listProjects(filter) {
+  const out = [];
+  for (const root of state.roots) {
+    let ents = [];
+    try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (filter && !e.name.toLowerCase().includes(filter.toLowerCase())) continue;
+      const p = path.join(root, e.name);
+      let desc = '';
+      for (const f of ['CLAUDE.md', 'README.md', 'readme.md']) {
+        try {
+          const lines = fs.readFileSync(path.join(p, f), 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#') && !s.startsWith('<') && !s.startsWith('!['));
+          if (lines[0]) { desc = lines[0].slice(0, 180); break; }
+        } catch {}
+      }
+      if (!desc) { try { desc = (JSON.parse(fs.readFileSync(path.join(p, 'package.json'), 'utf8')).description || '').slice(0, 180); } catch {} }
+      let mtime = 0; try { mtime = fs.statSync(p).mtimeMs; } catch {}
+      out.push({ p, desc, mtime });
+    }
+  }
+  out.sort((a, b) => b.mtime - a.mtime);
+  return out.map(o => `${o.p}  (changed ${new Date(o.mtime).toISOString().slice(0, 10)})${o.desc ? ' — ' + o.desc : ''}`).join('\n') || 'No folders found.';
+}
+
+async function callTool(tab, name, a = {}) {
+  const lead = tab.role === 'lead';
+  switch (name) {
+    case 'board_update':
+      if (!STATUS.includes(a.status)) throw new Error('status must be one of ' + STATUS.join(', '));
+      boardUpdate(tab, a);
+      return 'Board updated.';
+    case 'list_sessions':
+      return state.tabs.map(t => {
+        const c = state.board[t.id] || {};
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
+      }).join('\n') || 'No sessions.';
+    case 'read_session': {
+      const t = findTab(a.session);
+      if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');
+      const n = Math.max(1, Math.min(200, a.last_messages || 30));
+      const c = state.board[t.id] || {};
+      const conv = transcripts.read(t.sessionId, t.transcriptPath, n);
+      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}\n--- last ${n} messages ---\n${conv}`;
+    }
+    case 'list_projects':
+      if (!lead) break;
+      return `Code roots: ${state.roots.join(', ')}\n\n` + listProjects(a.filter);
+    case 'spawn_session': {
+      if (!lead) break;
+      const folder = resolveFolder(a.folder);
+      if (!folder) throw new Error('Folder not found: ' + a.folder);
+      const t = newTab({ cwd: folder, name: a.name, task: a.task, assignedBy: tab.id });
+      startPty(t);
+      return `Started session "${t.name}" [id ${t.id}] in ${folder}. It will post to the board as it works. Check on it with read_session / list_sessions.`;
+    }
+    case 'send_to_session': {
+      if (!lead) break;
+      const t = findTab(a.session);
+      if (!t) throw new Error('No session matches "' + a.session + '".');
+      if (t.id === tab.id) throw new Error('That is you.');
+      sendText(t, String(a.message));
+      return `Message sent to ${t.name}.`;
+    }
+  }
+  throw new Error('Unknown tool: ' + name);
+}
+
+async function handleRpc(tab, msg) {
+  const { id, method, params } = msg;
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  log('mcp', tab.name, method, method === 'tools/call' ? params.name : '');
+  if (id === undefined || id === null) return null; // notification
+  try {
+    switch (method) {
+      case 'initialize':
+        return ok({
+          protocolVersion: params?.protocolVersion || '2025-06-18',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'claude-hq', version: '0.1.0' },
+          instructions: prompts.mcpInstructions(tab),
+        });
+      case 'ping': return ok({});
+      case 'tools/list': {
+        const r = R(tab.id);
+        if (!r.ready && r.proc) { r.ready = true; if (r.live === 'starting') setLive(tab, 'waiting'); setTimeout(() => flushQueue(tab), 2500); }
+        return ok({ tools: toolsFor(tab) });
+      }
+      case 'tools/call': {
+        try {
+          const text = await callTool(tab, params.name, params.arguments || {});
+          return ok({ content: [{ type: 'text', text }] });
+        } catch (e) {
+          return ok({ content: [{ type: 'text', text: 'Error: ' + e.message }], isError: true });
+        }
+      }
+      case 'resources/list': return ok({ resources: [] });
+      case 'prompts/list': return ok({ prompts: [] });
+      default: return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } };
+    }
+  } catch (e) {
+    return { jsonrpc: '2.0', id, error: { code: -32603, message: e.message } };
+  }
+}
+
+// ---------------------------------------------------------------- hooks
+function onHook(tab, ev) {
+  log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || '');
+  const r = R(tab.id);
+  if (ev.session_id && ev.session_id !== tab.sessionId) { tab.sessionId = ev.session_id; save(); }
+  if (ev.transcript_path && ev.transcript_path !== tab.transcriptPath) { tab.transcriptPath = ev.transcript_path; save(); }
+  switch (ev.hook_event_name) {
+    case 'SessionStart':
+      setLive(tab, 'waiting');
+      if (!r.ready) { r.ready = true; setTimeout(() => flushQueue(tab), 1500); }
+      break;
+    case 'UserPromptSubmit': case 'PostToolUse':
+      setLive(tab, 'working'); break;
+    case 'PermissionRequest':
+      setLive(tab, 'needs_approval'); break;
+    case 'Notification':
+      if (ev.notification_type === 'permission_prompt') setLive(tab, 'needs_approval');
+      else if (ev.notification_type === 'idle_prompt') setLive(tab, 'waiting');
+      break;
+    case 'Stop':
+      setLive(tab, 'waiting');
+      reportToLead(tab);
+      break;
+    case 'SessionEnd':
+      break; // pty exit handles it
+  }
+}
+
+// ---------------------------------------------------------------- local server (MCP + hooks)
+function readBody(req) {
+  return new Promise((res, rej) => {
+    let b = ''; req.setEncoding('utf8');
+    req.on('data', c => { b += c; if (b.length > 5e6) req.destroy(); });
+    req.on('end', () => res(b)); req.on('error', rej);
+  });
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.headers.authorization !== `Bearer ${state.secret}`) { res.writeHead(401); return res.end(); }
+    const m = req.url.match(/^\/(mcp|hook)\/([0-9a-f]+)/);
+    const tab = m && tabById(m[2]);
+    if (!tab) { res.writeHead(404); return res.end(); }
+    if (m[1] === 'hook') {
+      const body = await readBody(req);
+      try { onHook(tab, JSON.parse(body)); } catch {}
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{}');
+    }
+    // MCP streamable HTTP, JSON responses only (no SSE stream)
+    if (req.method === 'GET') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
+    if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
+    const body = JSON.parse(await readBody(req) || 'null');
+    const headers = { 'Content-Type': 'application/json', 'Mcp-Session-Id': tab.id };
+    if (Array.isArray(body)) {
+      const out = (await Promise.all(body.map(x => handleRpc(tab, x)))).filter(Boolean);
+      if (!out.length) { res.writeHead(202, headers); return res.end(); }
+      res.writeHead(200, headers); return res.end(JSON.stringify(out));
+    }
+    const out = await handleRpc(tab, body);
+    if (!out) { res.writeHead(202, headers); return res.end(); }
+    res.writeHead(200, headers); res.end(JSON.stringify(out));
+  } catch (e) {
+    res.writeHead(500); res.end(String(e && e.message));
+  }
+});
+
+// ---------------------------------------------------------------- IPC
+ipcMain.handle('init', () => {
+  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file };
+});
+ipcMain.handle('fs:list', (_e, dir) => {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .map(e => ({ name: e.name, dir: e.isDirectory() || (e.isSymbolicLink() && safeIsDir(path.join(dir, e.name))) }))
+      .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  } catch { return []; }
+});
+function safeIsDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
+
+ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => { const t = tabById(tabId); if (t) startPty(t, cols, rows); });
+ipcMain.on('pty:input', (_e, tabId, data) => {
+  const t = tabById(tabId); if (!t) return;
+  const r = R(tabId);
+  if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
+  r.proc.write(data);
+  // the manager answering an approval prompt: leave the amber state right away
+  if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; setLive(t, 'working'); }
+});
+ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
+  const r = rt.get(tabId);
+  if (r && r.proc && cols > 10 && rows > 3) { try { r.proc.resize(cols, rows); } catch {} }
+});
+ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
+  const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
+  state.activeTabId = t.id; changed();
+  return t.id;
+});
+ipcMain.on('tab:close', (_e, id) => closeTab(id));
+ipcMain.on('tab:activate', (_e, id) => activate(id));
+ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); if (t && name.trim()) { t.name = name.trim(); changed(); } });
+ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
+ipcMain.on('tab:move', (_e, id, toIndex) => {
+  const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
+  const [t] = state.tabs.splice(i, 1); state.tabs.splice(toIndex, 0, t); changed();
+});
+ipcMain.on('lead:ask', (_e, text) => { ensureLead(); const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, text); });
+ipcMain.on('ui:set', (_e, patch) => {
+  for (const k of ['expanded', 'selected', 'layout']) if (k in patch) state[k] = patch[k];
+  save();
+});
+ipcMain.handle('roots:add', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return;
+  if (!state.roots.includes(r.filePaths[0])) state.roots.push(r.filePaths[0]);
+  changed();
+});
+ipcMain.on('roots:remove', (_e, p) => { if (state.roots.length > 1) { state.roots = state.roots.filter(x => x !== p); changed(); } });
+ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; changed(); } });
+// opening files never runs a program or script: those are revealed in Explorer instead
+const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|hta|lnk|url|reg|cpl|jar|py|pyw)$/i;
+ipcMain.on('open:path', (_e, p) => {
+  if (!fs.existsSync(p)) return;
+  if (!safeIsDir(p) && RUNNABLE.test(p)) shell.showItemInFolder(p); else shell.openPath(p);
+});
+ipcMain.on('open:reveal', (_e, p) => { shell.showItemInFolder(p); });
+ipcMain.on('open:url', (_e, u) => { if (/^https?:\/\//i.test(u)) shell.openExternal(u); });
+ipcMain.handle('clip:read', () => clipboard.readText());
+ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
+ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
+
+// ---------------------------------------------------------------- window
+function createWindow() {
+  const b = state.window || {};
+  win = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width || 1500, height: b.height || 920,
+    minWidth: 900, minHeight: 500,
+    backgroundColor: '#14161a', title: 'Claude HQ', icon: path.join(__dirname, 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  if (b.maximized) win.maximize();
+  Menu.setApplicationMenu(null);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const remember = () => {
+    if (win.isMinimized()) return;
+    state.window = { ...(win.isMaximized() ? state.window : win.getBounds()), maximized: win.isMaximized() };
+    save();
+  };
+  win.on('resize', remember); win.on('move', remember);
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+function stripAnsi(s) { return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]/g, ''); }
+// dev-only control: drop JSON into <userData>/dev-cmd.json (only when HQ_DEV=1)
+function devControl() {
+  if (process.env.HQ_DEV !== '1') return;
+  const f = path.join(DATA, 'dev-cmd.json');
+  setInterval(async () => {
+    if (!fs.existsSync(f)) return;
+    let c; try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return; } finally { try { fs.unlinkSync(f); } catch {} }
+    log('dev', c.type);
+    if (c.type === 'shot' && win) fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage()).toPNG());
+    if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
+    if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
+    if (c.type === 'raw') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.proc) r.proc.write(c.text); }
+    if (c.type === 'osdrop' && win) { // a real file drop through Chromium's input pipeline, like Explorer
+      const dbg = win.webContents.debugger;
+      try { if (!dbg.isAttached()) dbg.attach('1.3'); } catch (e) { log('dbg', e.message); }
+      const data = { items: [], files: c.files, dragOperationsMask: 1 };
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        try { await dbg.sendCommand('Input.dispatchDragEvent', { type, x: c.x, y: c.y, data }); } catch (e) { log('dbg', type, e.message); }
+      }
+      try { dbg.detach(); } catch {}
+    }
+    if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
+    if (c.type === 'new') { const t = newTab({ cwd: c.cwd, name: c.name }); activate(t.id); }
+    if (c.type === 'dump') fs.writeFileSync(path.join(DATA, 'dump.txt'), state.tabs.map(t => `==== ${t.name} [${R(t.id).live}]\n` + stripAnsi(R(t.id).buf.slice(-20000)).slice(-5000)).join('\n'));
+    if (c.type === 'js' && win) { try { const v = await win.webContents.executeJavaScript(c.code); fs.writeFileSync(path.join(DATA, 'js-out.txt'), JSON.stringify(v, null, 2)); } catch (e) { fs.writeFileSync(path.join(DATA, 'js-out.txt'), String(e)); } }
+  }, 400);
+}
+
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+
+app.whenReady().then(() => {
+  server.listen(0, '127.0.0.1', () => {
+    port = server.address().port;
+    ensureLead();
+    if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id;
+    saveNow();
+    createWindow();
+    devControl();
+  });
+});
+
+app.on('before-quit', () => {
+  for (const id of rt.keys()) killPty(id);
+  try { saveNow(); } catch {}
+});
+app.on('window-all-closed', () => app.quit());
