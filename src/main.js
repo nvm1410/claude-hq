@@ -74,6 +74,10 @@ function R(tabId) {
   return rt.get(tabId);
 }
 const BUF_MAX = 400_000;
+// The terminal size the renderer last reported (all tabs share one terminal area). A pty started without a size
+// (a message to a closed tab, a reopened Team Lead, a worker the lead spawns) uses it, so Claude draws at the width
+// xterm actually shows. Starting at a guessed size garbles Claude's UI until the next real resize.
+let lastSize = { cols: 120, rows: 32 };
 
 let win = null;
 let port = 0;
@@ -188,16 +192,19 @@ function writeSessionFiles(tab) {
   return { mcpPath, setPath };
 }
 
-function startPty(tab, cols = 120, rows = 32) {
+function startPty(tab, cols, rows) {
   const r = R(tab.id);
   if (r.proc) return;
+  cols = cols || r.cols || lastSize.cols; rows = rows || r.rows || lastSize.rows;
+  r.cols = cols; r.rows = rows;
   if (!fs.existsSync(tab.cwd)) {
     emit(tab.id, `\r\n\x1b[31mFolder not found: ${tab.cwd}\x1b[0m\r\n`);
     setLive(tab, 'exited');
     return;
   }
   const { mcpPath, setPath } = writeSessionFiles(tab);
-  const hasTranscript = !!transcripts.find(tab.sessionId, tab.transcriptPath);
+  const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
+  r.freshStart = false;
   const args = [...CLAUDE.pre];
   if (hasTranscript) args.push('--resume', tab.sessionId);
   else args.push('--session-id', tab.sessionId, '--name', tab.name);
@@ -221,14 +228,27 @@ function startPty(tab, cols = 120, rows = 32) {
     setLive(tab, 'exited');
     return;
   }
-  log('spawn', tab.name, JSON.stringify(args.slice(0, 4)));
-  r.proc = proc; r.ready = false; r.startedAt = Date.now();
+  log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)));
+  r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript;
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
   proc.onData(d => { if (r.proc === proc) emit(tab.id, d); }); // output of a killed process is dropped (e.g. its goodbye after a lead switch)
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
-    r.proc = null; r.ready = false;
+    r.proc = null;
+    // `--resume` that fails straight away without ever reaching Claude's prompt ("No conversation found", exit 1):
+    // never leave a dead terminal, start a fresh conversation in the same tab instead (once).
+    if (r.resumed && !r.ready && exitCode !== 0 && Date.now() - r.startedAt < 30000 && !r.resumeFailed) {
+      r.resumeFailed = true;
+      log('resume failed', tab.name, tab.sessionId, 'exit', exitCode);
+      if (tab.role === 'lead') rememberLeadSession(tab);
+      tab.sessionId = crypto.randomUUID(); delete tab.transcriptPath; save();
+      emit(tab.id, `\r\n\x1b[33m[The previous conversation could not be resumed. Starting a fresh one.]\x1b[0m\r\n`);
+      r.freshStart = true;
+      setTimeout(() => startPty(tab), 300);
+      return;
+    }
+    r.ready = false;
     emit(tab.id, `\r\n\x1b[90m[Claude exited (${exitCode}). Press Enter to resume this session.]\x1b[0m\r\n`);
     setLive(tab, 'exited');
   });
@@ -287,7 +307,7 @@ function closeTab(tabId) {
   state.tabs = state.tabs.filter(t => t.id !== tabId);
   delete state.board[tabId];
   if (state.activeTabId === tabId) state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
-  fs.rm(path.join(SESS_DIR, tabId), { recursive: true, force: true }, () => {});
+  if (!closing || closing.role !== 'lead') fs.rm(path.join(SESS_DIR, tabId), { recursive: true, force: true }, () => {});
   changed();
 }
 
@@ -308,6 +328,19 @@ function restoreLead() {
   for (const m of c.pending || []) sendText(tab, m);
   return tab;
 }
+// keep the lead's current conversation in the "Switch back to the previous conversation" list
+function rememberLeadSession(t) {
+  const prev = (state.prevLeadSessions || []).filter(p => p.sessionId !== t.sessionId);
+  state.prevLeadSessions = [{ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() }, ...prev].slice(0, 5);
+}
+function freshCard(tab, prev, note) {
+  const at = Date.now();
+  return {
+    status: 'idle', headline: tab.role === 'lead' ? 'Ready. Ask me for anything.' : 'Conversation cleared, no task yet',
+    summary: '', needs: '', next: '', progress: null, updatedAt: at,
+    history: note ? [{ at, status: 'idle', headline: note }, ...((prev && prev.history) || [])].slice(0, 30) : [],
+  };
+}
 // "Start a new Team Lead conversation": same tab, new Claude session; the old one can be switched back to
 function newLeadConversation(swapBack) {
   const t = leadTab(); if (!t) return;
@@ -320,7 +353,7 @@ function newLeadConversation(swapBack) {
   state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)].slice(0, 5);
   if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
   else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
-  state.board[t.id] = (target && target.card) || { status: 'idle', headline: 'Ready. Ask me for anything.', summary: '', needs: '', next: '', progress: null, updatedAt: Date.now(), history: [] };
+  state.board[t.id] = (target && target.card) || freshCard(t);
   log(swapBack ? 'lead switched back' : 'lead new conversation', t.sessionId);
   state.activeTabId = t.id;
   changed();
@@ -588,9 +621,17 @@ async function handleRpc(tab, msg) {
 
 // ---------------------------------------------------------------- hooks
 function onHook(tab, ev) {
-  log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || '');
+  log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   const r = R(tab.id);
-  if (ev.session_id && ev.session_id !== tab.sessionId) { tab.sessionId = ev.session_id; save(); }
+  // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
+  // not keep showing the old task. The lead's old conversation stays reachable through "Switch back".
+  if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear') {
+    log('cleared', tab.name, tab.sessionId, '->', ev.session_id);
+    if (tab.role === 'lead' && ev.session_id && ev.session_id !== tab.sessionId) rememberLeadSession(tab);
+    state.board[tab.id] = freshCard(tab, state.board[tab.id], 'Conversation cleared (/clear)');
+    changed();
+  }
+  if (ev.session_id && ev.session_id !== tab.sessionId) { tab.sessionId = ev.session_id; changed(); }
   if (ev.transcript_path && ev.transcript_path !== tab.transcriptPath) { tab.transcriptPath = ev.transcript_path; save(); }
   switch (ev.hook_event_name) {
     case 'SessionStart':
@@ -665,7 +706,11 @@ ipcMain.handle('fs:list', (_e, dir) => {
 });
 function safeIsDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
-ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => { const t = tabById(tabId); if (t) startPty(t, cols, rows); });
+ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
+  const t = tabById(tabId); if (!t) return;
+  if (cols > 10 && rows > 3) lastSize = { cols, rows }; else cols = rows = undefined;
+  startPty(t, cols, rows);
+});
 ipcMain.on('pty:input', (_e, tabId, data) => {
   const t = tabById(tabId); if (!t) return;
   const r = R(tabId);
@@ -675,8 +720,11 @@ ipcMain.on('pty:input', (_e, tabId, data) => {
   if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; setLive(t, 'working'); }
 });
 ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
-  const r = rt.get(tabId);
-  if (r && r.proc && cols > 10 && rows > 3) { try { r.proc.resize(cols, rows); } catch {} }
+  if (!(cols > 10 && rows > 3) || !tabById(tabId)) return; // a hidden or collapsed terminal reports nonsense: ignore it
+  lastSize = { cols, rows };
+  const r = R(tabId);
+  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} }
+  r.cols = cols; r.rows = rows;
 });
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
@@ -691,7 +739,7 @@ ipcMain.on('tab:move', (_e, id, toIndex) => {
   const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
   const [t] = state.tabs.splice(i, 1); state.tabs.splice(toIndex, 0, t); changed();
 });
-ipcMain.on('lead:restore', () => { const t = ensureLead() || leadTab(); if (t) activate(t.id); });
+ipcMain.on('lead:restore', () => { ensureLead(); const t = leadTab(); if (t) { activate(t.id); startPty(t); } });
 ipcMain.on('lead:new', () => newLeadConversation(false));
 ipcMain.on('lead:previous', () => newLeadConversation(true));
 ipcMain.on('lead:ask', (_e, text) => { ensureLead(); const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, text); });
@@ -716,6 +764,11 @@ ipcMain.on('open:path', (_e, p) => {
 ipcMain.on('open:reveal', (_e, p) => { shell.showItemInFolder(p); });
 ipcMain.on('open:url', (_e, u) => { if (/^https?:\/\//i.test(u)) shell.openExternal(u); });
 ipcMain.handle('clip:read', () => clipboard.readText());
+// Electron 45's clipboard is async and W3C-style (no readImage): ask for an image type, else look at the items' types
+ipcMain.handle('clip:hasImage', async () => {
+  try { if (await clipboard.has('image/png')) return true; } catch {}
+  try { return (await clipboard.read()).some(it => (it.types || []).some(t => /^image\//.test(t))); } catch { return false; }
+});
 ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
 
@@ -777,7 +830,7 @@ function createWindow() {
   const b = state.window || {};
   win = new BrowserWindow({
     x: b.x, y: b.y, width: b.width || 1500, height: b.height || 920,
-    minWidth: 900, minHeight: 500,
+    minWidth: 640, minHeight: 420,
     backgroundColor: '#14161a', title: 'Claude HQ', icon: path.join(__dirname, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: !DEV },
   });
@@ -819,6 +872,7 @@ function devControl() {
     }
     if (c.type === 'activate') { if (c.tab === NOTES_TAB) activate(NOTES_TAB); else { const t = findTab(c.tab); if (t) activate(t.id); } }
     if (c.type === 'quit') app.quit();
+    if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
     const wc = win && win.webContents;
     const pause = (ms) => new Promise(r => setTimeout(r, ms));
@@ -846,7 +900,7 @@ function devControl() {
     }
     if (c.type === 'move' && wc) wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
     if (c.type === 'new') { const t = newTab({ cwd: c.cwd, name: c.name }); activate(t.id); }
-    if (c.type === 'dump') fs.writeFileSync(path.join(DATA, 'dump.txt'), state.tabs.map(t => `==== ${t.name} [${R(t.id).live}]\n` + stripAnsi(R(t.id).buf.slice(-20000)).slice(-5000)).join('\n'));
+    if (c.type === 'dump') fs.writeFileSync(path.join(DATA, 'dump.txt'), state.tabs.map(t => `==== ${t.name} [${R(t.id).live}] pty ${R(t.id).cols}x${R(t.id).rows}\n` + stripAnsi(R(t.id).buf.slice(-20000)).slice(-5000)).join('\n'));
     if (c.type === 'js' && win) { try { const v = await win.webContents.executeJavaScript(c.code); fs.writeFileSync(path.join(DATA, 'js-out.txt'), JSON.stringify(v, null, 2)); } catch (e) { fs.writeFileSync(path.join(DATA, 'js-out.txt'), String(e)); } }
   }, 400);
 }

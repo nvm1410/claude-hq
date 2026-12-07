@@ -29,7 +29,15 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   Ctrl+Tab to cycle. The dot shows live state: blue pulsing = working, green = waiting for you,
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
-  to open it. Ctrl+C copies a selection, Ctrl+V pastes (an image on the clipboard goes to Claude), Shift+Enter inserts a newline.
+  to open it. Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
+  **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`: HQ
+  sends Claude Code's own image-paste key, Alt+V, which you can also press yourself.
+  `/clear` in a tab starts a fresh conversation there: its board card resets to idle (the old card stays in its
+  history). For the Team Lead, the cleared conversation can be brought back with *Switch back to the previous conversation*.
+- **Small windows**: the folder tree, then the board, shrink first so the terminal keeps ~55 columns; when the window
+  is too narrow for that, the folder tree folds behind the 📁 button at the left of the tab bar (click it to open it
+  over the terminal). The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
+  Smallest window: 640 x 420.
 - **Board**: one card per session, grouped *Needs you / Working / Waiting / Done*. Sessions write their own cards
   in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Click a card to jump to its tab.
   You get a Windows notification when a session needs approval or input, or finishes while the app is in the background.
@@ -39,7 +47,8 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
   *Ask the Team Lead*, or restarting the app brings back the same conversation (`claude --resume`, same tab, same
   board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
-  when it reopens. To start over, right-click the lead tab and choose *Start a new Team Lead conversation…* (it asks
+  when it reopens. If a conversation can no longer be resumed (Claude says it was not found), the tab starts a fresh conversation instead of
+  stopping. To start over, right-click the lead tab and choose *Start a new Team Lead conversation…* (it asks
   first). The previous conversation is kept, and *Switch back to the previous conversation* returns to it (the last 5
   are remembered). It is the same tab, so workers started earlier still report to whichever conversation is current. Why not just "confirm before closing"? A confirm dialog gets clicked through by habit, and losing the
   lead's context is the surprising outcome. Making close always safe, with a fresh start as an explicit choice, means
@@ -108,5 +117,5 @@ ones are mirrored to `playbook.md` in the same folder for reading.
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
-`dump`, `activate`, `new`, `quit`, plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+`dump`, `activate`, `new`, `quit`, `size` (window width / height), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.

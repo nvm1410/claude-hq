@@ -33,10 +33,30 @@ let selected = null;
 })();
 
 // ------------------------------------------------------------ layout + splitters
+// The saved panel widths are what the manager chose; on a smaller window they are squeezed for display only (never
+// saved): the folder tree shrinks first, then the board, and when even that leaves the terminal too narrow, the tree
+// folds away behind the folder button in the tab bar and opens over the terminal when needed.
+const MIN_SIDE = 160, MIN_BOARD = 260;
+let sideOpen = false;
 function applyLayout() {
-  document.documentElement.style.setProperty('--sw', (S.layout.sidebar || 270) + 'px');
-  document.documentElement.style.setProperty('--bw', (S.layout.board || 380) + 'px');
+  const W = innerWidth, want = { sw: S.layout.sidebar || 270, bw: S.layout.board || 380 };
+  const MIN_CENTER = Math.max(420, Math.round(W * 0.42)); // the terminal keeps at least ~55 columns
+  let sw = want.sw, bw = want.bw, over = sw + bw + 8 + MIN_CENTER - W;
+  if (over > 0) { const d = Math.min(over, Math.max(0, sw - MIN_SIDE)); sw -= d; over -= d; }
+  if (over > 0) { const d = Math.min(over, Math.max(0, bw - MIN_BOARD)); bw -= d; over -= d; }
+  const collapsed = over > 0;
+  if (collapsed) { sw = 0; bw = Math.max(220, Math.min(want.bw, W - 4 - MIN_CENTER)); }
+  else sideOpen = false;
+  document.body.classList.toggle('side-collapsed', collapsed);
+  document.body.classList.toggle('side-open', collapsed && sideOpen);
+  const st = document.documentElement.style;
+  st.setProperty('--sw', sw + 'px');
+  st.setProperty('--s1', collapsed ? '0px' : '4px');
+  st.setProperty('--bw', bw + 'px');
 }
+function toggleSide(open) { sideOpen = open == null ? !sideOpen : open; applyLayout(); }
+$('#sideToggle').onclick = (e) => { e.stopPropagation(); toggleSide(); };
+addEventListener('mousedown', (e) => { if (sideOpen && !e.target.closest('#side, #sideToggle, #menu')) toggleSide(false); });
 document.querySelectorAll('.split').forEach((sp) => {
   sp.addEventListener('mousedown', (e) => {
     e.preventDefault(); sp.classList.add('drag');
@@ -50,7 +70,9 @@ document.querySelectorAll('.split').forEach((sp) => {
     addEventListener('mousemove', move); addEventListener('mouseup', up);
   });
 });
-addEventListener('resize', () => fitActive());
+addEventListener('resize', () => { if (S) applyLayout(); fitActive(); });
+// any change to the terminal area's size (window, splitters, panels folding) refits xterm and resizes the pty to match
+new ResizeObserver(() => fitActive()).observe($('#terms'));
 
 // ------------------------------------------------------------ tree
 async function children(dir, force) {
@@ -102,6 +124,7 @@ tree.addEventListener('click', async (e) => {
 });
 tree.addEventListener('dblclick', (e) => {
   const row = e.target.closest('.node'); if (!row) return;
+  if (row.dataset.dir) toggleSide(false);
   if (row.dataset.dir) newSession(row.dataset.path); else hq.openPath(row.dataset.path);
 });
 tree.addEventListener('dragstart', (e) => {
@@ -146,6 +169,7 @@ addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(
 addEventListener('blur', hideMenu);
 
 async function newSession(cwd) {
+  if (sideOpen) toggleSide(false);
   const id = await hq.newTab(cwd || selected || S.roots[0]);
   setTimeout(() => focusTerm(id), 50);
 }
@@ -208,7 +232,8 @@ function ensureTerm(id) {
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { if (term.hasSelection()) hq.clipWrite(term.getSelection()); return false; }
     if (e.ctrlKey && e.key.toLowerCase() === 'v') {
       e.preventDefault();
-      hq.clipRead().then((t) => { if (t) term.paste(t); else hq.input(id, '\x16'); }); // no text: let Claude read an image from the clipboard
+      // no text but an image (e.g. a Win+Shift+S snip): send Alt+V, Claude Code's own image paste on Windows
+      hq.clipRead().then(async (t) => { if (t) term.paste(t); else hq.input(id, (await hq.clipHasImage()) ? '\x1bv' : '\x16'); });
       return false;
     }
     if (e.shiftKey && e.key === 'Enter') { hq.input(id, '\x1b\r'); return false; } // newline in the Claude prompt
@@ -227,10 +252,9 @@ function ensureTerm(id) {
     insertPaths(id, paths);
   });
 
-  const x = { term, fit, el, opened: false };
+  const x = { id, term, fit, el, ensured: false };
   terms.set(id, x);
-  try { fit.fit(); } catch {}
-  hq.resize(id, term.cols, term.rows);
+  fitTerm(x);
   return x;
 }
 document.addEventListener('dragover', (e) => e.preventDefault());
@@ -238,10 +262,19 @@ document.addEventListener('drop', (e) => e.preventDefault());
 
 // Hidden terminals use visibility:hidden, so they can be fitted too; keeping every tab at the
 // real size means background sessions (e.g. ones the Team Lead opened) render at the right width.
+// Every fit also tells the pty its size (main skips it when unchanged), so xterm and Claude never disagree on the
+// width. A 0-sized terminal (window minimised, not laid out yet) is skipped: fitting it would shrink Claude to nothing.
+function fitTerm(x) {
+  const el = x.el;
+  if (!el.isConnected || el.clientWidth < 60 || el.clientHeight < 40) return false;
+  try { x.fit.fit(); } catch { return false; }
+  hq.resize(x.id, x.term.cols, x.term.rows);
+  return true;
+}
 let fitRaf = 0;
 function fitActive() {
   cancelAnimationFrame(fitRaf);
-  fitRaf = requestAnimationFrame(() => { for (const x of terms.values()) { try { x.fit.fit(); } catch {} } });
+  fitRaf = requestAnimationFrame(() => { for (const x of terms.values()) fitTerm(x); });
 }
 function focusTerm(id) { const x = terms.get(id); if (x) x.term.focus(); }
 
@@ -274,6 +307,7 @@ function closeTab(id) {
   if (['working', 'needs_approval', 'starting'].includes(t.live) && !confirm(`"${t.name}" is still running. Close it?`)) return;
   hq.closeTab(id);
   const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); }
+  if (lastActive === id) lastActive = null; // a reopened tab (the Team Lead keeps its id) must be started again
 }
 
 // ------------------------------------------------------------ render
@@ -288,16 +322,18 @@ function render() {
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
   else if (empty) empty.remove();
-  if (S.activeTabId && S.activeTabId !== lastActive) {
+  const ax = terms.get(S.activeTabId);
+  if (S.activeTabId && (S.activeTabId !== lastActive || (ax && !ax.ensured))) {
     lastActive = S.activeTabId;
-    const x = terms.get(S.activeTabId);
-    if (!x) { if (S.activeTabId === NOTES && window.Notes) Notes.focus(); }
-    else
-    requestAnimationFrame(() => {
-      try { x.fit.fit(); } catch {}
-      hq.ensure(S.activeTabId, x.term.cols, x.term.rows); // start (or resume) claude when its tab is first shown
-      x.term.focus();
-    });
+    if (!ax) { if (S.activeTabId === NOTES && window.Notes) Notes.focus(); }
+    else {
+      ax.ensured = true; // tied to this terminal: a closed and reopened tab gets a new one and is started again
+      requestAnimationFrame(() => {
+        fitTerm(ax);
+        hq.ensure(ax.id, ax.term.cols, ax.term.rows); // start (or resume) claude when its tab is first shown
+        ax.term.focus();
+      });
+    }
   }
   updateInfo();
   renderBoard();

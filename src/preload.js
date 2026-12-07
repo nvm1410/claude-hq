@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('hq', {
   reveal: (p) => ipcRenderer.send('open:reveal', p),
   openUrl: (u) => ipcRenderer.send('open:url', u),
   clipRead: () => ipcRenderer.invoke('clip:read'),
+  clipHasImage: () => ipcRenderer.invoke('clip:hasImage'),
   clipWrite: (t) => ipcRenderer.send('clip:write', t),
   devtools: () => ipcRenderer.send('devtools'),
   // notes
