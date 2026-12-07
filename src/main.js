@@ -225,7 +225,7 @@ function startPty(tab, cols = 120, rows = 32) {
   r.proc = proc; r.ready = false; r.startedAt = Date.now();
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
-  proc.onData(d => emit(tab.id, d));
+  proc.onData(d => { if (r.proc === proc) emit(tab.id, d); }); // output of a killed process is dropped (e.g. its goodbye after a lead switch)
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
     r.proc = null; r.ready = false;

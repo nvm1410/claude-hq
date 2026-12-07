@@ -41,7 +41,7 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
   when it reopens. To start over, right-click the lead tab and choose *Start a new Team Lead conversation…* (it asks
   first). The previous conversation is kept, and *Switch back to the previous conversation* returns to it (the last 5
-  are remembered). Why not just "confirm before closing"? A confirm dialog gets clicked through by habit, and losing the
+  are remembered). It is the same tab, so workers started earlier still report to whichever conversation is current. Why not just "confirm before closing"? A confirm dialog gets clicked through by habit, and losing the
   lead's context is the surprising outcome. Making close always safe, with a fresh start as an explicit choice, means
   no click ever throws work away.
 
