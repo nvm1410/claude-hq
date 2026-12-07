@@ -5,6 +5,9 @@ const base = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 const join = (a, b) => a.replace(/[\\/]+$/, '') + '\\' + b;
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.round(s / 60) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago'; };
 
+// keep renderer errors where the dev control file can read them (window.__errs)
+addEventListener('error', (e) => { (window.__errs = window.__errs || []).push(String((e.error && e.error.stack) || e.message)); });
+addEventListener('unhandledrejection', (e) => { (window.__errs = window.__errs || []).push(String((e.reason && e.reason.stack) || e.reason)); });
 let S = null;            // state from main
 const NOTES = 'notes';   // id of the pinned Notes tab (not a session)
 const terms = new Map(); // tabId -> { term, fit, el }
@@ -22,8 +25,10 @@ let selected = null;
   for (const t of S.tabs) { const x = ensureTerm(t.id); if (init.buffers[t.id]) x.term.write(init.buffers[t.id]); }
   await renderTree();
   render();
-  hq.onState((s) => { S = s; render(); });
+  hq.onState((s) => { S = s; try { render(); } catch (e) { (window.__errs = window.__errs || []).push(String(e.stack)); } });
   hq.onData((id, d) => ensureTerm(id).term.write(d));
+  // the Team Lead switched conversation: start its terminal afresh
+  hq.onPtyReset((id) => { const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); } lastActive = null; render(); });
   setInterval(renderBoard, 30000);
 })();
 
@@ -254,8 +259,8 @@ addEventListener('keydown', (e) => { if (!e.target.closest('.xterm') && appShort
 // tab order as shown: ★ Team Lead, then the pinned Notes tab, then the sessions
 function tabOrder() {
   const ids = S.tabs.map((t) => t.id);
-  const at = S.tabs.length && S.tabs[0].role === 'lead' ? 1 : 0;
-  ids.splice(at, 0, NOTES);
+  const li = S.tabs.findIndex((t) => t.role === 'lead');
+  ids.splice(li + 1, 0, NOTES);
   return ids;
 }
 function cycle(d) {
@@ -323,13 +328,22 @@ function renderTabs() {
     el.ondblclick = () => renameTab(el, t);
     el.oncontextmenu = (e) => {
       e.preventDefault();
+      const leadItems = t.role !== 'lead' ? [] : [
+        null,
+        ['Start a new Team Lead conversation…', async () => {
+          const ok = await modal('Start a new Team Lead conversation?', 'The Team Lead starts with an empty chat. The current conversation is kept: you can switch back to it from this menu.', ['Start new', 'Cancel']);
+          if (ok === 0) hq.newLead();
+        }],
+        ...(S.prevLeads ? [['Switch back to the previous conversation', () => hq.previousLead()]] : []),
+      ];
       showMenu(e.clientX, e.clientY, [
         ['Rename', () => renameTab(el, t)],
         ['Restart Claude (resume)', () => hq.restart(t.id)],
         ['Reveal folder', () => hq.openPath(t.cwd)],
         ['Copy session id', () => hq.clipWrite(t.sessionId)],
+        ...leadItems,
         null,
-        ['Close', () => closeTab(t.id)],
+        [t.role === 'lead' ? 'Close (the conversation is kept)' : 'Close', () => closeTab(t.id)],
       ]);
     };
     el.draggable = true;
@@ -340,7 +354,21 @@ function renderTabs() {
     bar.append(el);
     if (t.role === 'lead') bar.append(notesTab());
   }
-  if (!S.tabs.length || S.tabs[0].role !== 'lead') bar.prepend(notesTab());
+  if (!S.tabs.some((t) => t.role === 'lead')) {
+    bar.prepend(notesTab());
+    if (S.closedLead) bar.prepend(closedLeadTab());
+  }
+}
+// the closed Team Lead keeps its slot: one click resumes the same conversation
+function closedLeadTab() {
+  const el = h('div', 'tab lead closed');
+  el.append(h('span', 'dot paused'), h('span', 'nm', S.closedLead.name), h('span', 'reopen', '↺'));
+  const p = S.closedLead.pending;
+  el.title = 'Team Lead (closed). Click to reopen it with its previous conversation.' + (p ? `
+${p} worker report(s) are waiting for it.` : '');
+  if (p) el.append(h('span', 'nbadge', p));
+  el.onclick = () => hq.restoreLead();
+  return el;
 }
 function notesTab() {
   const el = h('div', 'tab pinned notes' + (S.activeTabId === NOTES ? ' active' : ''));
@@ -475,3 +503,20 @@ $('#ask').addEventListener('submit', (e) => {
   hq.askLead(v); $('#askText').value = '';
 });
 $('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });
+
+// ------------------------------------------------------------ in-app modal (never a native dialog)
+function modal(title, body, buttons) {
+  return new Promise((resolve) => {
+    const back = h('div', 'modal-back');
+    const box = h('div', 'modal');
+    box.append(h('div', 'mtitle', title), h('div', 'mbody', body));
+    const row = h('div', 'mrow');
+    const done = (i) => { back.remove(); removeEventListener('keydown', key, true); resolve(i); };
+    buttons.forEach((b, i) => { const btn = h('button', i === 0 ? 'primary' : null, b); btn.onclick = () => done(i); row.append(btn); });
+    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(-1); } };
+    addEventListener('keydown', key, true);
+    back.onclick = (e) => { if (e.target === back) done(-1); };
+    box.append(row); back.append(box); document.body.append(back);
+    setTimeout(() => row.lastChild.focus(), 0);
+  });
+}

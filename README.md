@@ -36,6 +36,14 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
+  **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
+  *Ask the Team Lead*, or restarting the app brings back the same conversation (`claude --resume`, same tab, same
+  board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
+  when it reopens. To start over, right-click the lead tab and choose *Start a new Team Lead conversation…* (it asks
+  first). The previous conversation is kept, and *Switch back to the previous conversation* returns to it (the last 5
+  are remembered). Why not just "confirm before closing"? A confirm dialog gets clicked through by habit, and losing the
+  lead's context is the surprising outcome. Making close always safe, with a fresh start as an explicit choice, means
+  no click ever throws work away.
 
 - **Notes** (📝, pinned right after ★ Team Lead): Notepad-style note tabs. **+** adds a note, double-click renames,
   drag reorders, ✕ archives (nothing is deleted; *Archived ▾* restores). Each note saves itself as you type, and the
@@ -94,7 +102,7 @@ Each session is launched with:
 App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. Notes are plain `.md` files in
 `%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active
 note and cursor positions). A `.md` file you drop into that folder shows up as a note on the next start.
-Playbook lessons are in `%APPDATA%Claude HQlessons.json` (all of them, with status and source), and the approved
+Playbook lessons are in `%APPDATA%\Claude HQ\lessons.json` (all of them, with status and source), and the approved
 ones are mirrored to `playbook.md` in the same folder for reading.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or

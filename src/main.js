@@ -93,6 +93,8 @@ function publicState() {
   return {
     roots: state.roots, expanded: state.expanded, selected: state.selected,
     activeTabId: state.activeTabId, layout: state.layout, board: state.board,
+    closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
+    prevLeads: (state.prevLeadSessions || []).length,
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
   };
@@ -273,6 +275,13 @@ function flushQueue(tab) {
 }
 
 function closeTab(tabId) {
+  const closing = tabById(tabId);
+  // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
+  // it is needed. Worker reports that arrive meanwhile wait for it.
+  if (closing && closing.role === 'lead') {
+    state.closedLead = { tab: { ...closing }, card: state.board[tabId] || null, closedAt: Date.now(), pending: [] };
+    log('lead closed', closing.sessionId);
+  }
   killPty(tabId);
   rt.delete(tabId);
   state.tabs = state.tabs.filter(t => t.id !== tabId);
@@ -283,7 +292,39 @@ function closeTab(tabId) {
 }
 
 function ensureLead() {
-  if (!leadTab()) newTab({ cwd: state.roots[0], role: 'lead' });
+  if (leadTab()) return;
+  if (state.closedLead) restoreLead();
+  else newTab({ cwd: state.roots[0], role: 'lead' });
+}
+// bring back the closed Team Lead: same tab id (so workers keep reporting to it) and same Claude session (--resume)
+function restoreLead() {
+  const c = state.closedLead; if (!c || leadTab()) return leadTab();
+  const tab = { ...c.tab };
+  state.tabs.unshift(tab);
+  state.board[tab.id] = c.card || { status: 'idle', headline: 'Ready. Ask me for anything.', summary: '', needs: '', next: '', progress: null, updatedAt: Date.now(), history: [] };
+  state.closedLead = null;
+  changed();
+  log('lead restored', tab.sessionId);
+  for (const m of c.pending || []) sendText(tab, m);
+  return tab;
+}
+// "Start a new Team Lead conversation": same tab, new Claude session; the old one can be switched back to
+function newLeadConversation(swapBack) {
+  const t = leadTab(); if (!t) return;
+  const prev = state.prevLeadSessions || [];
+  const target = swapBack ? prev[0] : null;
+  if (swapBack && !target) return;
+  killPty(t.id);
+  const r = R(t.id); r.buf = ''; r.queue = []; r.ready = false;
+  const cur = { sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() };
+  state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)].slice(0, 5);
+  if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
+  else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
+  state.board[t.id] = (target && target.card) || { status: 'idle', headline: 'Ready. Ask me for anything.', summary: '', needs: '', next: '', progress: null, updatedAt: Date.now(), history: [] };
+  log(swapBack ? 'lead switched back' : 'lead new conversation', t.sessionId);
+  state.activeTabId = t.id;
+  changed();
+  if (win && !win.isDestroyed()) win.webContents.send('pty:reset', t.id);
 }
 
 // ---------------------------------------------------------------- board
@@ -319,13 +360,16 @@ function tickNotes(tab, at) {
 // so it never has to poll or sleep.
 function reportToLead(tab) {
   if (tab.role === 'lead' || !tab.assignedBy) return;
-  const lead = tabById(tab.assignedBy); if (!lead) return;
+  const lead = tabById(tab.assignedBy);
+  const parked = !lead && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
+  if (!lead && !parked) return;
   const c = state.board[tab.id]; if (!c || !['done', 'needs_input', 'blocked'].includes(c.status)) return;
   const key = c.status + '|' + c.updatedAt;
   if (tab.lastReported === key) return;
   tab.lastReported = key; save();
   const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  sendText(lead, `[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson.' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
+  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson.' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
+  if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
 // ---------------------------------------------------------------- MCP tools
@@ -647,6 +691,9 @@ ipcMain.on('tab:move', (_e, id, toIndex) => {
   const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
   const [t] = state.tabs.splice(i, 1); state.tabs.splice(toIndex, 0, t); changed();
 });
+ipcMain.on('lead:restore', () => { const t = ensureLead() || leadTab(); if (t) activate(t.id); });
+ipcMain.on('lead:new', () => newLeadConversation(false));
+ipcMain.on('lead:previous', () => newLeadConversation(true));
 ipcMain.on('lead:ask', (_e, text) => { ensureLead(); const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, text); });
 ipcMain.on('ui:set', (_e, patch) => {
   for (const k of ['expanded', 'selected', 'layout']) if (k in patch) state[k] = patch[k];
@@ -732,7 +779,7 @@ function createWindow() {
     x: b.x, y: b.y, width: b.width || 1500, height: b.height || 920,
     minWidth: 900, minHeight: 500,
     backgroundColor: '#14161a', title: 'Claude HQ', icon: path.join(__dirname, 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: !DEV },
   });
   if (b.maximized) win.maximize();
   Menu.setApplicationMenu(null);
@@ -756,7 +803,8 @@ function devControl() {
     if (!fs.existsSync(f)) return;
     let c; try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return; } finally { try { fs.unlinkSync(f); } catch {} }
     log('dev', c.type);
-    if (c.type === 'shot' && win) fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage()).toPNG());
+    // a window behind others stops painting: force a fresh frame first, or the shot can be stale
+    if (c.type === 'shot' && win) { win.webContents.invalidate(); await new Promise(r => setTimeout(r, 300)); fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
     if (c.type === 'raw') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.proc) r.proc.write(c.text); }

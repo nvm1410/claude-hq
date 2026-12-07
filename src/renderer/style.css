@@ -223,3 +223,16 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .ladd textarea:focus { border-color: var(--accent); outline: none; }
 .lbanner { background: rgba(240,180,41,.08); border: 1px solid rgba(240,180,41,.3); color: #f4d27a; border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
 .tab .nbadge { margin-left: 2px; }
+
+/* closed Team Lead slot */
+.tab.lead.closed { opacity: .55; font-style: italic; border-right-style: dashed; }
+.tab.lead.closed:hover { opacity: 1; }
+.tab.lead.closed .reopen { color: var(--accent2); font-style: normal; }
+
+/* modal */
+.modal-back { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.45); display: grid; place-items: center; }
+.modal { width: min(440px, 90vw); background: #22262c; border: 1px solid #3a414b; border-radius: 10px; padding: 16px 18px; box-shadow: 0 16px 48px rgba(0,0,0,.6); }
+.modal .mtitle { font-size: 15px; font-weight: 650; margin-bottom: 8px; }
+.modal .mbody { color: #b6bcc4; line-height: 1.5; }
+.modal .mrow { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+.tab.lead.closed .nm { padding-right: 3px; }
