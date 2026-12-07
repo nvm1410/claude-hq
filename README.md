@@ -37,6 +37,21 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
 
+- **Notes** (📝, pinned right after ★ Team Lead): Notepad-style note tabs. **+** adds a note, double-click renames,
+  drag reorders, ✕ archives (nothing is deleted; *Archived ▾* restores). Each note saves itself as you type, and the
+  open note and cursor come back after a restart. Formatting shows as you type: `#` headings, `**bold**`, `*italic*`,
+  `- ` bullets, `- [ ]` checkboxes (click to tick), `` `code` ``, `[links](https://…)` (Ctrl+click). Toolbar and keys:
+  Ctrl+B bold, Ctrl+I italic, Ctrl+H heading (Ctrl+Alt+1/2/3 for a level), Ctrl+Shift+8 bullet, Ctrl+Shift+9 checkbox,
+  Ctrl+Enter tick, Ctrl+E code, Ctrl+K link, Tab / Shift+Tab indent, Ctrl+Z / Ctrl+Y undo / redo.
+  - **Quick capture**: Ctrl+Shift+N anywhere in the app (even in a terminal) opens a small box; Enter appends the line to
+    the *Inbox* note and puts you back where you were. It only works inside Claude HQ: a system-wide Ctrl+Shift+N would
+    steal Explorer's "New folder" and Chrome's "Incognito window".
+  - **▶ Send to…**: hover a ☐ task line, select a passage, or use *Send note to…* in the toolbar to send the text to the
+    Team Lead (as a new task) or to any open session. It is typed in through the same queue as everything else, so it
+    waits while a session sits at an approval prompt. A task line then shows **→ Session** (click it to open the
+    session), and its box ticks itself when that session's board card turns *done*. That tick is the only change Claude
+    HQ ever makes to a note on its own; sessions can read notes but never write them.
+
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
@@ -57,13 +72,18 @@ active one start when you first click them.
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session` for everyone, and `list_projects`, `spawn_session`, `send_to_session`
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only) for everyone, and `list_projects`, `spawn_session`, `send_to_session`
   for the Team Lead. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
 - `--append-system-prompt` explaining the team and the board
 
-App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`.
+App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. Notes are plain `.md` files in
+`%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active
+note and cursor positions). A `.md` file you drop into that folder shows up as a note on the next start.
 
-Dev: set `HQ_DEV=1` to enable a control file (`%APPDATA%\Claude HQ\dev-cmd.json`) used for scripted testing
-(screenshots, sending text, running JS in the window). Ctrl+Shift+I opens DevTools.
+Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
+`HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
+also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
+`dump`, `activate`, `new`, `quit`, plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
