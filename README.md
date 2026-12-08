@@ -192,8 +192,9 @@ Notifications never take the focus either; only your click on one brings the win
   - **Sessions** have two tools. `keys_list` gives the names, descriptions and folder limits, and whether each key is
     usable from the session's folder; never a value. `keys_run` runs a command (cmd by default, or PowerShell or Git
     Bash) in the session's folder or a folder inside it, with the chosen keys set as environment variables, and returns
-    its output with every value **hidden as `[KEY:NAME]`**: as written, URL-encoded, base64 (also url-safe and wrapped),
-    hex, JSON-escaped, and split over a line break. Long output keeps the start and the end (30,000 characters at most);
+    its output with every value **hidden as `[KEY:NAME]`**: as written, URL-encoded, base64 (also url-safe and wrapped,
+    at any position), hex, JSON-escaped, and split over a line break. Long output keeps the start and the end (30,000
+    characters at most, and it says so);
     commands stop after 120 seconds by default (600 at most) together with everything they started. A key limited to
     some project folders is refused unless the **session's own folder** is one of them or inside one; a command that
     would only print a value (a bare `echo %KEY%`, `printenv KEY`, `$env:KEY`…) is refused. Every use goes to the key's
@@ -202,17 +203,20 @@ Notifications never take the focus either; only your click on one brings the win
     *Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask
     for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the
     name you need).* Resumed sessions keep the prompt they started with, but see the tools and their descriptions.
-  - **Storage**: values are encrypted with Electron's `safeStorage` (Windows DPAPI, tied to your Windows user) in the
-    app's data folder; the file holds names, settings, the usage log and encrypted values only. Values are never
+  - **Storage**: values are encrypted with Electron's `safeStorage` in the app's data folder: AES with a key that the
+    data folder's `Local State` file keeps, itself locked with Windows DPAPI to your Windows user. The keys file holds
+    names, settings, the usage log and encrypted values only, and is useless without that `Local State` and your
+    Windows login, so copying the keys file alone is not a backup: keep your own copy of the values. Values are never
     written to `hq.log`, `state.json`, the board, notes or the renderer's saved state; Reveal and Copy fetch one value
     only when you click.
   - **What this protects against, and what it does not.** Hiding values protects against **accidents**: a stack
     trace, a debug print or a log line showing an RPC URL with its key, which would then sit in a transcript. It is
     **not a sandbox**. The command runs as you, so a command written on purpose to leak a value can do it (send it
     over the network, write it to a file, or print it in a form the hiding does not recognise, such as reversed or
-    encrypted). DPAPI means a copy of the data folder on another PC or user is useless, but any program running as
-    your Windows user could decrypt the values. Keep the usual care: give keys only the access they need, and use
-    the project limit for keys one project should own.
+    encrypted). The project-folder limit also guards against mistakes, not against a session set on getting round it.
+    DPAPI means a copy of the data folder on another PC or user is useless, but any program running as your Windows
+    user could decrypt the values. Keep the usual care: give keys only the access they need, and use the project limit
+    for keys one project should own.
 
 ## Closing and reopening
 

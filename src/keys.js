@@ -33,8 +33,8 @@ function inside(child, parent) {
 // every form a value might take in output; base64 at all three byte alignments, so a value inside a longer encoded
 // string ("Basic base64(user:token)") is found too, without the edge characters that depend on its neighbours
 function variants(value) {
-  const out = new Map(); // text -> case-insensitive?
-  const add = (s, ci) => { if (s && s.length >= 4 && !out.has(s)) out.set(s, !!ci); };
+  const out = new Map(); // text -> { ci: case-insensitive?, pre / post: base64 characters that mix value bits with others }
+  const add = (s, ci, pre = 0, post = 0) => { if (s && s.length >= 4 && !out.has(s)) out.set(s, { ci: !!ci, pre, post }); };
   add(value);
   const uc = encodeURIComponent(value); add(uc, true); add(uc.replace(/%20/g, '+'), true); add(encodeURI(value), true);
   add(JSON.stringify(value).slice(1, -1));
@@ -44,16 +44,20 @@ function variants(value) {
   for (let k = 0; k < 3; k++) {
     const b64 = Buffer.concat([Buffer.alloc(k), buf]).toString('base64');
     const core = b64.slice(Math.ceil((8 * k) / 6), Math.floor((8 * (k + buf.length)) / 6));
-    if (core.length >= 6) { add(core); add(core.replace(/\+/g, '-').replace(/\//g, '_')); }
+    // the character before the core (when shifted) and the one after it still carry a few bits of the value
+    const pre = k ? 1 : 0, post = (8 * (k + buf.length)) % 6 ? 1 : 0;
+    if (core.length >= 6) { add(core, false, pre, post); add(core.replace(/\+/g, '-').replace(/\//g, '_'), false, pre, post); }
   }
-  return [...out].map(([s, ci]) => ({ s, ci })).sort((a, b) => b.s.length - a.s.length);
+  return [...out].map(([s, o]) => ({ s, ...o })).sort((a, b) => b.s.length - a.s.length);
 }
 const esc = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // a variant may be wrapped over a line break anywhere (base64 at 76 columns, a terminal-width print)
 function rx(v) {
   const chars = [...v.s];
   const body = chars.length <= 1024 ? chars.map(esc).join('(?:\\r?\\n)?') : esc(v.s);
-  return new RegExp(body, 'g' + (v.ci ? 'i' : ''));
+  // base64: also hide the edge characters and padding that hold the value's first / last bits
+  const B = '[A-Za-z0-9+/_-]';
+  return new RegExp((v.pre ? B + '?' : '') + body + (v.post ? B + '?={0,2}' : ''), 'g' + (v.ci ? 'i' : ''));
 }
 function makeRedactor(secrets) { // secrets: [{ name, value }]
   const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
@@ -315,6 +319,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
       const e2 = R.cutEdge(t1.text, false); hidden += e2.hidden;
       text += `\n[... ${res.total - res.head.length - res.tail.length} bytes of output not kept ...]\n` + e2.text;
     }
+    const long = res.tail.length > 0 || text.length > OUT_MAX;
     if (text.length > OUT_MAX) text = text.slice(0, 12000) + `\n[... ${text.length - OUT_MAX} characters cut ...]\n` + text.slice(-18000);
     const ms = Date.now() - at;
     const exit = res.timedOut ? 'timed out' : res.code;
@@ -323,6 +328,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     log('keys run', tab.name, names.join(','), 'exit', String(exit), ms + 'ms', hidden ? `${hidden} hidden` : '');
     const head = [
       res.err ? 'Could not run the command: ' + red(res.err) : res.timedOut ? `Timed out after ${timeout / 1000} s; the command and everything it started were stopped.` : `Exit code ${res.code} (${(ms / 1000).toFixed(1)} s, ${shell}, in ${cwd}).`,
+      long ? `The output was ${res.total} bytes long; only its start and its end are shown.` : '',
       hidden ? `${hidden} occurrence${hidden > 1 ? 's' : ''} of a key's value ${hidden > 1 ? 'were' : 'was'} hidden as [KEY:NAME]. Do not try to print values; the manager sees this in the key's usage log.` : '',
     ].filter(Boolean).join('\n');
     return `${head}\n--- output (stdout and stderr) ---\n${text || '(no output)'}`;

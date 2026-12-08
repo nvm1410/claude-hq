@@ -1088,7 +1088,9 @@ ipcMain.handle('keys:copy', async (_e, name) => {
     push();
     const r = await clipHelper.ask({ op: 'secret', text: value });
     if (!r.ok) { value = null; return { ok: false, error: 'The clipboard is busy or the copy failed. Try again.' }; }
-    setTimeout(() => { clipHelper.ask({ op: 'clearIf', text: value }).then((x) => log('keys clipboard', x.ok ? 'cleared' : 'left alone (it holds something else now)')).catch(() => {}); value = null; }, KEYS_CLIP_MS);
+    const clear = () => { clearTimeout(timer); keysClipPending.delete(clear); const v = value; value = null; return clipHelper.ask({ op: 'clearIf', text: v }).then((x) => log('keys clipboard', x.ok ? 'cleared' : 'left alone (it holds something else now)')).catch(() => {}); };
+    const timer = setTimeout(clear, KEYS_CLIP_MS);
+    keysClipPending.add(clear);
     return { ok: true, seconds: Math.round(KEYS_CLIP_MS / 1000) };
   } catch (e) { return { ok: false, error: e.message }; }
 });
@@ -1240,7 +1242,16 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+// a key copied less than 30 s ago is still on the clipboard: clear it (if it is still there) before quitting
+const keysClipPending = new Set();
+let keysQuitClearing = false;
+app.on('before-quit', (e) => {
+  if (keysClipPending.size && !keysQuitClearing) {
+    e.preventDefault();
+    keysQuitClearing = true;
+    Promise.race([Promise.all([...keysClipPending].map((f) => f())), new Promise((r) => setTimeout(r, 4000))]).finally(() => app.quit());
+    return;
+  }
   for (const id of rt.keys()) killPty(id);
   clipHelper.stop();
   try { saveNow(); } catch {}
