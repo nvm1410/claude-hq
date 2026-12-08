@@ -228,7 +228,9 @@ function tabStrip(el) {
     el.scrollLeft += d;
   }, { passive: false });
   el.addEventListener('scroll', () => stripFade(el), { passive: true });
-  new ResizeObserver(() => stripFade(el)).observe(el);
+  // the strip got narrower or wider (column resized, hidden and shown again): keep the active tab in view.
+  // Only on a resize, never on a scroll, so a strip scrolled by hand with the wheel stays where it is.
+  new ResizeObserver(() => { if (el.clientWidth) revealIn(el, el.querySelector('.active')); else stripFade(el); }).observe(el);
   return el;
 }
 function stripFade(el) {
@@ -658,10 +660,16 @@ document.addEventListener('paste', (e) => {
   const before = ta.value.slice(0, ta.selectionStart);
   ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + quotePath(p) + ' ', ta.selectionStart, ta.selectionEnd, 'end');
   ta.dispatchEvent(new Event('input', { bubbles: true })); // boxes that keep their text in oninput see it
+  // if the write fails, take the path back out of the box (it would point at nothing)
+  const fail = (why) => {
+    const q = quotePath(p) + ' ', i = ta.value.indexOf(q);
+    if (i >= 0) { ta.setRangeText('', i, i + q.length, 'preserve'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    toast('Could not save the pasted image' + (why ? ': ' + why : '.'));
+  };
   file.arrayBuffer().then((buf) => hq.savePastedImage(name, new Uint8Array(buf))).then((r) => {
     if (r && r.ok) toast('Pasted image saved: ' + r.file);
-    else toast('Could not save the pasted image' + (r && r.error ? ': ' + r.error : '.'));
-  }).catch((err) => toast('Could not save the pasted image: ' + err.message));
+    else fail(r && r.error);
+  }).catch((err) => fail(err.message));
 });
 $('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });
 
