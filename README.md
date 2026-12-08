@@ -64,10 +64,10 @@ Notifications never take the focus either; only your click on one brings the win
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it. Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
   **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`. Since
-  0.6.1 HQ saves the image as a PNG in `<data folder>\temp` (exactly as the clipboard has it) and pastes that file's
-  path, which Claude Code attaches as `[Image #N]` by reading the file (about 0.25 s for a 3840 x 1600 snip). Before,
-  HQ sent Claude Code's own image-paste key, Alt+V, which took 1.5 to 1.8 s: on Windows Claude Code starts a new
-  PowerShell for it, loads Windows Forms, reads the clipboard and re-encodes the image to PNG. HQ's own checks were
+  0.6.1 HQ saves the image as a PNG in `<data folder>\temp` (exactly as the clipboard has it, kept 30 days) and pastes
+  that file's path, which Claude Code attaches as `[Image #N]` by reading the file (about 0.25 s for a 3840 x 1600
+  snip). Before, HQ sent Claude Code's own image-paste key, Alt+V, which took 2.2 to 2.8 s in the packaged build (1.5
+  to 1.8 s from source): on Windows Claude Code starts a new PowerShell for it, loads Windows Forms, reads the clipboard and re-encodes the image to PNG. HQ's own checks were
   never the slow part (about 2 ms). The path has to arrive as a paste (bracketed paste): typed in, Claude Code keeps it
   as text. If the save fails, HQ sends Alt+V as before; you can still press Alt+V yourself. Text (multi-line kept),
   copied files and dropped files paste exactly as before. `HQ_TERM_PASTE=altv` brings back the old Alt+V way.

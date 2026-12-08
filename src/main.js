@@ -608,7 +608,7 @@ const LEAD_T = {
     description: 'Close a worker session whose work is finished and checked, as the manager\'s ✕ does: the tab goes and its card is cleared from the board; the conversation is kept and nothing is deleted (the manager can reopen it from the folder tree: right-click its folder > Reopen closed session, and it resumes). Pass keep_card: true only in the rare case the manager should still see its card (it then stays on the board under Closed with your summary until cleared). Refused while the session is working or waiting at a permission prompt, unless force is true. Never closes the Team Lead.',
     inputSchema: { type: 'object', properties: {
       session: { type: 'string', description: 'Session name or id (see list_sessions).' },
-      summary: { type: 'string', description: 'One line: what it delivered. Kept with the closed session (shown on its card if you keep it, and in the reopen menu).' },
+      summary: { type: 'string', description: 'One line: what it delivered. Kept with the closed session and shown on its card if you keep it.' },
       keep_card: { type: 'boolean', description: 'Keep its card on the board under Closed instead of clearing it. Default false. Rarely needed.' },
       force: { type: 'boolean', description: 'Close even while it is working or at a permission prompt (stops that work). Only when the manager asked for it.' },
     }, required: ['session', 'summary'] },
@@ -1056,7 +1056,7 @@ ipcMain.on('paste:watch', (_e, traceId, tabId) => {
   const t = ptrace.get(String(traceId || '')); const tab = tabById(tabId); if (!t || !tab) return;
   const r = R(tab.id);
   if (r.imgWatch) clearTimeout(r.imgWatch.timer);
-  const before = new Set([...stripAnsi(r.buf.slice(-30000)).matchAll(/\[Image #(\d+)\]/g)].map(x => x[1]));
+  const before = new Set([...termText(r.buf.slice(-30000)).matchAll(IMAGE_TAG)].map(x => x[1]));
   const w = { t, before, tail: '' };
   w.timer = setTimeout(() => { if (r.imgWatch === w) { r.imgWatch = null; imageSeen(t, null); } }, 15000);
   r.imgWatch = w;
@@ -1099,16 +1099,25 @@ ipcMain.handle('paste:clipImage', async (_e, name, traceId) => {
 function traceOwner(t) {
   clipHelper.ask({}).then((r) => ptrace.part(t, 'owner', { owner: r.owner || r.error, formats: r.formats }), (e) => ptrace.part(t, 'owner', { owner: 'unknown (' + e.message + ')' }));
 }
-// the terminal's output while an image paste is watched: the first [Image #N] that was not on screen before
+// Claude Code often draws a space as "cursor right" (ESC [ 1 C), e.g. "[Image" ESC[1C "#8]": turn those into spaces
+// before the escape codes are stripped, and allow the tag without its space
+const IMAGE_TAG = /\[Image ?#(\d+)\]/g;
+function termText(s) { return stripAnsi(s.replace(/\x1b\[(\d*)C/g, (_m, n) => ' '.repeat(Math.min(Number(n) || 1, 40)))); }
+// the terminal's output while an image paste is watched: the first [Image #N] that was not on screen before, or any
+// tag that comes after Claude Code's "Pasting…" in the output since the send (a resumed conversation can number the
+// new image like one already in its history, e.g. #5 again)
 function watchImageTag(r, d) {
   const w = r.imgWatch;
   w.tail = (w.tail + d).slice(-6000);
-  for (const x of stripAnsi(w.tail).matchAll(/\[Image #(\d+)\]/g)) {
-    if (w.before.has(x[1])) continue;
+  const s = termText(w.tail);
+  const p = s.indexOf('Pasting');
+  for (const x of s.matchAll(IMAGE_TAG)) {
+    if (w.before.has(x[1]) && !w.pasting && !(p >= 0 && x.index > p)) continue;
     r.imgWatch = null; clearTimeout(w.timer);
     imageSeen(w.t, x[1]);
     return;
   }
+  if (p >= 0) w.pasting = true; // later output keeps counting even once "Pasting…" has left the 6000-character tail
 }
 function imageSeen(t, n) {
   ptrace.part(t, 'claude', n == null ? {} : { claude: ptrace.since(t), imageN: n });
