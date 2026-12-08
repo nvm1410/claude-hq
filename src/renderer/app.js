@@ -34,7 +34,7 @@ let selected = null;
 })();
 
 // ------------------------------------------------------------ layout: activity bar, one side panel, splitters
-// Like VS Code: an icon column on the far left (Folders, Notes, Playbook, Running); the chosen section opens in ONE
+// Like VS Code: an icon column on the far left (Folders, Notes, Playbook, Running, Keys); the chosen section opens in ONE
 // side panel next to it, so the screen has at most three parts: side panel | Claude sessions | Board. Clicking the
 // active icon (or Ctrl+B) collapses the panel. LAY is the renderer's own copy of the saved layout (the section, whether
 // the panel is collapsed, a width per section, the board width); state pushes from main never overwrite it, so a
@@ -42,18 +42,18 @@ let selected = null;
 // On a smaller window the widths are squeezed for display only (never saved): the panel shrinks first, then the
 // board; when even that leaves the terminal too narrow, the panel folds away and opens over the terminal from the
 // activity bar, closing again on a click outside it.
-const SECTIONS = ['folders', 'notes', 'playbook', 'running'];
-const SEC_LABEL = { folders: 'Folders', notes: 'Notes', playbook: 'Playbook', running: 'Running' };
-const SEC_KEYS = { folders: 'Ctrl+Shift+1 or Ctrl+Shift+E', notes: 'Ctrl+Shift+2', playbook: 'Ctrl+Shift+3', running: 'Ctrl+Shift+4' };
-const SEC_MIN = { folders: 160, notes: 260, playbook: 260, running: 260 };
-const SEC_MAX = { folders: 600, notes: 1400, playbook: 1400, running: 1400 };
-const SEC_DEF = { folders: 270, notes: 380, playbook: 380, running: 380 };
+const SECTIONS = ['folders', 'notes', 'playbook', 'running', 'keys'];
+const SEC_LABEL = { folders: 'Folders', notes: 'Notes', playbook: 'Playbook', running: 'Running', keys: 'Keys' };
+const SEC_KEYS = { folders: 'Ctrl+Shift+1 or Ctrl+Shift+E', notes: 'Ctrl+Shift+2', playbook: 'Ctrl+Shift+3', running: 'Ctrl+Shift+4', keys: 'Ctrl+Shift+5' };
+const SEC_MIN = { folders: 160, notes: 260, playbook: 260, running: 260, keys: 260 };
+const SEC_MAX = { folders: 600, notes: 1400, playbook: 1400, running: 1400, keys: 1400 };
+const SEC_DEF = { folders: 270, notes: 380, playbook: 380, running: 380, keys: 380 };
 const MIN_BOARD = 260, ACTBAR_W = 48;
 let LAY = null;
 let folded = false;        // the window is too narrow for the panel beside the terminal (display only)
 let overlay = false;       // the folded panel is open over the terminal
 let shownSec = null;       // the section on screen right now (null: none)
-const sectionViews = {};   // sections that draw themselves (Playbook, Running): { render(box), box }
+const sectionViews = {};   // sections that draw themselves (Playbook, Running, Keys): { render(box), box }
 
 // The saved layout, cleaned up. 0.4.0 saved { sidebar, notes, board, sideHidden, notesHidden } (Folders and Notes were
 // two columns): the folder width becomes the Folders width, the notes width the Notes / Playbook / Running width, the
@@ -107,7 +107,7 @@ function renderSection() {
   const v = shownSec && sectionViews[shownSec];
   if (v) { try { v.render(v.box); } catch (e) { (window.__errs = window.__errs || []).push(String(e.stack)); } }
 }
-// Playbook and Running register here; they redraw only while their section is on screen
+// Playbook, Running and Keys register here; they redraw only while their section is on screen
 function registerSection(k, def) { sectionViews[k] = def; if (shownSec === k) renderSection(); }
 // open a section in the side panel (board links, shortcuts, an icon that is not the active one)
 function showSection(k, noFocus) {
@@ -130,7 +130,7 @@ function hidePanel() {
 function togglePanel() { if (panelVisible()) hidePanel(); else showSection(LAY.section); }
 // an icon: open its section, or collapse the panel if that section is already open (VS Code)
 function clickSection(k) { if (panelShows(k)) hidePanel(); else showSection(k); }
-// Ctrl+Shift+1..4 / E: go to a section; pressed again from inside it, it collapses the panel
+// Ctrl+Shift+1..5 / E: go to a section; pressed again from inside it, it collapses the panel
 function jumpSection(k) { if (panelShows(k) && $('#panel').contains(document.activeElement)) hidePanel(); else showSection(k); }
 function focusSection(k) {
   setTimeout(() => {
@@ -143,7 +143,8 @@ function focusSection(k) {
 function closeOverlays() { if (overlay) { overlay = false; applyLayout(); } }
 // badges on the icons, all meaning "something needs a look": Folders = sessions that need you (approval or input),
 // Playbook = lessons flagged for you (orange) or else waiting for a decision, Running = pieces nobody has checked
-// (Unknown); the tooltip has the details
+// (Unknown), Keys = uses whose output had to hide a value, or that were refused, since you last looked; the tooltip
+// has the details
 function actBadges() {
   if (!S) return;
   const set = (k, n, cls, tip) => {
@@ -160,6 +161,8 @@ function actBadges() {
   set('playbook', lf || lp.length, lf ? 'flag' : '', lf ? `${lf} lesson${lf > 1 ? 's' : ''} flagged for you · ${lp.length} waiting in all` : lp.length ? `${lp.length} lesson${lp.length > 1 ? 's' : ''} waiting for a decision (the Team Lead decides most)` : '');
   const run = S.running || [], rn = run.filter((p) => p.status === 'running').length, un = run.filter((p) => p.status === 'unknown').length;
   set('running', un, 'info', `${rn} running` + (un ? ` · badge: ${un} not checked (Unknown)` : ''));
+  const kf = S.keysFlagged || 0, kn = (S.keys || []).length;
+  set('keys', kf, 'flag', `${kn} key${kn === 1 ? '' : 's'}` + (kf ? ` · ⚑ ${kf} use${kf > 1 ? 's' : ''} hid a value in the output or ${kf > 1 ? 'were' : 'was'} refused` : ''));
 }
 for (const a of document.querySelectorAll('#actbar .act')) {
   a.onmousedown = (e) => e.preventDefault(); // keep the focus where it was (a note, a terminal)
@@ -436,10 +439,10 @@ function appShortcut(e) {
   // Ctrl+B shows / hides the side panel with its last section, like VS Code (in a note, Ctrl+B is still bold: the
   // editor handles it first)
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') { togglePanel(); return true; }
-  // Ctrl+Shift+1..4 go to Folders, Notes, Playbook, Running (the icons top to bottom); Ctrl+Shift+E is Folders too,
+  // Ctrl+Shift+1..5 go to Folders, Notes, Playbook, Running, Keys (the icons top to bottom); Ctrl+Shift+E is Folders too,
   // as VS Code's Explorer. Claude Code binds none of these, and the note editor only uses Ctrl+Shift+8/9/Z.
   if (e.ctrlKey && e.shiftKey && !e.altKey) {
-    const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', KeyE: 'folders' }[e.code];
+    const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', Digit5: 'keys', KeyE: 'folders' }[e.code];
     if (sec) { jumpSection(sec); return true; }
   }
   if (e.ctrlKey && e.key === 'Tab') { cycle(e.shiftKey ? -1 : 1); return true; }

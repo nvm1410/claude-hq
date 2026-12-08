@@ -7,6 +7,10 @@ const SELF_REVIEW = 'When you finish a task, just before setting your card to do
 
 const RUNNING_RULE = 'When you set up anything that keeps running on its own (schedule, routine, cron, scheduled function, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with hq running_upsert in the same step (status and a reason). hq running_list shows the Running register the manager keeps in Claude HQ\'s Running tab.';
 
+const KEYS_RULE = "Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the name you need).";
+
+const LEAD_KEYS = 'Put that Keys rule in every brief whose task needs a secret (an API key, RPC URL, token, password), with the key names it should use. You have no extra powers over keys: you see names only, like every session.';
+
 const LEAD_RUNNING = 'Put that rule in every brief whose task might create or change such a piece, and keep the register honest: when you review a worker, check that running_list matches what it set up, paused or stopped, and fix it with running_upsert if not.';
 
 const LEAD_REVIEW ='When a worker reports back, compare what it delivered with what was asked (hq read_session if needed). For each real gap or mistake, propose a lesson with hq propose_lesson (scope "project" with that folder, or "all"), phrased as an instruction that would have prevented it. Do not propose lessons for things that went fine. If the Playbook gets long (hq lessons_read tells you), offer the manager to merge duplicates.';
@@ -36,6 +40,8 @@ function system(tab, state, lessons = '') {
       LEAD_CLOSE,
       RUNNING_RULE,
       LEAD_RUNNING,
+      KEYS_RULE,
+      LEAD_KEYS,
       NOTES_LINE,
       '\n\n' + lessonsBlock(lessons, 'Apply them when you plan and when you write briefs.'),
     ].join(' ');
@@ -47,13 +53,14 @@ function system(tab, state, lessons = '') {
     'If your work touches another session\'s work, use hq list_sessions and hq read_session to read what it did instead of guessing.',
     SELF_REVIEW,
     RUNNING_RULE,
+    KEYS_RULE,
     NOTES_LINE,
     '\n\n' + lessonsBlock(lessons, 'Follow them.'),
   ].join(' ');
 }
 
 function mcpInstructions(tab) {
-  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the approved Playbook lessons that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the Team Lead or the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step.';
+  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the approved Playbook lessons that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the Team Lead or the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step. keys_list and keys_run give access to the manager\'s secrets in the Keys section: names only, never values; keys_run runs a command with chosen keys as environment variables and hides every value in its output.';
   return tab.role === 'lead'
     ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief), send_to_session (type a message into another session), close_session (close a finished, checked worker; its card stays on the board as closed with your summary), lessons_pending and lessons_decide (approve, reject or flag proposed Playbook lessons; flag the ones that change the system for the manager).'
     : base;
@@ -67,6 +74,7 @@ function brief(tab, lessons = '') {
     '',
     ...(lessons ? ['Approved Playbook lessons for this folder (follow them):', lessons, ''] : []),
     RUNNING_RULE,
+    KEYS_RULE,
     '',
     'First, post the requirement as you understand it to the board (hq board_update, status working). Then do the work. Keep the board current and finish with status done or needs_input. Before you set done, do the short self-review and propose_lesson if something reusable came up.',
   ].join('\n');

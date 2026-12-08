@@ -15,6 +15,7 @@
     <button class="act" data-sec="notes"><svg viewBox="0 0 24 24"><path d="M14.5 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7.5z"/><path d="M14.5 3v4.5H19"/><path d="M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span class="abadge hidden"></span></button>
     <button class="act" data-sec="playbook"><svg viewBox="0 0 24 24"><path d="M12 6.5C10.3 5 7.8 4.5 4 4.5v13.5c3.8 0 6.3.5 8 2 1.7-1.5 4.2-2 8-2V4.5c-3.8 0-6.3.5-8 2z"/><path d="M12 6.5V20"/></svg><span class="abadge hidden"></span></button>
     <button class="act" data-sec="running"><svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M12 2.5V6M18.2 6.8l1.6-1.6"/></svg><span class="abadge hidden"></span></button>
+    <button class="act" data-sec="keys"><svg viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.2 12.3 20 3.5M16.8 6.7l2.6 2.6M14.3 9.2l2 2"/></svg><span class="abadge hidden"></span></button>
   </nav>
   <!-- the side panel: one section at a time -->
   <div id="panel">
@@ -41,6 +42,10 @@
     <section id="runCol" class="sec" data-sec="running">
       <div class="pane-head"><span>Running</span><span class="grow"></span><button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button></div>
       <div id="runView" class="secbody" tabindex="-1"></div>
+    </section>
+    <section id="keysCol" class="sec" data-sec="keys">
+      <div class="pane-head"><span>Keys</span><span class="grow"></span><button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button></div>
+      <div id="keysView" class="secbody" tabindex="-1"></div>
     </section>
   </div>
   <div class="split" data-split="panel"></div>
@@ -71,5 +76,6 @@
 <script src="notes.js"></script>
 <script src="playbook.js"></script>
 <script src="running.js"></script>
+<script src="keys.js"></script>
 </body>
 </html>

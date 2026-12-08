@@ -1,0 +1,334 @@
+// Keys: the manager's secrets (API keys, RPC URLs, tokens) as an env-style key-value store.
+// Values are encrypted at rest with Electron's safeStorage (DPAPI on Windows, tied to this Windows user) and are
+// never written anywhere in plain text: not in this file, hq.log, state.json, the board or the renderer's state.
+// Sessions see key NAMES only (keys_list) and USE values through keys_run: main runs the command with the chosen keys
+// as environment variables and returns its output with every occurrence of every injected value (also URL-encoded,
+// base64, hex, JSON-escaped, or wrapped over a line break) replaced by [KEY:NAME].
+// Honest limits: this prevents accidental exposure (a stack trace printing an RPC URL, a debug print). It is not a
+// sandbox: a command written to leak a value on purpose (reverse it, encrypt it, send it somewhere) can. And DPAPI
+// protects the file against copies of the disk or backups, not against a program running as the same Windows user.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const NAME_RX = /^[A-Z][A-Z0-9_]{1,63}$/;
+// names Windows or the tools themselves rely on: a key may not replace them
+const RESERVED = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE',
+  'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'PROGRAMDATA', 'PROGRAMFILES', 'USERNAME', 'USERDOMAIN',
+  'PSMODULEPATH', 'NODE_OPTIONS', 'SHELL', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS', 'PUBLIC', 'CLAUDE_HQ_TAB']);
+const MIN_VALUE = 6;       // shorter values would be hidden all over ordinary output, and are not real secrets
+const MAX_VALUE = 32768;
+const USAGE_CAP = 60;      // usage entries kept per key
+const RAW_HALF = 2 << 20;  // output kept: the first 2 MB and the last 2 MB
+const OUT_MAX = 30000;     // characters returned to the session
+const clean = (v, max = 600) => String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, max);
+const low = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+// `child` is `parent` or inside it (resolved, case-insensitive, on a separator boundary: D:\Code\foo is not in D:\Code\fo)
+function inside(child, parent) {
+  const c = low(child), p = low(parent);
+  return c === p || c.startsWith(p.endsWith('\\') ? p : p + '\\');
+}
+
+// ---------------------------------------------------------------- redaction
+// every form a value might take in output; base64 at all three byte alignments, so a value inside a longer encoded
+// string ("Basic base64(user:token)") is found too, without the edge characters that depend on its neighbours
+function variants(value) {
+  const out = new Map(); // text -> case-insensitive?
+  const add = (s, ci) => { if (s && s.length >= 4 && !out.has(s)) out.set(s, !!ci); };
+  add(value);
+  const uc = encodeURIComponent(value); add(uc, true); add(uc.replace(/%20/g, '+'), true); add(encodeURI(value), true);
+  add(JSON.stringify(value).slice(1, -1));
+  add(value.replace(/\\/g, '\\\\'));
+  const buf = Buffer.from(value, 'utf8');
+  add(buf.toString('hex'), true);
+  for (let k = 0; k < 3; k++) {
+    const b64 = Buffer.concat([Buffer.alloc(k), buf]).toString('base64');
+    const core = b64.slice(Math.ceil((8 * k) / 6), Math.floor((8 * (k + buf.length)) / 6));
+    if (core.length >= 6) { add(core); add(core.replace(/\+/g, '-').replace(/\//g, '_')); }
+  }
+  return [...out].map(([s, ci]) => ({ s, ci })).sort((a, b) => b.s.length - a.s.length);
+}
+const esc = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// a variant may be wrapped over a line break anywhere (base64 at 76 columns, a terminal-width print)
+function rx(v) {
+  const chars = [...v.s];
+  const body = chars.length <= 1024 ? chars.map(esc).join('(?:\\r?\\n)?') : esc(v.s);
+  return new RegExp(body, 'g' + (v.ci ? 'i' : ''));
+}
+function makeRedactor(secrets) { // secrets: [{ name, value }]
+  const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
+  // replace every occurrence; returns { text, hidden }
+  function redact(text) {
+    if (!text) return { text: text || '', hidden: 0 };
+    const spans = [];
+    for (const k of list) for (const v of k.vs) {
+      v.re.lastIndex = 0; let m;
+      while ((m = v.re.exec(text))) { spans.push([m.index, m.index + m[0].length, k.name]); if (!m[0].length) v.re.lastIndex++; }
+    }
+    if (!spans.length) return { text, hidden: 0 };
+    spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    let out = '', at = 0, hidden = 0, cur = null;
+    for (const s of spans) {
+      if (cur && s[0] < cur[1]) { cur[1] = Math.max(cur[1], s[1]); continue; }
+      if (cur) { out += text.slice(at, cur[0]) + `[KEY:${cur[2]}]`; at = cur[1]; hidden++; }
+      cur = [...s];
+    }
+    out += text.slice(at, cur[0]) + `[KEY:${cur[2]}]`; at = cur[1]; hidden++;
+    return { text: out + text.slice(at), hidden };
+  }
+  // the text was cut here: a value cut in two must not show its first (or last) characters
+  function cutEdge(text, atEnd) {
+    for (const k of list) for (const v of k.vs) {
+      const max = Math.min(v.s.length - 1, 256, text.length);
+      for (let L = max; L >= 4; L--) {
+        const part = atEnd ? v.s.slice(0, L) : v.s.slice(v.s.length - L);
+        const hit = v.ci ? (atEnd ? text.slice(-L).toLowerCase() === part.toLowerCase() : text.slice(0, L).toLowerCase() === part.toLowerCase())
+          : (atEnd ? text.endsWith(part) : text.startsWith(part));
+        if (hit) return { text: atEnd ? text.slice(0, -L) + `[KEY:${k.name}?]` : `[KEY:${k.name}?]` + text.slice(L), hidden: 1 };
+      }
+    }
+    return { text, hidden: 0 };
+  }
+  return { redact, cutEdge };
+}
+
+// the obvious direct ways to print a value: a command that is nothing but echo / printenv / set / env (or a bare
+// $NAME / %NAME% / $env:NAME) of an injected key, or a dump of the whole environment
+const PRINT_RX = /^@?(echo\b|echo\.|printf\b|printenv\b|env\b|set\b|export\b|declare\b|typeset\b|write-output\b|write-host\b|write-information\b|out-host\b|\[environment\]::getenvironmentvariable|(?:gci|get-childitem|dir|ls|get-item|gi|cat|type|get-content|gc)\s+env:)/i;
+const BARE_VAR_RX = /^["']?(\$\{?[A-Za-z_]\w*\}?|\$env:[A-Za-z_]\w*|%[A-Za-z_]\w*%)["']?$/i;
+const DUMP_RX = /^@?(printenv|env|set|export(\s+-p)?|declare(\s+-[a-z]+)?|typeset|(gci|get-childitem|dir|ls|get-item|gi)\s+env:\\?\*?)\s*$/i;
+function bareEcho(command, names) {
+  const segs = String(command).split(/&&|\|\||[;&|\r\n]/).map((s) => s.trim()).filter(Boolean);
+  if (!segs.length) return '';
+  const refs = (s) => names.some((n) => new RegExp(`(^|[^A-Za-z0-9_])${n}([^A-Za-z0-9_]|$)`, 'i').test(s));
+  const printOnly = segs.every((s) => PRINT_RX.test(s) || BARE_VAR_RX.test(s));
+  if (printOnly && segs.some((s) => refs(s) || DUMP_RX.test(s))) return 'This command would only print the key\'s value, which keys_run never shows. Run the program that needs the key instead (e.g. node scripts/check.mjs), and let it read the variable itself.';
+  return '';
+}
+
+function gitBash() {
+  const c = [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Git', 'bin', 'bash.exe')];
+  return c.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
+}
+
+function createKeys(dataDir, log = () => {}, safeStorage) {
+  const FILE = path.join(dataDir, 'keys.json');
+  let data = { version: 1, keys: [], seenAt: 0 };
+  let raw = null;
+  try { raw = fs.readFileSync(FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') log('keys read', e.message); }
+  if (raw != null) {
+    try { data = Object.assign(data, JSON.parse(raw)); if (!Array.isArray(data.keys)) data.keys = []; }
+    catch (e) {
+      const bad = FILE + '.bad-' + Date.now();
+      try { fs.copyFileSync(FILE, bad); } catch {}
+      log('keys.json is damaged, kept aside as', path.basename(bad));
+    }
+  }
+  function save() {
+    try { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(data, null, 2)); fs.renameSync(tmp, FILE); }
+    catch (e) { log('keys save', e.message); }
+  }
+  const byName = (n) => data.keys.find((k) => k.name === String(n || '').trim().toUpperCase());
+
+  // ------------------------------------------------------------ encryption (never a plain-text fallback)
+  async function canEncrypt() {
+    try { if (safeStorage.isAsyncEncryptionAvailable) return await safeStorage.isAsyncEncryptionAvailable(); } catch {}
+    try { return safeStorage.isEncryptionAvailable(); } catch { return false; }
+  }
+  async function encrypt(value) {
+    if (!(await canEncrypt())) throw new Error('Windows encryption (DPAPI) is not available, so the key was not saved.');
+    const b = safeStorage.encryptStringAsync ? await safeStorage.encryptStringAsync(value) : safeStorage.encryptString(value);
+    return Buffer.from(b).toString('base64');
+  }
+  async function decrypt(k) {
+    if (!k.enc) throw new Error(`Key ${k.name} has no value. Ask the manager to enter it again in Keys.`);
+    try {
+      const b = Buffer.from(k.enc, 'base64');
+      if (safeStorage.decryptStringAsync) { const r = await safeStorage.decryptStringAsync(b); return typeof r === 'string' ? r : r.result; }
+      return safeStorage.decryptString(b);
+    } catch { throw new Error(`Key ${k.name} could not be decrypted (it was saved by another Windows user or PC). Ask the manager to enter it again in Keys.`); }
+  }
+
+  // ------------------------------------------------------------ the manager's side (renderer, through IPC)
+  // what the renderer and sessions may see: never the value, never the ciphertext
+  function meta() {
+    return data.keys.slice().sort((a, b) => a.name.localeCompare(b.name)).map((k) => ({
+      name: k.name, desc: k.desc || '', projects: k.projects || [], createdAt: k.createdAt, updatedAt: k.updatedAt,
+      lastUsed: k.lastUsed || null, usage: (k.usage || []).slice(-USAGE_CAP), hasValue: !!k.enc,
+    }));
+  }
+  function flagged() { return data.keys.reduce((n, k) => n + (k.usage || []).filter((u) => (u.hidden || u.refused) && u.at > (data.seenAt || 0)).length, 0); }
+  function seen() { data.seenAt = Date.now(); save(); }
+  function cleanProjects(list) {
+    const arr = Array.isArray(list) ? list : String(list || '').split(/[\r\n;]+/);
+    const out = [];
+    for (const p of arr.map((x) => String(x).trim()).filter(Boolean)) {
+      if (!path.isAbsolute(p)) throw new Error(`"${p}" is not a full folder path (e.g. D:\\Code\\liquidity).`);
+      const r = path.resolve(p).replace(/[\\/]+$/, '');
+      if (!out.some((o) => o.toLowerCase() === r.toLowerCase())) out.push(r);
+    }
+    return out.slice(0, 20);
+  }
+  // add a key, or edit one (oldName): an empty value on edit keeps the current one
+  async function set(p) {
+    const name = String(p.name || '').trim().toUpperCase();
+    if (!NAME_RX.test(name)) throw new Error('A name is 2 to 64 capital letters, digits or _ and starts with a letter, like BASE_RPC_URL.');
+    if (RESERVED.has(name)) throw new Error(`${name} is used by Windows or by the tools themselves; pick another name.`);
+    const old = p.oldName ? byName(p.oldName) : null;
+    if (p.oldName && !old) throw new Error('That key no longer exists.');
+    const clash = byName(name);
+    if (clash && clash !== old) throw new Error(`A key named ${name} already exists.`);
+    let value = p.value == null ? '' : String(p.value).replace(/\r\n/g, '\n').replace(/[\r\n]+$/, '');
+    if (!old && !value) throw new Error('Enter the value.');
+    if (value && value.trim().length < MIN_VALUE) throw new Error(`The value is too short (at least ${MIN_VALUE} characters): a short value would be hidden all over ordinary output.`);
+    if (value.length > MAX_VALUE) throw new Error('The value is too long (32 KB at most).');
+    const enc = value ? await encrypt(value) : null;
+    value = null;
+    const projects = cleanProjects(p.projects);
+    const now = Date.now();
+    const k = old || { name, createdAt: now, usage: [] };
+    k.name = name; k.desc = clean(p.desc, 300); k.projects = projects; k.updatedAt = now;
+    if (enc) k.enc = enc;
+    (k.usage = k.usage || []).push({ at: now, by: 'manager', what: old ? (enc ? 'value replaced' : 'details edited') : 'added' });
+    if (k.usage.length > USAGE_CAP) k.usage = k.usage.slice(-USAGE_CAP);
+    if (!old) data.keys.push(k);
+    save();
+    log('keys', old ? 'edited' : 'added', name, enc ? '(new value)' : '');
+    return k.name;
+  }
+  function remove(name) {
+    const k = byName(name); if (!k) return false;
+    data.keys = data.keys.filter((x) => x !== k); save();
+    log('keys deleted', k.name);
+    return true;
+  }
+  function note(k, entry) {
+    (k.usage = k.usage || []).push(entry);
+    if (k.usage.length > USAGE_CAP) k.usage = k.usage.slice(-USAGE_CAP);
+  }
+  // Reveal / Copy: only on the manager's click; recorded in the key's usage log
+  async function valueFor(name, what) {
+    const k = byName(name); if (!k) throw new Error('That key no longer exists.');
+    const v = await decrypt(k);
+    note(k, { at: Date.now(), by: 'manager', what }); save();
+    return v;
+  }
+
+  // ------------------------------------------------------------ the sessions' side (hq MCP tools)
+  const allowedFor = (k, folder) => !(k.projects && k.projects.length) || k.projects.some((p) => inside(folder, p));
+  const when = (t) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never');
+  function listText(tab) {
+    if (!data.keys.length) return 'There are no keys yet. If you need one, ask the manager to add it in Claude HQ\'s Keys section (give the name you need, e.g. BASE_RPC_URL). Never ask for the value itself.';
+    const L = ['Keys in Claude HQ. Values are never shown: use keys_run to run a command with keys as environment variables.', ''];
+    for (const k of meta()) {
+      const lim = k.projects.length ? 'only for ' + k.projects.join(', ') : 'all projects';
+      const ok = allowedFor(k, tab.cwd);
+      L.push(`- ${k.name}${k.desc ? ' — ' + k.desc : ''}\n  ${lim}; usable from your folder: ${ok ? 'yes' : 'NO'}; last used: ${k.lastUsed ? when(k.lastUsed.at) + ' by ' + k.lastUsed.by : 'never'}`);
+    }
+    return L.join('\n');
+  }
+
+  // run a command with keys injected as environment variables; every value is hidden in what comes back
+  async function run(tab, a) {
+    const names = [...new Set((Array.isArray(a.keys) ? a.keys : [a.keys]).filter(Boolean).map((n) => String(n).trim().toUpperCase()))];
+    if (!names.length) throw new Error('Give the key names to inject, e.g. keys: ["BASE_RPC_URL"] (keys_list shows them).');
+    if (names.length > 20) throw new Error('At most 20 keys per command.');
+    const command = String(a.command || '').trim();
+    if (!command) throw new Error('Give the command to run.');
+    if (command.length > 8000) throw new Error('The command is too long (8000 characters at most).');
+    const keys = [];
+    for (const n of names) {
+      const k = byName(n);
+      if (!k) throw new Error(`There is no key named ${n}. keys_list shows the keys; if it is missing, ask the manager to add ${n} in Claude HQ's Keys section.`);
+      keys.push(k);
+    }
+    const shell = String(a.shell || 'cmd').toLowerCase();
+    if (!['cmd', 'powershell', 'bash'].includes(shell)) throw new Error('shell must be cmd, powershell or bash.');
+    const cwd = path.resolve(tab.cwd, String(a.cwd || '.'));
+    if (!inside(cwd, tab.cwd)) throw new Error(`cwd must be your session's folder (${tab.cwd}) or a folder inside it.`);
+    try { if (!fs.statSync(cwd).isDirectory()) throw 0; } catch { throw new Error('Folder not found: ' + cwd); }
+    const timeout = Math.round(Math.max(1, Math.min(600, Number(a.timeout_seconds) || 120)) * 1000);
+    const at = Date.now();
+    const cmdShort = (red) => red(command).slice(0, 300);
+    // refusals are logged too, so the manager can see them
+    const refuse = (msg, ks, red = (s) => s) => {
+      for (const k of ks) note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), refused: msg.split(':')[0].slice(0, 120) });
+      save(); log('keys refused', tab.name, names.join(','), msg.slice(0, 80));
+      throw new Error(msg);
+    };
+    const blocked = keys.filter((k) => !allowedFor(k, tab.cwd));
+    if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked);
+    const secrets = [];
+    for (const k of keys) secrets.push({ name: k.name, value: await decrypt(k) });
+    const R = makeRedactor(secrets);
+    const red = (s) => R.redact(String(s)).text;
+    const why = bareEcho(command, names);
+    if (why) refuse(why, keys, red);
+
+    // the environment: the app's own (without its API keys), plus the chosen keys and nothing else
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (/^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|HQ_DEV|HQ_DATA_DIR)$/i.test(k)) continue;
+      if (names.includes(k.toUpperCase())) continue;
+      env[k] = v;
+    }
+    env.CLAUDE_HQ_TAB = tab.id;
+    for (const s of secrets) env[s.name] = s.value;
+
+    let file, args, opts = { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+    if (shell === 'cmd') { file = process.env.ComSpec || 'cmd.exe'; args = ['/d', '/s', '/c', `"${command}"`]; opts.windowsVerbatimArguments = true; }
+    else if (shell === 'powershell') { file = 'powershell.exe'; args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')]; }
+    else { file = gitBash(); if (!file) throw new Error('Git Bash was not found on this PC; use shell "cmd" or "powershell".'); args = ['-c', command]; }
+
+    const res = await new Promise((resolve) => {
+      const head = [], tail = []; let headLen = 0, tailLen = 0, total = 0;
+      let p, done = false, timedOut = false;
+      const take = (d) => {
+        total += d.length;
+        if (headLen < RAW_HALF) { const n = Math.min(d.length, RAW_HALF - headLen); head.push(d.subarray(0, n)); headLen += n; d = d.subarray(n); }
+        if (d.length) { tail.push(d); tailLen += d.length; while (tail.length > 1 && tailLen - tail[0].length >= RAW_HALF) tailLen -= tail.shift().length; }
+      };
+      const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
+      try { p = spawn(file, args, opts); } catch (e) { finish(null, e.message); return; }
+      p.stdout.on('data', take); p.stderr.on('data', take);
+      p.on('error', (e) => finish(null, e.message));
+      p.on('close', (code) => finish(code));
+      // a timed-out command is stopped with everything it started (a grandchild holding the pipe would hang the call)
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+        setTimeout(() => finish(null), 3000);
+      }, timeout);
+    });
+    for (const s of secrets) s.value = null;
+
+    // hide every value in what comes back, over the whole captured output (a value split across two chunks is found),
+    // before anything is cut
+    let hidden = 0;
+    const h1 = R.redact(res.head.toString('utf8')); hidden += h1.hidden;
+    let text = h1.text;
+    if (res.tail.length) {
+      const e1 = R.cutEdge(text, true); text = e1.text; hidden += e1.hidden;
+      const t1 = R.redact(res.tail.toString('utf8')); hidden += t1.hidden;
+      const e2 = R.cutEdge(t1.text, false); hidden += e2.hidden;
+      text += `\n[... ${res.total - res.head.length - res.tail.length} bytes of output not kept ...]\n` + e2.text;
+    }
+    if (text.length > OUT_MAX) text = text.slice(0, 12000) + `\n[... ${text.length - OUT_MAX} characters cut ...]\n` + text.slice(-18000);
+    const ms = Date.now() - at;
+    const exit = res.timedOut ? 'timed out' : res.code;
+    for (const k of keys) { note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), exit, ms, hidden }); k.lastUsed = { at, by: tab.name }; }
+    save();
+    log('keys run', tab.name, names.join(','), 'exit', String(exit), ms + 'ms', hidden ? `${hidden} hidden` : '');
+    const head = [
+      res.err ? 'Could not run the command: ' + red(res.err) : res.timedOut ? `Timed out after ${timeout / 1000} s; the command and everything it started were stopped.` : `Exit code ${res.code} (${(ms / 1000).toFixed(1)} s, ${shell}, in ${cwd}).`,
+      hidden ? `${hidden} occurrence${hidden > 1 ? 's' : ''} of a key's value ${hidden > 1 ? 'were' : 'was'} hidden as [KEY:NAME]. Do not try to print values; the manager sees this in the key's usage log.` : '',
+    ].filter(Boolean).join('\n');
+    return `${head}\n--- output (stdout and stderr) ---\n${text || '(no output)'}`;
+  }
+
+  return { meta, flagged, seen, set, remove, valueFor, listText, run, byName };
+}
+
+module.exports = { createKeys, variants, makeRedactor, bareEcho, inside };

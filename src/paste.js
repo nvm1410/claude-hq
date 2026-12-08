@@ -73,9 +73,12 @@ function createPasteTrace(log) {
 // Electron cannot say who owns the clipboard or list its formats by name, so a small PowerShell process does (Win32
 // GetClipboardOwner, EnumClipboardFormats: neither makes the owner produce any data). It is started after the first
 // image paste has been saved, compiles its Win32 calls once, stays for 10 idle minutes and never shows a window.
-// Each request is one JSON line in, one JSON line out. It only feeds the paste's log line.
+// Each request is one JSON line in, one JSON line out. It feeds the paste's log line, and it copies a key's value
+// for the Keys section in a way Windows keeps out of clipboard history (Win+V) and the cloud clipboard, which
+// Electron's own clipboard cannot do. Nothing it is sent is ever logged (its stderr is only counted).
 const HELPER = String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -89,6 +92,13 @@ public static class HqClip {
   [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClipboardFormatName(uint f, StringBuilder sb, int n);
+  [DllImport("user32.dll")] static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint f, IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
   static readonly Dictionary<uint, string> Std = new Dictionary<uint, string> { {1,"CF_TEXT"},{2,"CF_BITMAP"},{7,"CF_OEMTEXT"},{8,"CF_DIB"},{13,"CF_UNICODETEXT"},{15,"CF_HDROP"},{16,"CF_LOCALE"},{17,"CF_DIBV5"} };
   static string Name(uint f) { string s; if (Std.TryGetValue(f, out s)) return s; var sb = new StringBuilder(256); return GetClipboardFormatName(f, sb, 256) > 0 ? sb.ToString() : ("#" + f); }
   static bool Open() { for (int i = 0; i < 40; i++) { if (OpenClipboard(IntPtr.Zero)) return true; System.Threading.Thread.Sleep(25); } return false; }
@@ -103,17 +113,49 @@ public static class HqClip {
     try { uint f = 0; while ((f = EnumClipboardFormats(f)) != 0) r.Add(Name(f)); } finally { CloseClipboard(); }
     return string.Join(", ", r);
   }
+  static void Put(uint f, byte[] b) {
+    IntPtr h = GlobalAlloc(0x0002, (UIntPtr)(ulong)Math.Max(b.Length, 1));
+    IntPtr p = GlobalLock(h); Marshal.Copy(b, 0, p, b.Length); GlobalUnlock(h);
+    SetClipboardData(f, h);
+  }
+  // a secret on the clipboard: text, marked so clipboard history, the cloud clipboard and clipboard monitors skip it
+  public static bool SetSecret(string text) {
+    if (!Open()) return false;
+    try {
+      EmptyClipboard();
+      Put(13, Encoding.Unicode.GetBytes(text + "\0"));
+      Put(RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing"), new byte[4]);
+      Put(RegisterClipboardFormat("CanIncludeInClipboardHistory"), new byte[4]);
+      Put(RegisterClipboardFormat("CanUploadToCloudClipboard"), new byte[4]);
+      return true;
+    } finally { CloseClipboard(); }
+  }
+  // empty the clipboard only if it still holds exactly this text (the manager may have copied something else since)
+  public static bool ClearIf(string text) {
+    if (!Open()) return false;
+    try {
+      IntPtr h = GetClipboardData(13); if (h == IntPtr.Zero) return false;
+      IntPtr p = GlobalLock(h); string s;
+      try { s = Marshal.PtrToStringUni(p); } finally { GlobalUnlock(h); }
+      if (s != text) return false;
+      EmptyClipboard(); return true;
+    } finally { CloseClipboard(); }
+  }
 }
 "@
 [Console]::Out.WriteLine('{"ready":true}')
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($line -eq $null) { break }
-  $q = $line | ConvertFrom-Json
-  $r = @{ id = $q.id }
+  $r = @{}
   try {
-    $r.owner = [HqClip]::Owner(); $r.formats = [HqClip]::Formats()
-  } catch { $r.error = $_.Exception.Message }
+    $q = $line | ConvertFrom-Json
+    $r.id = $q.id
+    if ($q.op -eq 'secret') { $r.ok = [HqClip]::SetSecret([string]$q.text) }
+    elseif ($q.op -eq 'clearIf') { $r.ok = [HqClip]::ClearIf([string]$q.text) }
+    else { $r.owner = [HqClip]::Owner(); $r.formats = [HqClip]::Formats() }
+  } catch { $r.error = 'failed (' + $_.Exception.GetType().Name + ')' }
+  $q = $null; $line = $null
   [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress))
 }
 `;
@@ -142,7 +184,7 @@ function createClipHelper(log) {
           const w = waiting.get(String(o.id)); if (w) { waiting.delete(String(o.id)); w(o); }
         }
       });
-      p.stderr.on('data', (d) => log('clip helper stderr', String(d).slice(0, 300).replace(/\s+/g, ' ')));
+      p.stderr.on('data', (d) => log('clip helper wrote', d.length, 'bytes to stderr (not logged: it may echo what it was sent)'));
       const gone = (why) => {
         if (proc !== p) return;
         proc = null; buf = '';

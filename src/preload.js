@@ -63,5 +63,11 @@ contextBridge.exposeInMainWorld('hq', {
   lessonPromote: (id) => ipcRenderer.invoke('lessons:promote', id),
   lessonAskMerge: () => ipcRenderer.send('lessons:askMerge'),
   boardFeedback: (id, kind) => ipcRenderer.send('board:feedback', id, kind),
+  // keys: a value only ever comes back from keysReveal (one key, on the manager's click)
+  keysSet: (p) => ipcRenderer.invoke('keys:set', p),
+  keysRemove: (name) => ipcRenderer.invoke('keys:remove', name),
+  keysSeen: () => ipcRenderer.invoke('keys:seen'),
+  keysReveal: (name) => ipcRenderer.invoke('keys:reveal', name),
+  keysCopy: (name) => ipcRenderer.invoke('keys:copy', name),
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
 });

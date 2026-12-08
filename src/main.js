@@ -3,7 +3,7 @@
 // (your logged-in subscription), a local MCP server the sessions use to talk to the board and
 // to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -16,6 +16,7 @@ const { createNotes } = require('./notes');
 const { createLessons } = require('./lessons');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
+const { createKeys } = require('./keys');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -38,6 +39,8 @@ const notes = createNotes(DATA, log);
 const lessons = createLessons(DATA, log);
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
+// Keys: encrypted secrets that sessions can use (keys_run) but never read; safeStorage is only called after ready
+const keys = createKeys(DATA, log, safeStorage);
 
 // ---------------------------------------------------------------- state
 function defaultRoot() {
@@ -55,7 +58,7 @@ function defaultState() {
     window: { width: 1500, height: 920 },
     // the side panel's section (folders / notes / playbook / running), whether it is collapsed, a width per section;
     // a 0.4.0 layout ({ sidebar, notes, sideHidden, notesHidden }) is migrated by the renderer on its first start
-    layout: { section: 'folders', collapsed: false, widths: { folders: 270, notes: 380, playbook: 380, running: 380 }, board: 380 },
+    layout: { section: 'folders', collapsed: false, widths: { folders: 270, notes: 380, playbook: 380, running: 380, keys: 380 }, board: 380 },
     secret: crypto.randomBytes(18).toString('hex'),
   };
 }
@@ -111,6 +114,7 @@ function publicState() {
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
     running: running.snapshot(),
+    keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
   };
 }
 let pushTimer = null;
@@ -535,6 +539,20 @@ const T = {
       reason: { type: 'string', description: 'Why it is removed.' },
     }, required: ['id', 'reason'] },
   },
+  keys_list: {
+    description: 'List the keys (secrets: API keys, RPC URLs, tokens) the manager keeps in Claude HQ\'s Keys section: name, description, which project folders may use it, whether your folder may, and when it was last used. Never shows a value. Use keys_run to use them. If a key you need is missing, ask the manager to add it in Keys (give the name you need); never ask for the value.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  keys_run: {
+    description: 'Run a shell command with chosen keys from Claude HQ\'s Keys section as environment variables, without ever seeing their values. Claude HQ runs it (not your own shell) in your session\'s folder, or a cwd inside it, with no input (stdin closed), and returns the exit code and the output (stdout and stderr), with every occurrence of an injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Refer to a key as %NAME% with shell "cmd" (the default), $env:NAME with "powershell", or $NAME with "bash" (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other project folders. Each use is logged for the manager, and output that had to be hidden is flagged.',
+    inputSchema: { type: 'object', properties: {
+      command: { type: 'string', description: 'The command line, e.g. "node scripts/check.mjs".' },
+      keys: { type: 'array', items: { type: 'string' }, description: 'Key names to inject as environment variables, e.g. ["BASE_RPC_URL"].' },
+      shell: { type: 'string', enum: ['cmd', 'powershell', 'bash'], description: 'Default cmd.' },
+      cwd: { type: 'string', description: 'Folder to run in: your session\'s folder (default) or one inside it, absolute or relative to it.' },
+      timeout_seconds: { type: 'number', description: 'Stop it after this many seconds (default 120, max 600).' },
+    }, required: ['command', 'keys'] },
+  },
   propose_lesson: {
     description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits until the Team Lead or the manager approves it, and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
     inputSchema: { type: 'object', properties: {
@@ -671,6 +689,13 @@ async function callTool(tab, name, a = {}) {
       if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
       log('lesson proposed', tab.name, r.lesson.id);
       return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the Playbook for the Team Lead or the manager, and applies only once approved.`;
+    }
+    case 'keys_list':
+      return keys.listText(tab);
+    case 'keys_run': {
+      const out = await keys.run(tab, a);
+      push(); // last used / usage log in the Keys section
+      return out;
     }
     case 'running_list':
       return running.listText(a);
@@ -1042,6 +1067,30 @@ ipcMain.on('lessons:askMerge', () => {
   ensureLead();
   const n = lessons.snapshot().filter(l => l.status === 'approved').length;
   sendText(leadTab(), `The Playbook has ${n} approved lessons. Please call lessons_read, find duplicates or overlapping lessons, and propose one merged lesson per group with propose_lesson (replaces = the ids it replaces). I will approve the merges in the Playbook.`);
+});
+// Keys, from the Keys section. A value comes in only when the manager types one (add / replace), and goes out to the
+// page only for Reveal (one key, on the manager's click). Copy never sends it to the page: main puts it on the
+// clipboard (kept out of clipboard history) and empties the clipboard after ~30 s if it still holds that value.
+const KEYS_CLIP_MS = Math.max(1000, Number(process.env.HQ_KEYS_CLIP_MS) || 30000);
+ipcMain.handle('keys:set', async (_e, p) => {
+  try { const name = await keys.set(p || {}); changed(); return { ok: true, name }; }
+  catch (e) { push(); return { ok: false, error: e.message }; }
+});
+ipcMain.handle('keys:remove', (_e, name) => { const ok = keys.remove(name); changed(); return ok; });
+ipcMain.handle('keys:seen', () => { keys.seen(); push(); return true; });
+ipcMain.handle('keys:reveal', async (_e, name) => {
+  try { const value = await keys.valueFor(name, 'revealed'); push(); return { ok: true, value }; }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('keys:copy', async (_e, name) => {
+  try {
+    let value = await keys.valueFor(name, 'copied to the clipboard');
+    push();
+    const r = await clipHelper.ask({ op: 'secret', text: value });
+    if (!r.ok) { value = null; return { ok: false, error: 'The clipboard is busy or the copy failed. Try again.' }; }
+    setTimeout(() => { clipHelper.ask({ op: 'clearIf', text: value }).then((x) => log('keys clipboard', x.ok ? 'cleared' : 'left alone (it holds something else now)')).catch(() => {}); value = null; }, KEYS_CLIP_MS);
+    return { ok: true, seconds: Math.round(KEYS_CLIP_MS / 1000) };
+  } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.on('board:feedback', (_e, id, kind) => { const c = state.board[id]; if (c) { c.feedback = { kind, at: Date.now() }; changed(); } });
 

@@ -1,7 +1,7 @@
 # Claude HQ
 
 A desktop home for a team of Claude Code sessions, laid out like VS Code: an **activity bar** of icons on the far
-left (Folders, Notes, Playbook, Running), **one side panel** showing the section you picked, the **Claude sessions**
+left (Folders, Notes, Playbook, Running, Keys), **one side panel** showing the section you picked, the **Claude sessions**
 as tabs (real terminals, like VS Code's) and the manager's **Board**. At most three parts are on screen:
 side panel | Claude sessions | Board. Every session is the real `claude`
 CLI on this PC, so it runs on your Claude subscription (no API key: `ANTHROPIC_API_KEY` is stripped from the
@@ -43,6 +43,7 @@ Notifications never take the focus either; only your click on one brings the win
   | page | **Notes** | Ctrl+Shift+2 | none |
   | book | **Playbook** | Ctrl+Shift+3 | lessons flagged for you (orange), or else lessons waiting for a decision |
   | stopwatch | **Running** | Ctrl+Shift+4 | pieces nobody has checked (*Unknown*, blue); the board header shows how many are running |
+  | key | **Keys** | Ctrl+Shift+5 | key uses you have not looked at yet where a value had to be hidden in the output, or a use was refused (orange ⚑) |
 
   **Ctrl+B** shows or hides the side panel with the last section used. A section shortcut opens that section and puts
   the cursor in it; pressed again from inside the section, it collapses the panel. Hover an icon for its name,
@@ -177,6 +178,41 @@ Notifications never take the focus either; only your click on one brings the win
   - **First start**: when there is no `running.json` yet, Claude HQ imports the list bundled in
     `src/running-seed.json` (what was found running on 2026-12-08, checked read-only; anything that could not be
     checked is *Unknown* with a note saying why). After that the file is never re-imported.
+- **Keys** (the key icon, Ctrl+Shift+5; since 0.6.0): secrets such as API keys, RPC URLs and tokens, stored so that
+  sessions can **use** them without ever **seeing** them. Each key has a name that works like an environment variable
+  (`BASE_RPC_URL`), a value, an optional description and optional project folders it is limited to.
+  - **You** add, edit and delete keys in the section. The value box is masked (*show* unmasks it while you type);
+    **Edit** never shows the current value: leave the box empty to keep it, or type a new one to replace it. **Delete**
+    asks first. Values show as dots; **Reveal** shows one value for 5 seconds, **Copy** puts it on the clipboard marked
+    *not for clipboard history or cloud sync*, and clears the clipboard after 30 seconds if it still holds that value
+    (if you copied something else meanwhile it is left alone). Each key shows when it was added, changed and last used,
+    and **Usage** lists its last 60 uses: who (a session, or you for Reveal / Copy), when, the command (with values
+    hidden), the folder, the exit code and time, and ⚑ when a value had to be hidden in the output or the use was
+    refused. The icon's badge counts ⚑ uses you have not seen; opening the section clears it.
+  - **Sessions** have two tools. `keys_list` gives the names, descriptions and folder limits, and whether each key is
+    usable from the session's folder; never a value. `keys_run` runs a command (cmd by default, or PowerShell or Git
+    Bash) in the session's folder or a folder inside it, with the chosen keys set as environment variables, and returns
+    its output with every value **hidden as `[KEY:NAME]`**: as written, URL-encoded, base64 (also url-safe and wrapped),
+    hex, JSON-escaped, and split over a line break. Long output keeps the start and the end (30,000 characters at most);
+    commands stop after 120 seconds by default (600 at most) together with everything they started. A key limited to
+    some project folders is refused unless the **session's own folder** is one of them or inside one; a command that
+    would only print a value (a bare `echo %KEY%`, `printenv KEY`, `$env:KEY`…) is refused. Every use goes to the key's
+    usage log. There is no tool that returns a value or writes one to a file, and the Team Lead has no extra powers.
+  - Every session's system prompt (and every brief the Team Lead writes for a task that needs a secret) has this rule:
+    *Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask
+    for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the
+    name you need).* Resumed sessions keep the prompt they started with, but see the tools and their descriptions.
+  - **Storage**: values are encrypted with Electron's `safeStorage` (Windows DPAPI, tied to your Windows user) in the
+    app's data folder; the file holds names, settings, the usage log and encrypted values only. Values are never
+    written to `hq.log`, `state.json`, the board, notes or the renderer's saved state; Reveal and Copy fetch one value
+    only when you click.
+  - **What this protects against, and what it does not.** Hiding values protects against **accidents**: a stack
+    trace, a debug print or a log line showing an RPC URL with its key, which would then sit in a transcript. It is
+    **not a sandbox**. The command runs as you, so a command written on purpose to leak a value can do it (send it
+    over the network, write it to a file, or print it in a form the hiding does not recognise, such as reversed or
+    encrypted). DPAPI means a copy of the data folder on another PC or user is useless, but any program running as
+    your Windows user could decrypt the values. Keep the usual care: give keys only the access they need, and use
+    the project limit for keys one project should own.
 
 ## Closing and reopening
 
@@ -195,8 +231,10 @@ active one start when you first click them.
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
+| Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
+| Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
-| UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`) | `src/renderer/` |
+| UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`), Keys (`keys.js`) | `src/renderer/` |
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
