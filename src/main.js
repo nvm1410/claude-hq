@@ -15,6 +15,7 @@ const transcripts = require('./transcripts');
 const { createNotes } = require('./notes');
 const { createLessons } = require('./lessons');
 const { createRunning } = require('./running');
+const { createPasteTrace, createClipHelper } = require('./paste');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -944,33 +945,59 @@ ipcMain.handle('paste:image', async (_e, name, bytes) => {
 // Ctrl+V in a text box asks here first, before Chromium starts its own paste. Only the clipboard's formats are
 // checked, which is instant. Chromium's own paste reads the whole image before it even fires the paste event, and a
 // Win+Shift+S snip is only produced by the Snipping Tool when someone asks for it, so that read held the box up
-// for a noticeable moment.
-ipcMain.handle('clip:kind', async () => {
+// for a noticeable moment. Every paste is timed step by step into hq.log (src/paste.js).
+const ptrace = createPasteTrace(log);
+const clipHelper = createClipHelper(log);
+ipcMain.handle('clip:kind', async (_e, info) => {
+  const t = ptrace.start(info);
+  let kind = 'other';
   try {
-    if (await clipboard.has('text/plain')) return 'text';
-    if (await clipboard.has('image/png')) return 'image';
+    if (await ptrace.check(t, 'has(text/plain)', () => clipboard.has('text/plain'))) kind = 'text';
+    else if (await ptrace.check(t, 'has(image/png)', () => clipboard.has('image/png'))) kind = 'image';
   } catch (e) { log('clip:kind failed', e.message); }
-  return 'other';
+  if (t) { t.kind = kind; t.answered = ptrace.since(t); }
+  return kind;
 });
+// the page's own times for a paste (numbers only)
+ipcMain.on('paste:marks', (_e, id, marks) => {
+  const t = ptrace.get(String(id)); if (!t || !marks || typeof marks !== 'object') return;
+  const m = {};
+  for (const k of ['seen', 'sent', 'answer', 'inbox', 'frame', 'rendererGap']) if (Number.isFinite(marks[k])) m[k] = marks[k];
+  ptrace.part(t, 'renderer', m);
+});
+ipcMain.on('paste:note', (_e, text) => log(String(text).slice(0, 300)));
 // paste the normal way (text, copied files): exactly what Ctrl+V would have done
 ipcMain.on('clip:nativePaste', (e) => { try { e.sender.paste(); } catch {} });
 // the image of a Ctrl+V whose path is already in the box: read it from the clipboard here, in the background, and
-// write it exactly as the clipboard has it (PNG, no re-encoding)
-ipcMain.handle('paste:clipImage', async (_e, name) => {
+// write it exactly as the clipboard has it (PNG, no re-encoding). Electron 45 reads the clipboard off the main thread:
+// in tests with an owner that takes 500 ms to produce the image, main's event loop never stalled more than ~25 ms.
+// Afterwards the clipboard helper tells who owns the clipboard and what it lists, for the paste's log line.
+ipcMain.handle('paste:clipImage', async (_e, name, traceId) => {
+  const t = ptrace.get(String(traceId || ''));
+  if (t) t.marks.saveStart = ptrace.since(t);
+  const owner = () => { if (t) clipHelper.ask({}).then((r) => ptrace.part(t, 'owner', { owner: r.owner || r.error, formats: r.formats }), (e) => ptrace.part(t, 'owner', { owner: 'unknown (' + e.message + ')' })); };
   try {
     if (!/^pasted-[0-9]{8}-[0-9]{6}-[0-9a-f]{4,8}\.png$/.test(String(name))) throw new Error('bad file name');
     let blob = null;
     for (const it of await clipboard.read()) {
-      const t = (it.types || []).find(x => /^image\//.test(x));
-      if (t) { blob = await it.getType(t); break; }
+      const ty = (it.types || []).find(x => /^image\//.test(x));
+      if (ty) { blob = await it.getType(ty); break; }
     }
     if (!blob) throw new Error('there is no image on the clipboard any more');
     await fs.promises.mkdir(TEMP, { recursive: true });
     const file = path.join(TEMP, name);
-    await fs.promises.writeFile(file, Buffer.from(await blob.arrayBuffer()), { flag: 'wx' });
+    const buf = Buffer.from(await blob.arrayBuffer());
+    await fs.promises.writeFile(file, buf, { flag: 'wx' });
     log('pasted image saved', file);
+    if (t) ptrace.part(t, 'save', { saveEnd: ptrace.since(t), bytes: buf.length, saveHow: blob.type || 'image' });
+    owner();
     return { ok: true, file };
-  } catch (e) { log('paste:clipImage failed', e.message); return { ok: false, error: e.message }; }
+  } catch (e) {
+    log('paste:clipImage failed', e.message);
+    if (t) ptrace.part(t, 'save', { saveEnd: ptrace.since(t), saveHow: 'failed', saveError: e.message });
+    owner();
+    return { ok: false, error: e.message };
+  }
 });
 function pruneTemp() {
   try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
@@ -1166,6 +1193,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   for (const id of rt.keys()) killPty(id);
+  clipHelper.stop();
   try { saveNow(); } catch {}
   try { notes.flush(); } catch {}
 });

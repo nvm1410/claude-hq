@@ -1,0 +1,177 @@
+// Timing of every Ctrl+V / Shift+Insert into a text box (the Ask box, feedback, Playbook…), written to hq.log as one
+// line per paste, so a slow paste on the manager's PC can be read afterwards. No image data and no clipboard text is
+// ever logged: only times (ms after the keydown), format names, byte counts and the clipboard owner's process name.
+//
+// The steps, all in ms after the browser got the keydown:
+//   seen      the renderer's keydown handler ran
+//   sent      the renderer asked main what kind of thing is on the clipboard
+//   got       main received that request
+//   has(...)  each format check main made, with its own duration
+//   answered  main sent the answer
+//   inbox     the path was typed into the box (images) / the normal paste was requested (text)
+//   frame     the next animation frame after that (the path is on screen by then)
+//   save      the background save of the image started / finished (bytes, how)
+//   stalls    the longest gap in main's and in the renderer's event loop during the 1.5 s after the keydown
+//   owner     the process that owns the clipboard (e.g. SnippingTool, ScreenClippingHost) and every format it lists
+const { performance } = require('perf_hooks');
+
+const epoch = () => performance.timeOrigin + performance.now();
+const r1 = (x) => (x == null || !Number.isFinite(x) ? '?' : Math.round(x * 10) / 10);
+
+function createPasteTrace(log) {
+  const runs = new Map(); // id -> trace
+  function start(info) {
+    if (!info || typeof info.id !== 'string' || !/^[0-9a-f]{4,16}$/.test(info.id) || !Number.isFinite(info.t0)) return null;
+    const t = { id: info.id, t0: info.t0, got: epoch() - info.t0, checks: [], marks: {}, parts: new Set(), mainGap: 0 };
+    runs.set(t.id, t);
+    // main's own event-loop lag while the paste goes on (a blocked main thread also holds up input to the page)
+    let last = epoch();
+    const iv = setInterval(() => { const n = epoch(); t.mainGap = Math.max(t.mainGap, n - last - 10); last = n; }, 10);
+    setTimeout(() => clearInterval(iv), 1500);
+    setTimeout(() => write(t, 'timed out'), 20000); // whatever arrived by then
+    return t;
+  }
+  const get = (id) => runs.get(id) || null;
+  const since = (t) => epoch() - t.t0;
+  // a check main made: has('text/plain') etc., with its own duration
+  async function check(t, label, fn) {
+    const a = epoch();
+    let v;
+    try { v = await fn(); } catch (e) { v = 'error ' + e.message; }
+    if (t) t.checks.push(`${label}=${v === true ? 'yes' : v === false ? 'no' : v} ${r1(epoch() - a)} ms`);
+    return v;
+  }
+  // parts: 'renderer' (marks from the page), 'save' (the background save), 'owner' (owner and formats); the line is
+  // written once every expected part is in
+  function part(t, name, data) {
+    if (!t) return;
+    Object.assign(t.marks, data || {});
+    t.parts.add(name);
+    const need = t.kind === 'image' ? ['renderer', 'save', 'owner'] : ['renderer'];
+    if (need.every((p) => t.parts.has(p))) write(t);
+  }
+  function write(t, why) {
+    if (t.written) return; t.written = true;
+    runs.delete(t.id);
+    const m = t.marks;
+    const seg = [
+      `paste ${t.id} ${t.kind || '?'}${why ? ' (' + why + ')' : ''}:`,
+      `seen ${r1(m.seen)}`, `sent ${r1(m.sent)}`, `main got ${r1(t.got)}`,
+      t.checks.length ? `[${t.checks.join(', ')}]` : '',
+      `answered ${r1(t.answered)}`, `renderer got answer ${r1(m.answer)}`,
+      `${t.kind === 'image' ? 'path in box' : 'normal paste asked'} ${r1(m.inbox)}`, `next frame ${r1(m.frame)}`,
+      t.kind === 'image' ? `save ${r1(m.saveStart)} -> ${r1(m.saveEnd)} (${m.saveHow || '?'}${m.bytes != null ? ', ' + m.bytes + ' bytes' : ''}${m.saveError ? ', error: ' + m.saveError : ''})` : '',
+      `max stall main ${r1(t.mainGap)} / renderer ${r1(m.rendererGap)}`,
+      m.owner ? `owner ${m.owner}` : '', m.formats ? `formats ${m.formats}` : '',
+    ].filter(Boolean);
+    log(seg[0] + ' ' + seg.slice(1).join(' · ') + ' (ms after keydown)');
+  }
+  return { start, get, since, check, part, epoch };
+}
+
+// ---------------------------------------------------------------- the clipboard helper process
+// Electron cannot say who owns the clipboard or list its formats by name, so a small PowerShell process does (Win32
+// GetClipboardOwner, EnumClipboardFormats: neither makes the owner produce any data). It is started after the first
+// image paste has been saved, compiles its Win32 calls once, stays for 10 idle minutes and never shows a window.
+// Each request is one JSON line in, one JSON line out. It only feeds the paste's log line.
+const HELPER = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HqClip {
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern uint EnumClipboardFormats(uint f);
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClipboardFormatName(uint f, StringBuilder sb, int n);
+  static readonly Dictionary<uint, string> Std = new Dictionary<uint, string> { {1,"CF_TEXT"},{2,"CF_BITMAP"},{7,"CF_OEMTEXT"},{8,"CF_DIB"},{13,"CF_UNICODETEXT"},{15,"CF_HDROP"},{16,"CF_LOCALE"},{17,"CF_DIBV5"} };
+  static string Name(uint f) { string s; if (Std.TryGetValue(f, out s)) return s; var sb = new StringBuilder(256); return GetClipboardFormatName(f, sb, 256) > 0 ? sb.ToString() : ("#" + f); }
+  static bool Open() { for (int i = 0; i < 40; i++) { if (OpenClipboard(IntPtr.Zero)) return true; System.Threading.Thread.Sleep(25); } return false; }
+  public static string Owner() {
+    IntPtr o = GetClipboardOwner(); if (o == IntPtr.Zero) return "none";
+    uint pid; GetWindowThreadProcessId(o, out pid);
+    try { return Process.GetProcessById((int)pid).ProcessName; } catch { return "pid " + pid; }
+  }
+  public static string Formats() {
+    if (!Open()) return "(clipboard busy)";
+    var r = new List<string>();
+    try { uint f = 0; while ((f = EnumClipboardFormats(f)) != 0) r.Add(Name(f)); } finally { CloseClipboard(); }
+    return string.Join(", ", r);
+  }
+}
+"@
+[Console]::Out.WriteLine('{"ready":true}')
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($line -eq $null) { break }
+  $q = $line | ConvertFrom-Json
+  $r = @{ id = $q.id }
+  try {
+    $r.owner = [HqClip]::Owner(); $r.formats = [HqClip]::Formats()
+  } catch { $r.error = $_.Exception.Message }
+  [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress))
+}
+`;
+
+function createClipHelper(log) {
+  const { spawn } = require('child_process');
+  let proc = null, ready = null, buf = '', idle = null;
+  const waiting = new Map();
+  let seq = 0;
+  function startHelper() {
+    if (proc) return ready;
+    const enc = Buffer.from(HELPER, 'utf16le').toString('base64');
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-EncodedCommand', enc],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    proc = p;
+    ready = new Promise((resolve) => {
+      p.stdout.setEncoding('utf8');
+      p.stdout.on('data', (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line) continue;
+          let o; try { o = JSON.parse(line); } catch { continue; }
+          if (o.ready) { resolve(true); continue; }
+          const w = waiting.get(String(o.id)); if (w) { waiting.delete(String(o.id)); w(o); }
+        }
+      });
+      p.stderr.on('data', (d) => log('clip helper stderr', String(d).slice(0, 300).replace(/\s+/g, ' ')));
+      const gone = (why) => {
+        if (proc !== p) return;
+        proc = null; buf = '';
+        resolve(false);
+        for (const w of waiting.values()) w({ error: 'clipboard helper ' + why });
+        waiting.clear();
+      };
+      p.on('exit', (c) => gone('exited (' + c + ')'));
+      p.on('error', (e) => { log('clip helper', e.message); gone('failed: ' + e.message); });
+    });
+    return ready;
+  }
+  async function ask(q, timeoutMs = 15000) {
+    clearTimeout(idle);
+    const ok = await startHelper();
+    if (!ok || !proc) throw new Error('the clipboard helper could not start');
+    const id = String(++seq);
+    const res = new Promise((resolve) => {
+      waiting.set(id, resolve);
+      setTimeout(() => { if (waiting.delete(id)) resolve({ error: 'the clipboard helper did not answer' }); }, timeoutMs);
+    });
+    proc.stdin.write(JSON.stringify({ ...q, id }) + '\n');
+    const r = await res;
+    clearTimeout(idle);
+    idle = setTimeout(stop, 10 * 60 * 1000); // gone after 10 idle minutes; the next image paste starts it again
+    return r;
+  }
+  function stop() { const p = proc; proc = null; if (p) { try { p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 2000); } }
+  return { ask, stop, warm: startHelper };
+}
+
+module.exports = { createPasteTrace, createClipHelper };

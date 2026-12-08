@@ -767,27 +767,51 @@ function pasteImagePath(ta, name, save) {
 // it fires the paste event, and a Win+Shift+S snip is only produced by the Snipping Tool when asked, so that read
 // held the box up. Here only the clipboard's formats are checked (instant): an image gets its path at once and main
 // fetches the bytes in the background; anything else (text, copied files) is pasted the normal way.
+// Each step is timed (ms after the browser got the key) and main writes one line per paste to hq.log.
 addEventListener('keydown', (e) => {
   const paste = (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'Insert');
   if (!paste || e.repeat || !pasteBox(e.target)) return;
   e.preventDefault();
   const ta = e.target;
-  hq.clipKind().then((kind) => {
-    if (document.activeElement !== ta) return; // the box was left meanwhile: paste nowhere else
-    if (kind !== 'image') { hq.nativePaste(); return; }
+  const T = pasteTimer(e);
+  T.marks.sent = T.at();
+  hq.clipKind({ id: T.id, t0: T.t0 }).then((kind) => {
+    T.marks.answer = T.at();
+    if (document.activeElement !== ta) { T.done('inbox'); return; } // the box was left meanwhile: paste nowhere else
+    if (kind !== 'image') { hq.nativePaste(); T.done('inbox'); return; }
     const name = pastedName('png');
-    pasteImagePath(ta, name, () => hq.saveClipboardImage(name));
-  }).catch(() => { if (document.activeElement === ta) hq.nativePaste(); });
+    pasteImagePath(ta, name, () => hq.saveClipboardImage(name, T.id));
+    T.done('inbox');
+  }).catch(() => { if (document.activeElement === ta) hq.nativePaste(); T.done('inbox'); });
 }, true);
+// times one paste: t0 is when the browser got the keydown (epoch ms, comparable with main's clock); `done` marks the
+// path going in, then the next frame, and sends the marks (numbers only) once the 1.5 s stall watch is over
+function pasteTimer(e) {
+  const t0 = performance.timeOrigin + e.timeStamp, at = () => performance.timeOrigin + performance.now() - t0;
+  const id = [...crypto.getRandomValues(new Uint8Array(4))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const marks = { seen: at() };
+  // the renderer's own longest gap between 5 ms ticks while the paste goes on
+  let last = performance.now(), gap = 0;
+  const iv = setInterval(() => { const n = performance.now(); gap = Math.max(gap, n - last - 5); last = n; }, 5);
+  const T = { id, t0, at, marks, done(k) {
+    marks[k] = at();
+    requestAnimationFrame(() => setTimeout(() => { marks.frame = at(); }, 0));
+    setTimeout(() => { clearInterval(iv); marks.rendererGap = gap; hq.pasteMarks(id, marks); }, Math.max(0, 1500 - at()));
+  } };
+  return T;
+}
 // any other paste of an image (the normal way above, a copied image file…)
 document.addEventListener('paste', (e) => {
   const ta = e.target;
   if (!pasteBox(ta) || !e.clipboardData) return;
   if (e.clipboardData.getData('text/plain')) return;
   const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
+  const g0 = performance.now();
   const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler
   if (!file) return;
   e.preventDefault();
+  // this path is not the instant one: say so in hq.log, with how long Chromium held the paste event back
+  hq.pasteNote(`paste event path (not Ctrl+V / Shift+Insert): image ${file.size} bytes, getAsFile ${Math.round(performance.now() - g0)} ms, event ${Math.round(performance.now() - e.timeStamp)} ms after it was created`);
   const sub = (file.type.split('/')[1] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const name = pastedName(sub === 'jpeg' ? 'jpg' : (sub.slice(0, 5) || 'png'));
   pasteImagePath(ta, name, () => file.arrayBuffer().then((buf) => hq.savePastedImage(name, new Uint8Array(buf))));

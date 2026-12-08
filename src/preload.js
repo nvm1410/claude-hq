@@ -32,9 +32,11 @@ contextBridge.exposeInMainWorld('hq', {
   clipHasImage: () => ipcRenderer.invoke('clip:hasImage'),
   clipWrite: (t) => ipcRenderer.send('clip:write', t),
   savePastedImage: (name, bytes) => ipcRenderer.invoke('paste:image', name, bytes),
-  clipKind: () => ipcRenderer.invoke('clip:kind'),
+  clipKind: (trace) => ipcRenderer.invoke('clip:kind', trace),
+  pasteMarks: (id, marks) => ipcRenderer.send('paste:marks', id, marks),
+  pasteNote: (text) => ipcRenderer.send('paste:note', text),
   nativePaste: () => ipcRenderer.send('clip:nativePaste'),
-  saveClipboardImage: (name) => ipcRenderer.invoke('paste:clipImage', name),
+  saveClipboardImage: (name, traceId) => ipcRenderer.invoke('paste:clipImage', name, traceId),
   devtools: () => ipcRenderer.send('devtools'),
   // notes
   notesInit: () => ipcRenderer.invoke('notes:init'),

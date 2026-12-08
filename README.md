@@ -87,6 +87,13 @@ Notifications never take the focus either; only your click on one brings the win
   text and copied files are pasted the normal way. To measure it, use a clipboard image that is produced on request
   (WinRT `Clipboard.SetContent` with a bitmap, as the Snipping Tool does), not one written ready-made: a ready-made
   image was always fast, which is why 0.3.1's dev measurement looked fixed when it was not.
+  **Every paste into a text box is timed in `hq.log`** (since 0.6.0), one line per paste, e.g.
+  `paste 1a2b3c4d image: seen 0.4 · sent 0.4 · main got 0.6 · [has(text/plain)=no 0.5 ms, has(image/png)=yes 0.2 ms] · answered 1.1 · renderer got answer 1.4 · path in box 1.6 · next frame 9 · save 1.2 -> 540 (image/png, 5318776 bytes) · max stall main 24 / renderer 2 · owner SnippingTool · formats DataObject, PNG, … (ms after keydown)`.
+  All times are ms after the browser got the key; *next frame* is when the path is on screen; *max stall* is the
+  longest the main process / the page was busy during the 1.5 s after the key. No image data or clipboard text is
+  logged. The owner and the format names come from a small hidden PowerShell helper started after the first image
+  paste (it stays 10 idle minutes; it never reads the image, so it never makes the owner produce it). An image pasted
+  some other way (right-click → Paste) is logged as `paste event path`, with how long Chromium held that paste back.
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
