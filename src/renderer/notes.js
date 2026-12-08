@@ -72,20 +72,22 @@ const Notes = (() => {
   }
 
   // ------------------------------------------------------------ note tabs
-  let dragNote = null, barSig = '';
+  let dragNote = null, barSig = '', revealedKey = null;
   function renderBar() {
     const bar = $n('#ntabs'); if (!bar || bar.querySelector('input')) return;
     // only rebuild when the tabs themselves changed, so a click never replaces the element being double-clicked
     const sig = JSON.stringify([Object.entries(extra.views).map(([k, x]) => [k, x.label, x.badge ? x.badge() : '']), N.order.map((id) => [id, (N.notes.get(id) || {}).title]), [...N.notes.values()].filter((n) => n.archived).length]);
     if (sig === barSig) {
       for (const t of bar.querySelectorAll('.ntab')) t.classList.toggle('active', t.dataset.key === (view === 'note' ? N.active : view));
-      revealActive(bar.querySelector('.ntscroll'));
+      // same tabs: scroll only when the active tab changed (this runs on every app update, and a strip scrolled
+      // by hand with the wheel must stay where it was)
+      revealActive(bar.querySelector('.ntscroll'), false);
       return;
     }
     barSig = sig;
     // only the tabs scroll sideways; +, Archived and « stay pinned at the right, like the session tab bar
     const keep = bar.querySelector('.ntscroll') ? bar.querySelector('.ntscroll').scrollLeft : 0;
-    const strip = el('div', 'ntscroll');
+    const strip = tabStrip(el('div', 'ntscroll'));
     bar.replaceChildren(strip);
     for (const [key, x] of Object.entries(extra.views)) {
       const t = el('div', 'ntab pinned' + (view === key ? ' active' : '')); t.dataset.key = key;
@@ -130,31 +132,55 @@ const Notes = (() => {
       if (t) renameNote(t, N.notes.get(r.id));
     };
     bar.append(add);
-    const arch = [...N.notes.values()].filter((n) => n.archived).sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0));
+    const arch = archived();
     const ab = el('button', 'narch', `Archived (${arch.length}) ▾`);
+    ab.title = 'Restore an archived note, or delete archived notes for good';
     ab.disabled = !arch.length;
-    ab.onclick = (e) => {
-      const r = ab.getBoundingClientRect();
-      showMenu(r.left, r.bottom + 2, arch.map((n) => [`↺ ${n.title}   ·   ${n.archivedAt ? new Date(n.archivedAt).toLocaleDateString() : ''}`, () => restore(n.id)]));
-    };
+    ab.onclick = () => archMenu();
     bar.append(ab);
     const hide = el('button', 'hide-col', '«'); hide.title = 'Hide notes (Ctrl+Alt+B; 📝 in the tab bar brings them back)';
     hide.onclick = () => toggleCol('notes', false);
     bar.append(hide);
     strip.scrollLeft = keep;
-    revealActive(strip);
+    revealActive(strip, true);
   }
+  // ------------------------------------------------------------ archived notes: restore, or delete for good
+  function archived() { return [...N.notes.values()].filter((n) => n.archived).sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0)); }
+  function archMenu() {
+    const ab = $n('#ntabs .narch'), arch = archived();
+    if (!ab || !arch.length) return;
+    const r = ab.getBoundingClientRect();
+    const items = arch.map((n) => [`↺ ${n.title}   ·   ${n.archivedAt ? new Date(n.archivedAt).toLocaleDateString() : ''}`, () => restore(n.id),
+      { label: '✕', title: `Delete "${n.title}" for good`, fn: () => deleteArchived([n]) }]);
+    items.push(null, [`🗑 Clear all archived (${arch.length})…`, () => deleteArchived(arch)]);
+    showMenu(r.left, r.bottom + 2, items);
+  }
+  async function deleteArchived(list) {
+    const one = list.length === 1;
+    const title = one ? `Delete "${list[0].title}" for good?` : `Delete all ${list.length} archived notes for good?`;
+    const body = (one ? '1 archived note will be deleted. Its .md file is' : `${list.length} archived notes will be deleted. Their .md files are`) +
+      ' removed from the notes\\archive folder and cannot be restored. Open notes and the Playbook are not touched.';
+    if (await modal(title, body, [one ? 'Delete' : `Delete ${list.length} notes`, 'Cancel']) !== 0) return;
+    let r;
+    if (one) { r = await hq.notesDelete(list[0].id); r.deleted = r.ok ? 1 : 0; r.failed = r.ok ? 0 : 1; }
+    else r = await hq.notesClearArchived();
+    load(r.snap); barSig = ''; renderBar();
+    toast(r.failed ? `Deleted ${r.deleted}; ${r.failed} could not be deleted (see the log).` : `Deleted ${r.deleted} archived note${r.deleted === 1 ? '' : 's'}.`);
+    if (one && archived().length) archMenu(); // keep the menu open to delete the next one
+  }
+
   // scroll the tab strip (only the strip) so the active tab is fully visible
-  function revealActive(strip) {
-    const a = strip && strip.querySelector('.ntab.active'); if (!a) return;
-    const sr = strip.getBoundingClientRect(), ar = a.getBoundingClientRect();
-    if (ar.left < sr.left) strip.scrollLeft -= sr.left - ar.left;
-    else if (ar.right > sr.right) strip.scrollLeft += ar.right - sr.right;
+  function revealActive(strip, always) {
+    const key = view === 'note' ? N.active : view;
+    if (!strip || (!always && key === revealedKey)) return;
+    revealedKey = key;
+    revealIn(strip, strip.querySelector('.ntab.active'));
   }
   function renameNote(t, n) {
     const nm = t.querySelector('.nm');
     const inp = el('input'); inp.value = n.title;
     nm.replaceWith(inp); inp.focus(); inp.select();
+    revealIn(t.parentElement, t); // the input is wider than the name: keep the whole tab in view
     let finished = false;
     const done = async (ok) => {
       if (finished) return; finished = true;

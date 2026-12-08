@@ -117,7 +117,7 @@ function createNotes(dataDir, log = () => {}) {
     idx.order.splice(i, 1); idx.order.splice(Math.max(0, Math.min(to, idx.order.length)), 0, id);
     saveIndex();
   }
-  // closing a note tab archives it (moves the file to notes/archive); nothing is ever deleted
+  // closing a note tab archives it (moves the file to notes/archive); only the Archived menu can delete for good
   function archive(id) {
     const n = idx.notes[id]; if (!n || n.archived) return;
     flush();
@@ -140,6 +140,23 @@ function createNotes(dataDir, log = () => {}) {
     n.title = title; n.file = f; n.archived = false; delete n.archivedAt;
     idx.order.push(id); idx.active = id;
     writeIndex();
+  }
+  // Deleting is only for archived notes (from the Archived menu, after the manager confirms): the file in
+  // notes/archive is removed for good. Open notes are never deleted. The index entry goes only once the file is
+  // gone, or load() would bring the note back on the next start.
+  function removeOne(id) {
+    const n = idx.notes[id]; if (!n || !n.archived) return false;
+    try { fs.unlinkSync(fileOf(n)); } catch (e) { if (e.code !== 'ENOENT') { log('notes delete', n.file, e.message); return false; } }
+    delete idx.notes[id]; delete idx.cursors[id];
+    text.delete(id); dirty.delete(id);
+    return true;
+  }
+  function remove(id) { const ok = removeOne(id); if (ok) writeIndex(); return ok; }
+  function clearArchived() {
+    let deleted = 0, failed = 0;
+    for (const [id, n] of Object.entries(idx.notes)) if (n.archived) { if (removeOne(id)) deleted++; else failed++; }
+    writeIndex();
+    return { deleted, failed };
   }
   function setActive(id) { if (idx.notes[id] && !idx.notes[id].archived) { idx.active = id; saveIndex(); } }
   function setCursor(id, pos) { if (idx.notes[id]) { idx.cursors[id] = pos; saveIndex(); } }
@@ -198,7 +215,7 @@ function createNotes(dataDir, log = () => {}) {
   }
 
   load();
-  return { snapshot, setText, create, rename, move, archive, restore, setActive, setCursor, flush, listText, read, tick, inboxAppend, dir: DIR };
+  return { snapshot, setText, create, rename, move, archive, restore, remove, clearArchived, setActive, setCursor, flush, listText, read, tick, inboxAppend, dir: DIR };
 }
 
 const TASK_OPEN = /^(\s*[-*+] )\[ \]( .*)$/;

@@ -9,6 +9,7 @@ const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) 
 addEventListener('error', (e) => { (window.__errs = window.__errs || []).push(String((e.error && e.error.stack) || e.message)); });
 addEventListener('unhandledrejection', (e) => { (window.__errs = window.__errs || []).push(String((e.reason && e.reason.stack) || e.reason)); });
 let S = null;            // state from main
+let TEMP_DIR = null;     // where pasted images are saved (<data folder>\temp)
 const terms = new Map(); // tabId -> { term, fit, el }
 const kids = new Map();  // dir -> children (cache)
 let expanded = new Set();
@@ -17,6 +18,7 @@ let selected = null;
 // ------------------------------------------------------------ boot
 (async () => {
   const init = await hq.init();
+  TEMP_DIR = init.tempDir;
   S = init.state;
   expanded = new Set(S.expanded || []);
   selected = S.selected || S.roots[0];
@@ -198,6 +200,12 @@ function showMenu(x, y, items) {
   for (const it of items) {
     if (!it) { m.append(h('hr')); continue; }
     const d = h('div', null, it[0]); d.onclick = () => { hideMenu(); it[1](); }; m.append(d);
+    // optional small button at the right of a row, e.g. ✕ to delete: { label, title, fn }
+    if (it[2]) {
+      const side = it[2], b = h('button', 'mside', side.label); b.title = side.title || '';
+      b.onclick = (e) => { e.stopPropagation(); hideMenu(); side.fn(); };
+      d.classList.add('hasside'); d.append(b);
+    }
   }
   m.classList.remove('hidden');
   const r = m.getBoundingClientRect();
@@ -205,6 +213,37 @@ function showMenu(x, y, items) {
   m.style.top = Math.min(y, innerHeight - r.height - 4) + 'px';
 }
 function hideMenu() { $('#menu').classList.add('hidden'); }
+
+// Tab strips (session tabs, note tabs) scroll sideways with no visible scrollbar: a scrollbar showing up when
+// the tabs overflow (e.g. while a tab is renamed) squeezed the tabs and moved the labels. The mouse wheel scrolls
+// them, the active tab is kept in view, and a soft fade at an edge shows there are more tabs that way.
+function tabStrip(el) {
+  if (el._strip) return el;
+  el._strip = true;
+  el.addEventListener('wheel', (e) => {
+    if (el.scrollWidth <= el.clientWidth) return;
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (!d) return;
+    e.preventDefault();
+    el.scrollLeft += d;
+  }, { passive: false });
+  el.addEventListener('scroll', () => stripFade(el), { passive: true });
+  new ResizeObserver(() => stripFade(el)).observe(el);
+  return el;
+}
+function stripFade(el) {
+  const max = el.scrollWidth - el.clientWidth;
+  el.classList.toggle('more-l', max > 1 && el.scrollLeft > 1);
+  el.classList.toggle('more-r', max > 1 && el.scrollLeft < max - 1);
+}
+// scroll a strip (only the strip, never the page) so its active tab is fully visible
+function revealIn(strip, tab) {
+  if (!strip || !tab) return;
+  const sr = strip.getBoundingClientRect(), ar = tab.getBoundingClientRect();
+  if (ar.left < sr.left) strip.scrollLeft -= sr.left - ar.left;
+  else if (ar.right > sr.right) strip.scrollLeft += ar.right - sr.right;
+  stripFade(strip);
+}
 addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(); });
 addEventListener('blur', hideMenu);
 
@@ -386,11 +425,12 @@ function updateInfo() {
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
 
-let dragTab = null;
+let dragTab = null, revealedTab = null;
 function renderTabs() {
-  const bar = $('#tabs');
+  const bar = tabStrip($('#tabs'));
   const editing = bar.querySelector('input');
   if (editing) return;
+  const keep = bar.scrollLeft;
   bar.replaceChildren();
   for (const t of S.tabs) {
     const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : ''));
@@ -433,6 +473,11 @@ function renderTabs() {
   if (!S.tabs.some((t) => t.role === 'lead')) {
     if (S.closedLead) bar.prepend(closedLeadTab());
   }
+  bar.scrollLeft = keep;
+  // bring the active tab into view only when it changes: this re-renders on every state update, and a strip
+  // the manager scrolled by hand must not jump back each time
+  if (revealedTab !== S.activeTabId) { revealedTab = S.activeTabId; revealIn(bar, bar.querySelector('.tab.active')); }
+  stripFade(bar);
 }
 // the closed Team Lead keeps its slot: one click resumes the same conversation
 function closedLeadTab() {
@@ -457,6 +502,7 @@ function renameTab(el, t) {
   const nm = el.querySelector('.nm');
   const inp = h('input'); inp.value = t.name;
   nm.replaceWith(inp); inp.focus(); inp.select();
+  revealIn($('#tabs'), el); // the input is wider than the name: keep the whole tab in view
   const done = (ok) => { if (ok && inp.value.trim()) hq.rename(t.id, inp.value); inp.remove(); renderTabs(); };
   inp.onkeydown = (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); e.stopPropagation(); };
   inp.onblur = () => done(true);
@@ -593,23 +639,28 @@ $('#ask').addEventListener('submit', (e) => {
 // An image pasted into a text box (e.g. a Win+Shift+S snip into the Ask box) is saved as a PNG in the app's temp
 // folder and its path is typed in at the cursor, so the Team Lead gets a file it can open. Text pastes are untouched.
 // (xterm's own hidden textarea is left alone: terminals paste images with Alt+V.)
+// The path is typed in at once, in this handler; the bytes are written in the background, exactly as pasted
+// (Chromium already gives a PNG, so nothing is re-encoded).
 document.addEventListener('paste', (e) => {
   const ta = e.target;
-  if (!ta || ta.tagName !== 'TEXTAREA' || ta.closest('.xterm') || !e.clipboardData) return;
+  if (!ta || ta.tagName !== 'TEXTAREA' || ta.closest('.xterm') || !e.clipboardData || !TEMP_DIR) return;
   if (e.clipboardData.getData('text/plain')) return;
   const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
   const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler
   if (!file) return;
   e.preventDefault();
-  const a = ta.selectionStart, b = ta.selectionEnd;
-  file.arrayBuffer().then((buf) => hq.savePastedImage(new Uint8Array(buf), file.type)).then((p) => {
-    if (!p) { toast('Could not save the pasted image.'); return; }
-    const before = ta.value.slice(0, a);
-    const text = (before && !/\s$/.test(before) ? ' ' : '') + quotePath(p) + ' ';
-    ta.setRangeText(text, a, b, 'end');
-    ta.dispatchEvent(new Event('input', { bubbles: true })); // boxes that keep their text in oninput see it
-    if (ta.isConnected) ta.focus();
-    toast('Pasted image saved: ' + p);
+  const sub = (file.type.split('/')[1] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = sub === 'jpeg' ? 'jpg' : (sub.slice(0, 5) || 'png');
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const rnd = [...crypto.getRandomValues(new Uint8Array(3))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const name = `pasted-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${rnd}.${ext}`;
+  const p = join(TEMP_DIR, name);
+  const before = ta.value.slice(0, ta.selectionStart);
+  ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + quotePath(p) + ' ', ta.selectionStart, ta.selectionEnd, 'end');
+  ta.dispatchEvent(new Event('input', { bubbles: true })); // boxes that keep their text in oninput see it
+  file.arrayBuffer().then((buf) => hq.savePastedImage(name, new Uint8Array(buf))).then((r) => {
+    if (r && r.ok) toast('Pasted image saved: ' + r.file);
+    else toast('Could not save the pasted image' + (r && r.error ? ': ' + r.error : '.'));
   }).catch((err) => toast('Could not save the pasted image: ' + err.message));
 });
 $('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });

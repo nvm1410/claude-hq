@@ -63,10 +63,15 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 
 /* tabs */
 #center { display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
-#tabbar { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 36px; }
-#tabs { display: flex; overflow-x: auto; overflow-y: hidden; flex: 1; min-width: 0; scrollbar-width: thin; }
-/* tab strips scroll sideways when the column is narrow: a thin dark bar, not the default light one */
-#tabs, .ntscroll { scrollbar-color: #3a414b transparent; }
+#tabbar { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); height: 36px; flex: none; }
+#tabs { display: flex; overflow-x: auto; overflow-y: hidden; flex: 1; min-width: 0; }
+/* tab strips scroll sideways when the column is narrow, with the wheel and no visible scrollbar (a scrollbar
+   appearing squeezed the tabs and moved the labels); a soft fade at an edge says more tabs are that way */
+#tabs, .ntscroll { scrollbar-width: none; }
+#tabs::-webkit-scrollbar, .ntscroll::-webkit-scrollbar { display: none; }
+#tabs.more-r, .ntscroll.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); }
+#tabs.more-l, .ntscroll.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 22px), transparent); }
+#tabs.more-l.more-r, .ntscroll.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent); }
 #newTab { flex: none; }
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
@@ -145,6 +150,11 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .menu div { padding: 5px 10px; border-radius: 4px; cursor: pointer; }
 .menu div:hover { background: var(--accent); color: #1a1310; }
 .menu hr { border: 0; border-top: 1px solid #353b44; margin: 4px 2px; }
+/* a row with a small button at its right (Archived notes: ✕ deletes for good) */
+.menu div.hasside { display: flex; align-items: center; gap: 12px; padding-right: 4px; }
+.menu .mside { margin-left: auto; flex: none; border: 0; border-radius: 4px; background: transparent; color: var(--faint); padding: 1px 7px; font-size: 12px; line-height: 1.4; }
+.menu div:hover .mside { color: #1a1310; }
+.menu .mside:hover { background: #e5534b; color: #fff !important; }
 
 ::-webkit-scrollbar { width: 10px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #2f343c; border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
@@ -157,8 +167,8 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 /* notes view: its own column, left of the terminals */
 #notesView { flex: 1; min-height: 0; background: var(--bg); display: flex; flex-direction: column; }
 .ntabs .hide-col { padding: 0 10px; }
-.ntabs { display: flex; align-items: stretch; gap: 0; overflow: hidden; background: #17191d; border-bottom: 1px solid var(--line); min-height: 36px; }
-.ntscroll { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.ntabs { display: flex; align-items: stretch; gap: 0; overflow: hidden; background: #17191d; border-bottom: 1px solid var(--line); height: 36px; flex: none; }
+.ntscroll { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
 .ntabs > button, .ntscroll > .ntab { flex: none; }
 .ntab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 220px; position: relative; }
 .ntab:hover { background: #1e2227; color: var(--text); }

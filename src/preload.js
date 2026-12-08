@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('hq', {
   clipRead: () => ipcRenderer.invoke('clip:read'),
   clipHasImage: () => ipcRenderer.invoke('clip:hasImage'),
   clipWrite: (t) => ipcRenderer.send('clip:write', t),
-  savePastedImage: (bytes, mime) => ipcRenderer.invoke('paste:image', bytes, mime),
+  savePastedImage: (name, bytes) => ipcRenderer.invoke('paste:image', name, bytes),
   devtools: () => ipcRenderer.send('devtools'),
   // notes
   notesInit: () => ipcRenderer.invoke('notes:init'),
@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('hq', {
   notesRename: (id, title) => ipcRenderer.invoke('notes:rename', id, title),
   notesArchive: (id) => ipcRenderer.invoke('notes:archive', id),
   notesRestore: (id) => ipcRenderer.invoke('notes:restore', id),
+  notesDelete: (id) => ipcRenderer.invoke('notes:delete', id),
+  notesClearArchived: () => ipcRenderer.invoke('notes:clearArchived'),
   notesCapture: (text) => ipcRenderer.invoke('notes:capture', text),
   notesSend: (target, text) => ipcRenderer.invoke('notes:send', target, text),
   onNotesTick: (fn) => ipcRenderer.on('notes:tick', (_e, tabId, at) => fn(tabId, at)),

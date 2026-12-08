@@ -3,7 +3,7 @@
 // (your logged-in subscription), a local MCP server the sessions use to talk to the board and
 // to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -701,7 +701,7 @@ const server = http.createServer(async (req, res) => {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('init', () => {
-  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file };
+  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file, tempDir: TEMP };
 });
 ipcMain.handle('fs:list', (_e, dir) => {
   try {
@@ -779,20 +779,18 @@ ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
 // An image pasted into a text box (the Ask box, feedback, Playbook) is saved here and its path is typed in,
 // so the Team Lead or a session gets a file it can open. Old pastes are pruned after 30 days.
 const TEMP = path.join(DATA, 'temp');
-ipcMain.handle('paste:image', (_e, bytes, mime) => {
+// The renderer names the file and types its path in at once; this only writes the bytes, in the background.
+// They are stored exactly as pasted: Chromium already hands over a PNG, and decoding + re-encoding it here
+// (nativeImage.toPNG) was what made the path take a noticeable moment to appear (~200 ms for a 2560 px screenshot).
+ipcMain.handle('paste:image', async (_e, name, bytes) => {
   try {
-    fs.mkdirSync(TEMP, { recursive: true });
-    const buf = Buffer.from(bytes);
-    const img = nativeImage.createFromBuffer(buf);
-    const png = !img.isEmpty();
-    const ext = png ? 'png' : (String(mime || '').split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'bin';
-    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
-    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${crypto.randomBytes(2).toString('hex')}`;
-    const file = path.join(TEMP, `pasted-${stamp}.${ext}`);
-    fs.writeFileSync(file, png ? img.toPNG() : buf);
+    if (!/^pasted-[0-9]{8}-[0-9]{6}-[0-9a-f]{4,8}\.[a-z0-9]{1,5}$/.test(String(name))) throw new Error('bad file name');
+    await fs.promises.mkdir(TEMP, { recursive: true });
+    const file = path.join(TEMP, name);
+    await fs.promises.writeFile(file, Buffer.from(bytes), { flag: 'wx' });
     log('pasted image saved', file);
-    return file;
-  } catch (e) { log('paste:image failed', e.message); return null; }
+    return { ok: true, file };
+  } catch (e) { log('paste:image failed', e.message); return { ok: false, error: e.message }; }
 });
 function pruneTemp() {
   try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
@@ -836,6 +834,9 @@ ipcMain.handle('notes:create', (_e, title) => { const id = notes.create(title); 
 ipcMain.handle('notes:rename', (_e, id, title) => { notes.rename(id, title); return notes.snapshot(); });
 ipcMain.handle('notes:archive', (_e, id) => { notes.archive(id); return notes.snapshot(); });
 ipcMain.handle('notes:restore', (_e, id) => { notes.restore(id); return notes.snapshot(); });
+// archived notes only (notes.remove refuses an open note); the renderer asks the manager first
+ipcMain.handle('notes:delete', (_e, id) => { const ok = notes.remove(id); log('notes delete', id, ok); return { ok, snap: notes.snapshot() }; });
+ipcMain.handle('notes:clearArchived', () => { const r = notes.clearArchived(); log('notes clear archived', JSON.stringify(r)); return { ...r, snap: notes.snapshot() }; });
 ipcMain.handle('notes:capture', (_e, text) => {
   const line = String(text).replace(/\r?\n/g, ' ').trim();
   const id = notes.inboxAppend('- ' + line);

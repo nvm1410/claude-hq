@@ -33,7 +33,7 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 - **Folder tree**: click a folder to select or expand it. Double-click it, or right-click > *New Claude session here*, or press
   Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (scripts and programs are only revealed, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
-  Ctrl+Tab to cycle. The dot shows live state: blue pulsing = working, green = waiting for you,
+  Ctrl+Tab to cycle. With more tabs than fit, scroll the tab row with the mouse wheel; the active tab is kept in view. The dot shows live state: blue pulsing = working, green = waiting for you,
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it. Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
@@ -51,8 +51,9 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   A long description is cut to 2 lines: hover it to read it all, or click it (or *more ▾*) to expand it in place.
   You get a Windows notification when a session needs approval or input, or finishes while the app is in the background.
 - **Pasting screenshots into a text box**: paste an image (e.g. a Win+Shift+S snip) into *Ask the Team Lead*, a 👍/👎
-  feedback box or a Playbook box, and HQ saves it as a PNG in `<data folder>\temp` (kept 30 days) and types the file's
-  path in at the cursor, so the Team Lead or a session can open it. Pasting text works as before.
+  feedback box or a Playbook box, and HQ types the path of a PNG in `<data folder>\temp` (kept 30 days) in at the cursor
+  at once, then writes the image there in the background, exactly as pasted (no re-encoding), so the Team Lead or a
+  session can open it. Pasting text works as before.
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
@@ -67,7 +68,11 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   no click ever throws work away.
 
 - **Notes** (📝, its own column between the folders and the terminals; hide it with 📝 or Ctrl+Alt+B): Notepad-style note tabs. **+** adds a note, double-click renames,
-  drag reorders, ✕ archives (nothing is deleted; *Archived ▾* restores). Each note saves itself as you type, and the
+  drag reorders, ✕ archives (the note is kept; *Archived ▾* restores it). **Deleting for good** is only for archived
+  notes: in *Archived ▾*, the small ✕ next to a note deletes that one, and *Clear all archived* deletes them all. Both ask
+  first in an in-app box that says how many notes go; the `.md` files are removed from `notes\archive` and cannot be
+  restored. Open notes and the Playbook are never deleted this way. When there are more note tabs than fit, the tab row
+  scrolls with the mouse wheel (no scrollbar, so the row never changes height) and a soft fade shows there are more. Each note saves itself as you type, and the
   open note and cursor come back after a restart. Formatting shows as you type: `#` headings, `**bold**`, `*italic*`,
   `- ` bullets, `- [ ]` checkboxes (click to tick), `` `code` ``, `[links](https://…)` (Ctrl+click). Toolbar and keys:
   Ctrl+B bold, Ctrl+I italic, Ctrl+H heading (Ctrl+Alt+1/2/3 for a level), Ctrl+Shift+8 bullet, Ctrl+Shift+9 checkbox,
