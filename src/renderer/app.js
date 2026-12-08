@@ -742,21 +742,15 @@ $('#ask').addEventListener('submit', (e) => {
 // An image pasted into a text box (e.g. a Win+Shift+S snip into the Ask box) is saved as a PNG in the app's temp
 // folder and its path is typed in at the cursor, so the Team Lead gets a file it can open. Text pastes are untouched.
 // (xterm's own hidden textarea is left alone: terminals paste images with Alt+V.)
-// The path is typed in at once, in this handler; the bytes are written in the background, exactly as pasted
-// (Chromium already gives a PNG, so nothing is re-encoded).
-document.addEventListener('paste', (e) => {
-  const ta = e.target;
-  if (!ta || ta.tagName !== 'TEXTAREA' || ta.closest('.xterm') || !e.clipboardData || !TEMP_DIR) return;
-  if (e.clipboardData.getData('text/plain')) return;
-  const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
-  const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler
-  if (!file) return;
-  e.preventDefault();
-  const sub = (file.type.split('/')[1] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const ext = sub === 'jpeg' ? 'jpg' : (sub.slice(0, 5) || 'png');
+// The path is typed in at once; the bytes are written in the background, exactly as pasted (no re-encoding).
+const pasteBox = (t) => t && t.tagName === 'TEXTAREA' && !t.closest('.xterm') && TEMP_DIR;
+function pastedName(ext) {
   const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const rnd = [...crypto.getRandomValues(new Uint8Array(3))].map((x) => x.toString(16).padStart(2, '0')).join('');
-  const name = `pasted-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${rnd}.${ext}`;
+  return `pasted-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${rnd}.${ext}`;
+}
+// types the path in at the cursor now; `save` writes the file and resolves to { ok, file, error }
+function pasteImagePath(ta, name, save) {
   const p = join(TEMP_DIR, name);
   const before = ta.value.slice(0, ta.selectionStart);
   ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + quotePath(p) + ' ', ta.selectionStart, ta.selectionEnd, 'end');
@@ -767,10 +761,36 @@ document.addEventListener('paste', (e) => {
     if (i >= 0) { ta.setRangeText('', i, i + q.length, 'preserve'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
     toast('Could not save the pasted image' + (why ? ': ' + why : '.'));
   };
-  file.arrayBuffer().then((buf) => hq.savePastedImage(name, new Uint8Array(buf))).then((r) => {
-    if (r && r.ok) toast('Pasted image saved: ' + r.file);
-    else fail(r && r.error);
-  }).catch((err) => fail(err.message));
+  save().then((r) => { if (r && r.ok) toast('Pasted image saved: ' + r.file); else fail(r && r.error); }).catch((err) => fail(err.message));
+}
+// Ctrl+V / Shift+Insert: decide before Chromium's own paste starts. Chromium reads the whole clipboard image before
+// it fires the paste event, and a Win+Shift+S snip is only produced by the Snipping Tool when asked, so that read
+// held the box up. Here only the clipboard's formats are checked (instant): an image gets its path at once and main
+// fetches the bytes in the background; anything else (text, copied files) is pasted the normal way.
+addEventListener('keydown', (e) => {
+  const paste = (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'Insert');
+  if (!paste || e.repeat || !pasteBox(e.target)) return;
+  e.preventDefault();
+  const ta = e.target;
+  hq.clipKind().then((kind) => {
+    if (document.activeElement !== ta) return; // the box was left meanwhile: paste nowhere else
+    if (kind !== 'image') { hq.nativePaste(); return; }
+    const name = pastedName('png');
+    pasteImagePath(ta, name, () => hq.saveClipboardImage(name));
+  }).catch(() => { if (document.activeElement === ta) hq.nativePaste(); });
+}, true);
+// any other paste of an image (the normal way above, a copied image file…)
+document.addEventListener('paste', (e) => {
+  const ta = e.target;
+  if (!pasteBox(ta) || !e.clipboardData) return;
+  if (e.clipboardData.getData('text/plain')) return;
+  const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
+  const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler
+  if (!file) return;
+  e.preventDefault();
+  const sub = (file.type.split('/')[1] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const name = pastedName(sub === 'jpeg' ? 'jpg' : (sub.slice(0, 5) || 'png'));
+  pasteImagePath(ta, name, () => file.arrayBuffer().then((buf) => hq.savePastedImage(name, new Uint8Array(buf))));
 });
 $('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });
 

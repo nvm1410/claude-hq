@@ -23,6 +23,14 @@ Run from source while developing: `npm start` (or double-click `Claude HQ.cmd`).
 `npm run icon` re-renders `build/icon.png` (copy it to `src/icon.png` for the window icon). The installer is
 not code-signed, so Windows SmartScreen may warn the first time you run it ("More info" → "Run anyway").
 
+**Starting without taking the focus (`--background`)**: `"Claude HQ.exe" --background` starts the app minimized on the
+taskbar without activating it, so whatever you are in (a full-screen game) keeps the focus; click the taskbar button
+when you want it (it opens maximized if it was). Launching it again with `--background` while it runs does nothing (a
+plain launch brings the window up, as before). Use it for any automatic relaunch, e.g. after a silent update:
+`Claude-HQ-Setup-<version>.exe /S` shows no window (it closes a running Claude HQ without asking, including a test copy
+started from `dist\win-unpacked`), then start `"%LOCALAPPDATA%\Programs\Claude HQ\Claude HQ.exe" --background`.
+Notifications never take the focus either; only your click on one brings the window up.
+
 ## Using it
 
 - **Activity bar and side panel** (since 0.5.0): click an icon to open that section in the side panel next to the
@@ -71,6 +79,14 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   feedback box or a Playbook box, and HQ types the path of a PNG in `<data folder>\temp` (kept 30 days) in at the cursor
   at once, then writes the image there in the background, exactly as pasted (no re-encoding), so the Team Lead or a
   session can open it. Pasting text works as before.
+  Why it is instant (since 0.5.1): a Win+Shift+S snip is not really on the clipboard yet. The Snipping Tool produces
+  the image only when an app asks for it, and Chromium's own paste fetches the whole image before it even fires the
+  paste event, which froze the box for a moment (about 150 ms for a 3840 x 1600 screenshot, longer if the Snipping Tool
+  is slow to answer). So Ctrl+V / Shift+Insert in these boxes first checks only *what kind* of thing is on the
+  clipboard: for an image the path goes in at once and the main process fetches and writes the image in the background;
+  text and copied files are pasted the normal way. To measure it, use a clipboard image that is produced on request
+  (WinRT `Clipboard.SetContent` with a bitmap, as the Snipping Tool does), not one written ready-made: a ready-made
+  image was always fast, which is why 0.3.1's dev measurement looked fixed when it was not.
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
@@ -104,10 +120,13 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   - **Quick capture**: Ctrl+Shift+N anywhere in the app (even in a terminal) opens a small box; Enter appends the line to
     the *Inbox* note and puts you back where you were. It only works inside Claude HQ: a system-wide Ctrl+Shift+N would
     steal Explorer's "New folder" and Chrome's "Incognito window".
-  - **▶ Send to…**: hover a ☐ task line, select a passage, or use *Send note to…* in the toolbar to send the text to the
+  - **▶ Send to…**: a small **▶** sits in the left margin of the line under the mouse, or of the line with the cursor
+    (any line with text: a ☐ task, a bullet, plain text or a heading). Click it, select a passage (*▶ Send selection
+    to…*), or use *Send note to…* in the toolbar to send the text to the
     Team Lead (as a new task) or to any open session. It is typed in through the same queue as everything else, so it
-    waits while a session sits at an approval prompt. A task line then shows **→ Session** (click it to open the
-    session), and its box ticks itself when that session's board card turns *done*. That tick is the only change Claude
+    waits while a session sits at an approval prompt. The line then shows **→ Session** (click it to open the
+    session); a plain line or a bullet becomes a ☐ task when sent, and its box ticks itself when that session's board
+    card turns *done*. That tick is the only change Claude
     HQ ever makes to a note on its own; sessions can read notes but never write them.
 - **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes.
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
@@ -195,3 +214,19 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
+
+**Testing without stealing the manager's focus** (since 0.5.1; the manager may be in a full-screen game):
+- A dev instance (`HQ_DEV=1`) is **never shown**: its window stays hidden, never takes the focus and pops no Windows
+  notifications. Everything in the control file works on the hidden window (`shot` captures it, `click` / `key` /
+  `type` / `move` / `js` / `size` reach the page, terminals render). The caret is not drawn in shots because the window
+  has no focus, which is expected. Set `HQ_DEV_SHOW=1` as well only if you need to watch it: it is then shown without
+  being activated. Never call `focus()`, `show()`, `maximize()` or `restore()` on the window from a test.
+- Give each test instance its own `HQ_DATA_DIR` (e.g. in your scratchpad), so it does not collide with another
+  worker's dev instance, and never copy the installed app's data folder: it would resume the manager's real sessions.
+- To test the packaged app: `npx electron-builder --win --dir`, then run `dist\win-unpacked\Claude HQ.exe` with
+  `HQ_DEV=1` and its own `HQ_DATA_DIR`. Stop it with the `quit` command or by its PID, never by image name (the
+  installed app has the same name). Testing `--background` itself needs `HQ_DEV` unset (the dev path hides the window
+  anyway). A minimized test window shows on the taskbar, so close it quickly.
+- Proof that nothing took the focus: poll `GetForegroundWindow` (user32) through the whole launch and log every change;
+  `hq.log` also says *window created* (with the mode), *window focused* and *window restored*. In a dev instance,
+  *main stalled N ms* lines show when the main process (which also routes input to the page) was busy.

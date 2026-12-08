@@ -20,6 +20,9 @@ app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
 // notes and single-instance lock. HQ_DATA_DIR overrides the folder outright.
 const DEV = process.env.HQ_DEV === '1';
+// --background: start without taking the focus (see createWindow); a dev instance always does
+const BACKGROUND = process.argv.includes('--background');
+const QUIET = DEV || BACKGROUND;
 app.setPath('userData', process.env.HQ_DATA_DIR || path.join(app.getPath('appData'), DEV ? 'Claude HQ Dev' : 'Claude HQ'));
 const DATA = app.getPath('userData');
 const SESS_DIR = path.join(DATA, 'sessions');
@@ -127,9 +130,10 @@ function setLive(tab, live) {
   else if (live === 'waiting' && prev === 'working' && win && !win.isFocused()) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
 function notify(title, body, tabId) {
-  if (!Notification.isSupported()) return;
+  if (!Notification.isSupported() || DEV) return; // a test instance never pops notifications at the manager
   const n = new Notification({ title, body, silent: false });
-  n.on('click', () => { if (win) { win.show(); win.focus(); activate(tabId); } });
+  // only the manager's own click on the notification brings the window up
+  n.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); activate(tabId); } });
   n.show();
 }
 function activate(tabId) {
@@ -937,6 +941,37 @@ ipcMain.handle('paste:image', async (_e, name, bytes) => {
     return { ok: true, file };
   } catch (e) { log('paste:image failed', e.message); return { ok: false, error: e.message }; }
 });
+// Ctrl+V in a text box asks here first, before Chromium starts its own paste. Only the clipboard's formats are
+// checked, which is instant. Chromium's own paste reads the whole image before it even fires the paste event, and a
+// Win+Shift+S snip is only produced by the Snipping Tool when someone asks for it, so that read held the box up
+// for a noticeable moment.
+ipcMain.handle('clip:kind', async () => {
+  try {
+    if (await clipboard.has('text/plain')) return 'text';
+    if (await clipboard.has('image/png')) return 'image';
+  } catch (e) { log('clip:kind failed', e.message); }
+  return 'other';
+});
+// paste the normal way (text, copied files): exactly what Ctrl+V would have done
+ipcMain.on('clip:nativePaste', (e) => { try { e.sender.paste(); } catch {} });
+// the image of a Ctrl+V whose path is already in the box: read it from the clipboard here, in the background, and
+// write it exactly as the clipboard has it (PNG, no re-encoding)
+ipcMain.handle('paste:clipImage', async (_e, name) => {
+  try {
+    if (!/^pasted-[0-9]{8}-[0-9]{6}-[0-9a-f]{4,8}\.png$/.test(String(name))) throw new Error('bad file name');
+    let blob = null;
+    for (const it of await clipboard.read()) {
+      const t = (it.types || []).find(x => /^image\//.test(x));
+      if (t) { blob = await it.getType(t); break; }
+    }
+    if (!blob) throw new Error('there is no image on the clipboard any more');
+    await fs.promises.mkdir(TEMP, { recursive: true });
+    const file = path.join(TEMP, name);
+    await fs.promises.writeFile(file, Buffer.from(await blob.arrayBuffer()), { flag: 'wx' });
+    log('pasted image saved', file);
+    return { ok: true, file };
+  } catch (e) { log('paste:clipImage failed', e.message); return { ok: false, error: e.message }; }
+});
 function pruneTemp() {
   try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
 }
@@ -1013,15 +1048,30 @@ ipcMain.handle('notes:send', (_e, target, text) => {
 });
 
 // ---------------------------------------------------------------- window
+// Starting without taking the focus, so the manager is never pulled out of what they are in (e.g. a full-screen game):
+// - a dev / test instance (HQ_DEV=1) is never shown at all: the harness's shots, clicks and typing work on the hidden
+//   window. HQ_DEV_SHOW=1 shows it, still without activating it (to watch a test).
+// - `--background` (the Team Lead's relaunch after a silent update) starts minimized on the taskbar, not activated.
+// Neither ever calls focus(), maximize() or restore() on its own: those activate the window.
 function createWindow() {
   const b = state.window || {};
   win = new BrowserWindow({
     x: b.x, y: b.y, width: b.width || 1500, height: b.height || 920,
-    minWidth: 640, minHeight: 420,
+    minWidth: 640, minHeight: 420, show: !QUIET,
     backgroundColor: '#14161a', title: 'Claude HQ', icon: path.join(__dirname, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: !DEV },
   });
-  if (b.maximized) win.maximize();
+  // in hq.log, so a test can tell whether anything brought the window up (and whether it was a restore from the taskbar)
+  win.on('focus', () => log('window focused')); win.on('restore', () => log('window restored'));
+  if (!QUIET) { if (b.maximized) win.maximize(); }
+  else if (DEV) { if (process.env.HQ_DEV_SHOW === '1') win.showInactive(); }
+  else {
+    // minimized without activation: showInactive() + minimize() while fully transparent, so nothing even flashes
+    win.setOpacity(0); win.showInactive(); win.minimize(); win.setOpacity(1);
+    // maximize() would activate the window now; do it when the manager brings it up from the taskbar
+    if (b.maximized) win.once('restore', () => win.maximize());
+  }
+  log('window created', QUIET ? (DEV ? (process.env.HQ_DEV_SHOW === '1' ? 'dev, shown inactive' : 'dev, hidden') : 'background, minimized') : 'normal');
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   const remember = () => {
@@ -1039,6 +1089,10 @@ function stripAnsi(s) { return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^
 function devControl() {
   if (process.env.HQ_DEV !== '1') return;
   const f = path.join(DATA, 'dev-cmd.json');
+  // main-process stalls over 50 ms go to hq.log, so a test can see when the main thread (which also routes input
+  // to the page) was busy, e.g. reading the clipboard
+  let lagAt = Date.now();
+  setInterval(() => { const t = Date.now(), gap = t - lagAt - 20; lagAt = t; if (gap > 50) log('main stalled', gap, 'ms'); }, 20);
   setInterval(async () => {
     if (!fs.existsSync(f)) return;
     let c; try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return; } finally { try { fs.unlinkSync(f); } catch {} }
@@ -1092,7 +1146,11 @@ function devControl() {
   }, 400);
 }
 
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+// launching Claude HQ again brings the running window up; a dev instance, or a second launch with --background, never does
+app.on('second-instance', (_e, argv) => {
+  if (DEV || (argv || []).includes('--background')) return;
+  if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+});
 
 app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
