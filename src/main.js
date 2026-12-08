@@ -14,6 +14,7 @@ const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const { createNotes } = require('./notes');
 const { createLessons } = require('./lessons');
+const { createRunning } = require('./running');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -31,6 +32,8 @@ const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
 const notes = createNotes(DATA, log);
 const lessons = createLessons(DATA, log);
+// the Running register; the bundled seed is imported only on the very first start (no running.json yet)
+const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
 
 // ---------------------------------------------------------------- state
 function defaultRoot() {
@@ -100,6 +103,7 @@ function publicState() {
     prevLeads: (state.prevLeadSessions || []).length,
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
+    running: running.snapshot(),
   };
 }
 let pushTimer = null;
@@ -407,12 +411,13 @@ function reportToLead(tab) {
   if (tab.lastReported === key) return;
   tab.lastReported = key; save();
   const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson.' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
+  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson. If it set up, paused, stopped, resumed or cancelled anything that keeps running on its own, check that running_list shows it correctly (fix it with running_upsert if not).' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
 // ---------------------------------------------------------------- MCP tools
 const STATUS = ['working', 'needs_input', 'blocked', 'done'];
+const { KINDS: RUN_KINDS, STATUSES: RUN_STATUSES } = require('./running');
 const T = {
   board_update: {
     description: 'Post your status to the manager\'s board. Write for a busy manager who does not read code: plain words, no jargon, no file dumps. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
@@ -447,6 +452,38 @@ const T = {
   lessons_read: {
     description: 'Read the Playbook: lessons the manager approved from past work that apply to you (to your project folder, or to all sessions). Your system prompt only has the lessons that existed when this session started, so call this at the start of each new task.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  running_list: {
+    description: 'List the Running register: everything that keeps running on its own outside a chat (cloud routines / scheduled agents, Netlify scheduled functions, cron jobs, Windows scheduled tasks, VPS machines, bots, services, funded wallets), with status (running, paused, stopped, cancelled, unknown), where it runs, schedule, cost, how to check and stop it. Check it before setting up or changing such a piece.',
+    inputSchema: { type: 'object', properties: {
+      status: { type: 'string', enum: RUN_STATUSES, description: 'Only pieces with this status.' },
+      project: { type: 'string', description: 'Only pieces whose project folder contains this text.' },
+      query: { type: 'string', description: 'Only pieces whose name, place, kind or notes contain this text.' },
+    } },
+  },
+  running_upsert: {
+    description: 'Record a piece in the Running register, in the same step as you act on it: whenever you set up anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one. Without id it adds a piece (or updates the one with the same name or the same place); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in the piece\'s history. The manager sees it at once in the Running tab.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'Id from running_list, to update that piece. Leave out to add a new one.' },
+      name: { type: 'string', description: 'Short plain name, e.g. "Seer X morning run".' },
+      kind: { type: 'string', enum: RUN_KINDS },
+      status: { type: 'string', enum: RUN_STATUSES, description: 'running, paused, stopped, cancelled (ended for good) or unknown (could not check).' },
+      reason: { type: 'string', description: 'Why: what you set up, or why the status changed (who asked, what happened). Required for a status change.' },
+      project: { type: 'string', description: 'Project folder it belongs to (default: your folder, for a new piece).' },
+      where: { type: 'string', description: 'Where it runs: machine / provider / URL, and its id (routine trigger id, site id, task name, wallet address).' },
+      schedule: { type: 'string', description: 'When it runs, e.g. "daily 01:30 UTC", "every 15 min", "always on".' },
+      cost: { type: 'string', description: 'What it costs, if known (e.g. "~$0.40/day API", "EUR 1/month").' },
+      check: { type: 'string', description: 'How to check that it is alive (a read-only command, a dashboard URL, a log).' },
+      stop: { type: 'string', description: 'How to pause or stop it.' },
+      notes: { type: 'string', description: 'Anything else worth knowing, short and plain.' },
+    } },
+  },
+  running_remove: {
+    description: 'Remove a piece from the Running register. Only for entries that are wrong or duplicates: for something that ended, use running_upsert with status "cancelled" or "stopped" instead, so its history stays.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'Id from running_list.' },
+      reason: { type: 'string', description: 'Why it is removed.' },
+    }, required: ['id', 'reason'] },
   },
   propose_lesson: {
     description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits for the manager\'s approval and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
@@ -564,6 +601,23 @@ async function callTool(tab, name, a = {}) {
       if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
       log('lesson proposed', tab.name, r.lesson.id);
       return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the manager's Playbook and applies only once approved.`;
+    }
+    case 'running_list':
+      return running.listText(a);
+    case 'running_upsert': {
+      const p = { ...a };
+      if (!p.id && !p.project) p.project = tab.cwd;
+      const r = running.upsert(p, tab.name, { requireReason: true });
+      changed();
+      log('running upsert', tab.name, r.piece.id, r.piece.status);
+      return `${r.created ? 'Added' : 'Updated'} [${r.piece.id}] ${r.piece.name}: ${r.piece.status}. The manager sees it in the Running tab.`;
+    }
+    case 'running_remove': {
+      if (!String(a.reason || '').trim()) throw new Error('Give a reason.');
+      const x = running.remove(String(a.id || '').trim(), tab.name, a.reason);
+      if (!x) throw new Error('No running piece has id ' + a.id + '. Use running_list.');
+      changed();
+      return `Removed [${x.id}] ${x.name} from the Running register.`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -816,6 +870,20 @@ ipcMain.handle('lessons:status', (_e, id, status) => { lessons.setStatus(id, sta
 ipcMain.handle('lessons:promote', (_e, id) => {
   try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
   catch (e) { return { ok: false, error: e.message }; }
+});
+// Running register, edited by hand in the Running tab
+ipcMain.handle('running:upsert', (_e, p) => {
+  try { const r = running.upsert(p, 'manager'); changed(); return { ok: true, id: r.piece.id }; }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('running:remove', (_e, id) => { const x = running.remove(id, 'manager', 'deleted in the Running tab'); changed(); return !!x; });
+// "Ask Team Lead to check": one piece (id) or all of them (no id). Read-only: the lead only verifies and updates the register.
+ipcMain.on('running:ask', (_e, id) => {
+  ensureLead();
+  const x = id && running.byId(id);
+  const what = x ? `the running piece "${x.name}" [${x.id}]` : 'every piece in the Running register';
+  const msg = `Please check the real current state of ${what} (call running_list to see ${x ? 'its' : 'their'} details: where it runs and how to check it). Check READ-ONLY: do not pause, stop, start, trigger, deploy or change anything. Then update the register with running_upsert (status running / paused / stopped / cancelled, or unknown if it cannot be checked, with the reason and what you saw), and give me a short plain report.`;
+  const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, msg);
 });
 ipcMain.on('lessons:askMerge', () => {
   ensureLead();

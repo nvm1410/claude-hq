@@ -5,7 +5,11 @@ const NOTES_LINE = "The manager keeps notes in Claude HQ's Notes tab. When they 
 
 const SELF_REVIEW = 'When you finish a task, just before setting your card to done, do a short self-review: what went wrong, and what would you do differently next time (wrong assumptions, a missed requirement, wasted steps, something you had to redo, something you should have asked)? Post the most useful answer with hq propose_lesson: one or two lessons at most, each one short sentence phrased as an instruction for next time, with why = what happened, scope "project" if it only concerns this folder or "all" if any project would benefit. Skip it only for a trivial task that went exactly as planned. The manager approves every lesson before it applies, so do not worry about proposing one that gets rejected.';
 
-const LEAD_REVIEW = 'When a worker reports back, compare what it delivered with what was asked (hq read_session if needed). For each real gap or mistake, propose a lesson with hq propose_lesson (scope "project" with that folder, or "all"), phrased as an instruction that would have prevented it. Do not propose lessons for things that went fine. If the Playbook gets long (hq lessons_read tells you), offer the manager to merge duplicates.';
+const RUNNING_RULE = 'When you set up anything that keeps running on its own (schedule, routine, cron, scheduled function, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with hq running_upsert in the same step (status and a reason). hq running_list shows the Running register the manager keeps in Claude HQ\'s Running tab.';
+
+const LEAD_RUNNING = 'Put that rule in every brief whose task might create or change such a piece, and keep the register honest: when you review a worker, check that running_list matches what it set up, paused or stopped, and fix it with running_upsert if not.';
+
+const LEAD_REVIEW ='When a worker reports back, compare what it delivered with what was asked (hq read_session if needed). For each real gap or mistake, propose a lesson with hq propose_lesson (scope "project" with that folder, or "all"), phrased as an instruction that would have prevented it. Do not propose lessons for things that went fine. If the Playbook gets long (hq lessons_read tells you), offer the manager to merge duplicates.';
 
 function lessonsBlock(lessons, who) {
   if (!lessons) return 'Playbook: no approved lessons yet. Call hq lessons_read to see lessons approved after this session started.';
@@ -24,6 +28,8 @@ function system(tab, state, lessons = '') {
       'When the manager asks how things are going, check hq list_sessions / hq read_session and answer in plain, short language: what is done, what is in progress, what needs the manager.',
       'Ask the manager before anything risky or irreversible (deploys, money, on-chain transactions, deleting data, force pushes).',
       LEAD_REVIEW,
+      RUNNING_RULE,
+      LEAD_RUNNING,
       NOTES_LINE,
       '\n\n' + lessonsBlock(lessons, 'Apply them when you plan and when you write briefs.'),
     ].join(' ');
@@ -34,13 +40,14 @@ function system(tab, state, lessons = '') {
     'Write the board for a manager who does not read code: plain words, short, no jargon, no file dumps. The terminal is for detail; the board is for the gist.',
     'If your work touches another session\'s work, use hq list_sessions and hq read_session to read what it did instead of guessing.',
     SELF_REVIEW,
+    RUNNING_RULE,
     NOTES_LINE,
     '\n\n' + lessonsBlock(lessons, 'Follow them.'),
   ].join(' ');
 }
 
 function mcpInstructions(tab) {
-  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the Playbook lessons the manager approved that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the manager approves it.';
+  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the Playbook lessons the manager approved that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step.';
   return tab.role === 'lead'
     ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief) and send_to_session (type a message into another session).'
     : base;
@@ -53,6 +60,8 @@ function brief(tab, lessons = '') {
     tab.initialTask,
     '',
     ...(lessons ? ['Playbook lessons the manager approved for this folder (follow them):', lessons, ''] : []),
+    RUNNING_RULE,
+    '',
     'First, post the requirement as you understand it to the board (hq board_update, status working). Then do the work. Keep the board current and finish with status done or needs_input. Before you set done, do the short self-review and propose_lesson if something reusable came up.',
   ].join('\n');
 }

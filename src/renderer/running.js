@@ -1,0 +1,200 @@
+/* Running: a pinned view in the Notes column (next to the Playbook) listing everything that keeps running on its
+   own outside a chat, with its status. Sessions keep it current with running_upsert; the manager edits it by hand
+   here. Every change arrives with the normal state push, so the list updates live. */
+(() => {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+  const KINDS = ['cloud routine', 'Netlify scheduled function', 'cron', 'Windows task', 'VPS', 'bot', 'process', 'service', 'wallet', 'other'];
+  const STATUSES = ['running', 'paused', 'stopped', 'cancelled', 'unknown'];
+  const LABEL = { running: 'Running', paused: 'Paused', stopped: 'Stopped', cancelled: 'Cancelled', unknown: 'Unknown' };
+  const GROUPS = [
+    { key: 'running', title: 'Running', has: ['running'] },
+    { key: 'paused', title: 'Paused', has: ['paused'] },
+    { key: 'unknown', title: 'Not checked / unknown', has: ['unknown'] },
+    { key: 'ended', title: 'Stopped and cancelled', has: ['stopped', 'cancelled'], collapsed: true },
+  ];
+  let editing = null;          // piece id being edited, or 'new'
+  let statusFor = null;        // { id, to } while asking why a status changes
+  const open = new Set();      // pieces whose details are shown
+  const hist = new Set();      // pieces whose history is shown
+  let showEnded = false, lastBox = null, dirty = false;
+
+  const all = () => (S && S.running) || [];
+  const runningCount = () => all().filter((p) => p.status === 'running').length;
+  const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+  function folders(cur) {
+    const set = new Map();
+    if (cur) set.set(cur.toLowerCase(), cur);
+    for (const p of all()) if (p.project) set.set(p.project.toLowerCase(), p.project);
+    for (const t of (S ? S.tabs : [])) set.set(t.cwd.toLowerCase(), t.cwd);
+    return [...set.values()];
+  }
+
+  // ------------------------------------------------------------ edit form (new piece or existing)
+  function form(p) {
+    const f = el('div', 'rform');
+    const isNew = !p; p = p || { kind: 'other', status: 'running' };
+    const inputs = {};
+    const row = (label, node, wide) => { const r = el('label', 'rrow' + (wide ? ' wide' : '')); r.append(el('span', null, label), node); f.append(r); return node; };
+    const text = (k, ph, area) => { const i = el(area ? 'textarea' : 'input'); if (area) i.rows = 2; i.value = p[k] || ''; i.placeholder = ph || ''; inputs[k] = i; return i; };
+    const sel = (k, opts) => { const s = el('select'); for (const o of opts) s.append(new Option(LABEL[o] || o, o)); s.value = p[k] || opts[0]; inputs[k] = s; return s; };
+    row('Name', text('name', 'e.g. Seer X morning run'), true);
+    row('Kind', sel('kind', KINDS));
+    row('Status', sel('status', STATUSES));
+    const proj = text('project', 'project folder');
+    const dl = el('datalist'); dl.id = 'rfolders'; for (const x of folders(p.project)) dl.append(new Option(x)); proj.setAttribute('list', 'rfolders');
+    row('Project', proj, true); f.append(dl);
+    row('Where', text('where', 'machine / provider / URL, and its id (trigger id, site id, wallet address)', true), true);
+    row('Schedule', text('schedule', 'e.g. daily 01:30 UTC, every 15 min, always on'));
+    row('Cost', text('cost', 'e.g. ~$0.40/day, EUR 1/month'));
+    row('How to check', text('check', 'a read-only command, dashboard URL or log', true), true);
+    row('How to pause / stop', text('stop', '', true), true);
+    row('Notes', text('notes', '', true), true);
+    const why = row(isNew ? 'Why (optional)' : 'Reason for the change (optional)', text('reason', isNew ? 'what it is for' : 'e.g. paused: costs too much'), true);
+    why.value = '';
+    const act = el('div', 'lact');
+    const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { editing = null; rerender(true); };
+    const save = el('button', 'primary', isNew ? 'Add' : 'Save');
+    save.onclick = async () => {
+      const out = {}; for (const [k, i] of Object.entries(inputs)) out[k] = i.value;
+      if (!out.name.trim()) { toast('Give it a name.'); inputs.name.focus(); return; }
+      if (!isNew) out.id = p.id;
+      const r = await hq.runningUpsert(out);
+      if (!r.ok) { toast(r.error); return; }
+      editing = null; open.add(r.id); rerender(true);
+      toast(isNew ? 'Added to Running.' : 'Saved.');
+    };
+    f.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel.click(); } if (e.key === 'Enter' && e.ctrlKey) save.click(); };
+    act.append(el('span', 'grow'), cancel, save);
+    f.append(act);
+    setTimeout(() => inputs.name.focus(), 0);
+    return f;
+  }
+
+  // ------------------------------------------------------------ one piece
+  function card(p) {
+    if (editing === p.id) { const c = el('div', 'rpiece editing'); c.append(form(p)); return c; }
+    const c = el('div', 'rpiece st-' + p.status);
+    const head = el('div', 'rhead');
+    const tg = el('span', 'rtog', open.has(p.id) ? '▾' : '▸');
+    head.append(tg, el('span', 'rname', p.name), el('span', 'chip rkind', p.kind || 'other'), el('span', 'rstat st-' + p.status, LABEL[p.status] || p.status));
+    head.onclick = () => { if (open.has(p.id)) open.delete(p.id); else open.add(p.id); rerender(true); };
+    c.append(head);
+    const sub = el('div', 'rsub');
+    for (const s of [p.project && baseName(p.project), p.schedule, p.cost].filter(Boolean)) sub.append(el('span', null, s));
+    if (sub.childNodes.length) c.append(sub);
+    if (open.has(p.id)) {
+      const d = el('div', 'rdet');
+      const line = (k, v) => { if (!v) return; const r = el('div', 'rline'); r.append(el('span', 'rk', k), el('span', 'rv', v)); d.append(r); };
+      line('Project', p.project); line('Where', p.where); line('Schedule', p.schedule); line('Cost', p.cost);
+      line('Check', p.check); line('Pause / stop', p.stop); line('Notes', p.notes);
+      line('Updated', `${when(p.updatedAt)} by ${p.updatedBy}` + (p.createdBy ? ` · added by ${p.createdBy}` : ''));
+      c.append(d);
+    }
+    // status change: pick a status, then say why (optional for the manager)
+    if (statusFor && statusFor.id === p.id) {
+      const box = el('div', 'rwhy');
+      const inp = el('input'); inp.placeholder = `Why ${LABEL[statusFor.to].toLowerCase()}? (optional, kept in the history)`;
+      const ok = el('button', 'primary', 'Set ' + LABEL[statusFor.to]);
+      const no = el('button', null, 'Cancel');
+      ok.onclick = async () => { const to = statusFor.to; statusFor = null; const r = await hq.runningUpsert({ id: p.id, status: to, reason: inp.value }); if (!r.ok) toast(r.error); rerender(true); };
+      no.onclick = () => { statusFor = null; rerender(true); };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') { e.stopPropagation(); no.click(); } };
+      box.append(inp, ok, no); c.append(box);
+      setTimeout(() => inp.focus(), 0);
+    }
+    const act = el('div', 'lact');
+    const B = (label, fn, cls, title) => { const b = el('button', cls || null, label); b.onclick = fn; if (title) b.title = title; act.append(b); return b; };
+    const st = el('select', 'rsel'); st.title = 'Change the status';
+    st.append(new Option('Set status…', ''));
+    for (const s of STATUSES) if (s !== p.status) st.append(new Option(LABEL[s], s));
+    st.onchange = () => { if (st.value) { statusFor = { id: p.id, to: st.value }; editing = null; rerender(true); } };
+    act.append(st);
+    B('Edit', () => { editing = p.id; statusFor = null; rerender(true); });
+    B(`History (${(p.history || []).length})`, () => { if (hist.has(p.id)) hist.delete(p.id); else hist.add(p.id); rerender(true); });
+    B('Ask Team Lead to check', () => { hq.runningAsk(p.id); toast('Asked the Team Lead to check it (read-only) and update the entry.'); }, null, 'The Team Lead checks the real state without changing anything, and updates this entry');
+    act.append(el('span', 'grow'));
+    B('Delete', async () => {
+      const ok = await modal(`Delete "${p.name}" from Running?`, 'Only the entry in this list is deleted, with its history. The piece itself is not stopped or changed. To record that it ended, set its status to Stopped or Cancelled instead.', ['Delete entry', 'Cancel']);
+      if (ok === 0) { await hq.runningRemove(p.id); toast('Deleted from Running.'); }
+    }, 'rdel');
+    c.append(act);
+    if (hist.has(p.id)) {
+      const h = el('div', 'rhist');
+      const list = (p.history || []).slice().reverse();
+      if (!list.length) h.append(el('div', 'lempty', 'No changes recorded.'));
+      for (const x of list) {
+        const r = el('div', 'rhrow');
+        r.append(el('span', 'rhw', when(x.at)), el('span', 'rhb', x.by || ''),
+          el('span', 'rhs', x.from && x.from !== x.to ? `${LABEL[x.from] || x.from} → ${LABEL[x.to] || x.to}` : (x.from ? 'note' : 'added as ' + (LABEL[x.to] || x.to))),
+          el('span', 'rhy', x.why || ''));
+        h.append(r);
+      }
+      c.append(h);
+    }
+    return c;
+  }
+
+  function render(box) {
+    lastBox = box;
+    // never wipe what the manager is typing or choosing; a change that arrives meanwhile shows when they are done
+    const ae = document.activeElement;
+    if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) { dirty = true; return; }
+    if (editing || statusFor) { if (box.querySelector('.rform, .rwhy')) { dirty = true; return; } }
+    dirty = false;
+    const keep = box.scrollTop;
+    const wrap = el('div', 'pbook running');
+    const top = el('div', 'rtop');
+    top.append(el('h2', null, '⏱ Running'), el('span', 'grow'));
+    const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; statusFor = null; rerender(true); };
+    const askAll = el('button', null, 'Ask Team Lead to check all');
+    askAll.title = 'The Team Lead checks every piece read-only and updates the list';
+    askAll.onclick = () => { hq.runningAsk(null); toast('Asked the Team Lead to check every piece (read-only) and update the list.'); };
+    top.append(askAll, add);
+    wrap.append(top);
+    wrap.append(el('p', 'pintro', 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.'));
+    if (editing === 'new') { const c = el('div', 'rpiece editing'); c.append(form(null)); wrap.append(c); }
+    const pieces = all().slice().sort((a, b) => a.name.localeCompare(b.name));
+    if (!pieces.length && editing !== 'new') wrap.append(el('div', 'lempty', 'Nothing recorded yet.'));
+    for (const g of GROUPS) {
+      const list = pieces.filter((p) => g.has.includes(p.status));
+      if (!list.length) continue;
+      const shut = g.collapsed && !showEnded;
+      const h = el('h3', g.collapsed ? 'lold' : null, `${g.collapsed ? (shut ? '▸ ' : '▾ ') : ''}${g.title} (${list.length})`);
+      if (g.collapsed) h.onclick = () => { showEnded = !showEnded; rerender(true); };
+      wrap.append(h);
+      if (!shut) for (const p of list) wrap.append(card(p));
+    }
+    wrap.append(el('p', 'pintro', 'Stored in running.json next to the app\'s state. Deleting an entry never stops the piece itself.'));
+    box.replaceChildren(wrap);
+    box.scrollTop = keep;
+  }
+  function rerender(force) {
+    if (!lastBox || Notes.view !== 'running') return;
+    if (force) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); dirty = false; }
+    renderNow();
+  }
+  function renderNow() {
+    const box = lastBox; if (!box) return;
+    // bypass the "editing" guard when the form itself asked for the re-render
+    const e = editing, s = statusFor;
+    if (box.querySelector('.rform, .rwhy') && (e || s)) { box.replaceChildren(); }
+    render(box);
+  }
+  // a change that arrived while the manager was typing shows once they leave the field
+  document.addEventListener('focusout', () => setTimeout(() => {
+    if (!dirty || !lastBox || Notes.view !== 'running') return;
+    const ae = document.activeElement;
+    if (ae && lastBox.contains(ae)) return;
+    if (!editing && !statusFor) render(lastBox);
+  }, 0));
+
+  Notes.register('running', {
+    label: '⏱ Running',
+    title: 'Everything that keeps running on its own (routines, schedulers, servers, bots, wallets) and its status',
+    badge: () => runningCount() || '',
+    render,
+  });
+  window.Running = { count: runningCount };
+})();

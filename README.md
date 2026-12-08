@@ -96,6 +96,27 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   lessons). When the list passes 15, *Ask the Team Lead to merge duplicates* has it propose merged lessons, which replace
   the old ones once you keep them. **Promote to CLAUDE.md** appends a lesson to `D:\Code\CLAUDE.md` (your first code
   root), only when you click it and confirm.
+- **Running** (⏱, pinned next to the Playbook; also *⏱ n running* in the board header, which opens it even while Notes
+  is hidden): one list of everything that keeps running on its own outside a chat, so nothing is forgotten: Claude
+  cloud routines, Netlify scheduled functions, cron and Windows scheduled tasks, VPS machines and the bots on them,
+  long-running processes, paid monthly services and funded hot wallets. Each piece has its kind, project folder,
+  where it runs (provider, URL, trigger / site id, address), schedule, cost, how to check it, how to pause or stop it,
+  notes, and a **status**: *Running*, *Paused*, *Unknown* (not checked) and, collapsed at the bottom, *Stopped* /
+  *Cancelled*. The tab's badge counts the running pieces. **+ Add**, **Edit**, **Set status…** (with an optional reason)
+  and **Delete** (asks first; it only deletes the entry, it never stops the piece) work by hand; **History** shows every
+  status change with who, when and why. **Ask Team Lead to check** (per piece, or *check all*) types a request into the
+  Team Lead to verify the real state **read-only** (it must not pause, stop or change anything) and update the entry.
+  - **Kept current by the sessions**: every session has `running_list`, `running_upsert` and `running_remove`, and
+    this rule: *when you set up anything that keeps running on its own (schedule, routine, cron, scheduled function,
+    VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with
+    `running_upsert` in the same step.* A status change needs a reason and lands in the history; the tab updates live.
+    The rule is in every new session's system prompt, in every brief the Team Lead writes, in the `hq` tool
+    descriptions, and in the automatic "worker finished" note (the Team Lead checks the register when it reviews a
+    worker). A **resumed** session keeps the system prompt it started with, so only new sessions have the rule in
+    their prompt; resumed ones still see it in the tool descriptions.
+  - **First start**: when there is no `running.json` yet, Claude HQ imports the list bundled in
+    `src/running-seed.json` (what was found running on 2026-12-08, checked read-only; anything that could not be
+    checked is *Unknown* with a note saying why). After that the file is never re-imported.
 
 ## Closing and reopening
 
@@ -113,13 +134,14 @@ active one start when you first click them.
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
+| Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
-| UI: tree, the four-column layout, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`) | `src/renderer/` |
+| UI: tree, the four-column layout, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`) | `src/renderer/` |
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson` for everyone, and `list_projects`, `spawn_session`, `send_to_session`
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`
   for the Team Lead. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
@@ -129,7 +151,8 @@ App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. N
 `%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active
 note and cursor positions). A `.md` file you drop into that folder shows up as a note on the next start.
 Playbook lessons are in `%APPDATA%\Claude HQ\lessons.json` (all of them, with status and source), and the approved
-ones are mirrored to `playbook.md` in the same folder for reading.
+ones are mirrored to `playbook.md` in the same folder for reading. The Running register is `running.json` in the same
+folder (a damaged file is kept aside as `running.json.bad-<time>`, never silently replaced).
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It

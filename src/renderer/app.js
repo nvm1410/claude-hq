@@ -565,6 +565,10 @@ function renderBoard() {
   const pl = $('#pbLink');
   pl.textContent = lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} to review` : '';
   pl.onclick = () => showNotes('playbook');
+  // Running opens from here too, so it is reachable while the Notes column is hidden or folded
+  const rl = $('#runLink'), rn = (S.running || []).filter((p) => p.status === 'running').length;
+  rl.textContent = `⏱ ${rn} running`;
+  rl.onclick = () => showNotes('running');
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
