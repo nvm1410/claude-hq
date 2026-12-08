@@ -155,7 +155,9 @@
     wrap.append(top);
     wrap.append(el('p', 'pintro', 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.'));
     if (editing === 'new') { const c = el('div', 'rpiece editing'); c.append(form(null)); wrap.append(c); }
-    const pieces = all().slice().sort((a, b) => a.name.localeCompare(b.name));
+    // within a group, pieces of the same project sit together (no project last), then by name
+    const proj = (p) => (p.project ? baseName(p.project).toLowerCase() : '');
+    const pieces = all().slice().sort((a, b) => (!a.project - !b.project) || proj(a).localeCompare(proj(b)) || a.name.localeCompare(b.name));
     if (!pieces.length && editing !== 'new') wrap.append(el('div', 'lempty', 'Nothing recorded yet.'));
     for (const g of GROUPS) {
       const list = pieces.filter((p) => g.has.includes(p.status));
