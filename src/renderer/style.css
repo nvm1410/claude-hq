@@ -424,6 +424,7 @@ h3.lflagged { color: #f0aa3c; }
 #pbView .lesson { padding: 6px 10px; margin-bottom: 5px; }
 #pbView .lhead { display: flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; }
 #pbView .lbanner .lbtext { flex: 1 1 100%; }
+#pbView .lesson .ltext, #pbView .lesson .lwhy { overflow-wrap: anywhere; }
 #pbView .lhead .chev { color: var(--dim); font-size: 12px; width: 10px; flex: none; text-align: center; }
 #pbView .ltitle { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #eef0f2; }
 #pbView .lesson.open .ltitle { font-weight: 600; }

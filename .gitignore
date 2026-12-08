@@ -4,6 +4,7 @@ dist/
 # The app's own data (it lives in %APPDATA%\Claude HQ); never commit a copy of it
 running.json
 lessons.json
+lessons.before-purge.json
 keys.json
 state.json
 playbook.md
