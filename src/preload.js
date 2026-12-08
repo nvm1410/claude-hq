@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('hq', {
   restoreLead: () => ipcRenderer.send('lead:restore'),
   newLead: () => ipcRenderer.send('lead:new'),
   previousLead: () => ipcRenderer.send('lead:previous'),
+  remoteSet: (on) => ipcRenderer.send('remote:set', on),
   onPtyReset: (fn) => ipcRenderer.on('pty:reset', (_e, id) => fn(id)),
   setUi: (patch) => ipcRenderer.send('ui:set', patch),
   addRoot: () => ipcRenderer.invoke('roots:add'),

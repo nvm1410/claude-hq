@@ -18,6 +18,7 @@ const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
+const { createRemote } = require('./remote');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -121,6 +122,7 @@ function publicState() {
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
+    remote: remote.snapshot(),
   };
 }
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
@@ -155,6 +157,16 @@ const phone = createPhone({
     const token = env ? DEV_PHONE.token : url && await keys.ownValue('HQ_PHONE_TOKEN', 'phone view token');
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
+});
+// the top bar's "Remote" switch: Claude Code's Remote Control on the Team Lead only (src/remote.js)
+const remote = createRemote({
+  log, R, dev: DEV,
+  getLead: () => leadTab(),
+  getPersist: () => state.remoteControl,
+  setPersist: (v) => { state.remoteControl = v; save(); },
+  onChange: () => push(),
+  startLead: () => { const t = leadTab(); if (t) startPty(t); },
+  flush: (t) => { if (t) flushQueue(t); },
 });
 
 let pushTimer = null;
@@ -263,6 +275,7 @@ function startPty(tab, cols, rows) {
   const args = [...CLAUDE.pre];
   if (hasTranscript) args.push('--resume', tab.sessionId);
   else args.push('--session-id', tab.sessionId, '--name', tab.name);
+  args.push(...remote.args(tab)); // the Team Lead with the Remote switch on: `--remote-control <name>` (name always given)
   args.push('--settings', setPath);
   args.push('--append-system-prompt', prompts.system(tab, state, lessons.promptText(tab)));
   args.push('--allowedTools', 'mcp__hq__*');
@@ -285,16 +298,19 @@ function startPty(tab, cols, rows) {
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)));
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
+  remote.spawned(tab, proc, cols, rows);
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
   proc.onData(d => {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
+    remote.data(tab.id, proc, d);
     emit(tab.id, d);
   });
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
     r.proc = null;
+    remote.exited(tab);
     // `--resume` that fails straight away without ever reaching Claude's prompt ("No conversation found", exit 1):
     // never leave a dead terminal, start a fresh conversation in the same tab instead (once). A worker only does this
     // when Claude said the conversation is gone (other early failures keep the old id, so Enter retries the resume);
@@ -341,7 +357,7 @@ function sendText(tab, text) {
 }
 // Typed text ends with Enter, so never type while the session shows an approval or trust prompt:
 // that Enter would accept it. Held messages go out on the next Stop / ready / tool run.
-function canType(r) { return !!r.proc && r.ready && (r.live === 'waiting' || r.live === 'working'); }
+function canType(r) { return !!r.proc && r.ready && (r.live === 'waiting' || r.live === 'working') && !r.rcTyping; }
 function flushQueue(tab) {
   const r = R(tab.id);
   if (!r.queue.length || !canType(r)) return;
@@ -1023,11 +1039,13 @@ ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
   const t = tabById(tabId); if (!t) return;
   if (cols > 10 && rows > 3) lastSize = { cols, rows }; else cols = rows = undefined;
   startPty(t, cols, rows);
+  remote.kick(); // Remote switch on (or a disconnect still owed): the lead runs even when another tab is shown
 });
 ipcMain.on('pty:input', (_e, tabId, data) => {
   const t = tabById(tabId); if (!t) return;
   const r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
+  if (remote.hold(tabId, data)) return; // HQ is typing /remote-control into the lead: given back right after
   r.proc.write(data);
   // the manager answering an approval prompt: leave the amber state right away
   if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; setLive(t, 'working'); }
@@ -1036,9 +1054,10 @@ ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (!(cols > 10 && rows > 3) || !tabById(tabId)) return; // a hidden or collapsed terminal reports nonsense: ignore it
   lastSize = { cols, rows };
   const r = R(tabId);
-  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} }
+  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} remote.resize(tabId, cols, rows); }
   r.cols = cols; r.rows = rows;
 });
+ipcMain.on('remote:set', (_e, on) => remote.set(!!on));
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
   state.activeTabId = t.id; changed();
@@ -1376,6 +1395,7 @@ function devControl() {
       try { dbg.detach(); } catch {}
     }
     if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
+    if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
     if (c.type === 'quit') app.quit();
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
@@ -1426,6 +1446,7 @@ app.whenReady().then(() => {
     createWindow();
     devControl();
     phone.start();
+    remote.start();
   });
 });
 
@@ -1441,6 +1462,7 @@ app.on('before-quit', (e) => {
   }
   for (const id of rt.keys()) killPty(id);
   phone.stop();
+  remote.stop();
   clipHelper.stop();
   try { saveNow(); } catch {}
   try { notes.flush(); } catch {}

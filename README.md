@@ -288,6 +288,41 @@ between your devices): no public port, no password page. It is **off until you s
 - **Phone**: install the Tailscale app, sign in with the same account and open the server's Tailscale name in the
   browser (e.g. `http://hq-phone`). Add `#running` or `#lessons` to the address to open that tab directly.
 
+## Remote Control for the Team Lead (since 0.9.0)
+
+The **Remote** switch at the right end of the top bar (next to the tabs) keeps Claude Code's
+[Remote Control](https://code.claude.com/docs/en/remote-control) on for the **Team Lead only**, while Claude HQ is
+open, so you can chat with the lead from the Claude app on your phone (Code tab) or from claude.ai/code. Worker tabs
+never get it. The switch is remembered across restarts. Its colour shows the state: grey **off**, amber
+**connecting** (or turning off), green **active**, red **failed**; the tooltip says why (e.g. *Waiting: the Team Lead
+is busy*). `hq.log` gets one `remote control:` line per state change, without the session link.
+
+- **How it turns on**: with the switch on, the lead's `claude` is started with Claude Code's own launch flag
+  `--remote-control "Claude HQ - <lead name>"` (a dev instance uses `Claude HQ Dev - …`). So every start of the
+  lead connects by itself: app start (the lead is started at once, even when another tab is shown), reopening the
+  lead, *Start a new Team Lead conversation*, switching back. It stays connected through `/clear`. HQ shows
+  **active** when Claude prints *"/remote-control is active"* (or the lead's header shows `· /rc`).
+- **Turning it on while the lead runs, and retries**: HQ types `/remote-control` into the lead, but **only when the
+  lead is idle**. If the flag has not confirmed within 45 s, HQ does the same. Up to 3 tries per start (30 s, then
+  90 s apart), then **failed**; switch off and on to try again.
+- **Turning it off**: the lead is started without the flag from then on. A lead that was connected when it stopped
+  reconnects by itself when resumed, so HQ also disconnects it: `/remote-control` > *Disconnect this session*, at the
+  lead's next idle moment. If the lead is busy, or the app closes first, that disconnect is remembered and done after
+  the next start.
+- **Never into a busy session, never approving a prompt**: HQ types only when the lead is idle (its last turn ended,
+  no message waiting to be typed, you have not typed into it for 8 s), and reads every step on its own copy of the
+  lead's screen first. Enter is pressed only when the screen shows exactly `/remote-control` alone in the input box
+  with Claude's hint for it, or the Remote Control panel with *Disconnect this session* selected. A permission or any
+  other prompt replaces the input box, so it is never answered. If you left unsent text in the lead's input box, HQ
+  removes only what it typed (your text stays) and waits. Your own keystrokes into the lead during those 1-2 seconds
+  are held and passed on right after.
+- **Limits**: each time Remote Control is turned on again, the Claude app lists a new session entry (the
+  conversation is the same). A connection dropped by the network while the lead runs is not detected (Claude Code
+  normally reconnects by itself). Remote Control needs a claude.ai subscription login; Claude Code may ask a one-time
+  question the very first time Remote Control is used on an account, which you answer in the lead's tab. Turning
+  Remote Control off by hand in the lead's tab while the switch is on makes HQ connect it again at the next idle
+  moment.
+
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
@@ -306,6 +341,7 @@ active one start when you first click them.
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
+| Remote switch: Remote Control on the Team Lead, read on a headless copy of its screen (`@xterm/headless`) | `src/remote.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
 | UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`), Keys (`keys.js`) | `src/renderer/` |
@@ -316,6 +352,7 @@ Each session is launched with:
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
+- `--remote-control "Claude HQ - <name>"` for the Team Lead only, while the Remote switch is on
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
 - `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder
 
@@ -329,7 +366,8 @@ folder (a damaged file is kept aside as `running.json.bad-<time>`, never silentl
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
-`dump`, `activate`, `new`, `quit`, `size` (window width / height), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+`dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
+lead's screen, to `rcscreen.json`), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 
 **Testing without stealing the manager's focus** (since 0.5.1; the manager may be in a full-screen game):

@@ -81,6 +81,17 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #tabs.more-l.more-r, .ntscroll.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent); }
 #newTab { flex: none; }
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
+/* the Remote switch at the right end of the top bar: Remote Control on the Team Lead (off / connecting / active / failed) */
+#rcSwitch { flex: none; display: flex; align-items: center; gap: 7px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: transparent; padding: 0 12px; color: var(--dim); white-space: nowrap; }
+#rcSwitch:hover { background: #1e2227; color: var(--text); }
+#rcSwitch:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#rcSwitch .trk { position: relative; width: 26px; height: 14px; border-radius: 7px; background: #3a4049; transition: background .15s; flex: none; }
+#rcSwitch .knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #c9ced5; transition: left .15s; }
+#rcSwitch.on { color: var(--text); }
+#rcSwitch.on .knob { left: 14px; }
+#rcSwitch[data-state="active"] .trk { background: var(--done); }
+#rcSwitch[data-state="connecting"] .trk, #rcSwitch[data-state="disconnecting"] .trk { background: var(--need); animation: pulse 1.4s infinite; }
+#rcSwitch[data-state="failed"] .trk { background: var(--bad); }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
 .tab:hover { background: #1e2227; color: var(--text); }
 .tab.active { background: var(--bg); color: var(--text); }

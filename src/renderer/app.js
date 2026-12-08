@@ -551,6 +551,7 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 function render() {
   applyLayout();
   renderTabs();
+  renderRemote();
   actBadges();
   for (const t of S.tabs) ensureTerm(t.id);
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
@@ -584,6 +585,27 @@ function updateInfo() {
   const t = S.tabs.find((x) => x.id === S.activeTabId);
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
+
+// the Remote switch (top bar): Remote Control on the Team Lead. Main keeps it on across restarts and connects again
+// every time the lead starts; the state and its details are in the tooltip.
+const RC_TEXT = {
+  off: 'Remote Control: off\nClick to keep the Team Lead reachable from the Claude app (Code tab) and claude.ai/code while Claude HQ is open.',
+  connecting: 'Remote Control: connecting…',
+  active: 'Remote Control: active\nChat with the Team Lead from the Claude app (Code tab) or claude.ai/code. Click to turn off.',
+  disconnecting: 'Remote Control: turning off…',
+  failed: 'Remote Control: failed',
+};
+function renderRemote() {
+  const b = $('#rcSwitch'); if (!b) return;
+  const rc = S.remote || { on: false, status: 'off' };
+  const st = RC_TEXT[rc.status] ? rc.status : 'off';
+  b.dataset.state = st;
+  b.classList.toggle('on', !!rc.on);
+  b.setAttribute('aria-pressed', rc.on ? 'true' : 'false');
+  const at = rc.since ? new Date(rc.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  b.title = RC_TEXT[st] + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick to turn off.' : '');
+}
+$('#rcSwitch').addEventListener('click', () => { if (S && S.remote) hq.remoteSet(!S.remote.on); });
 
 let dragTab = null, revealedTab = null;
 function renderTabs() {
