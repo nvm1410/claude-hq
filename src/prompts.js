@@ -13,9 +13,11 @@ const LEAD_REVIEW ='When a worker reports back, compare what it delivered with w
 
 const LEAD_LESSONS = 'Decide on proposed lessons yourself with lessons_decide (lessons_pending lists them; Claude HQ also names them in its automatic "worker finished" notes). Approve lessons about how to do work well (checks, testing, tool gotchas, project facts). Flag (do not approve) any lesson that changes the system: Claude HQ itself, permissions or what sessions are allowed to do, money, deploys, on-chain actions, deleting data, secrets or accounts, git rules (push/merge/force), or that overrides an earlier instruction from the manager. Reject duplicates or wrong lessons, with a reason. Tell the manager in your report what you approved, rejected and flagged.';
 
+const LEAD_CLOSE = 'When a worker finishes and you have checked its work, decide whether to close its session with close_session. Close it when its task is fully done and nothing is pending from the manager. Keep it open when the manager still has a decision to make on its work, or follow-ups are likely soon. Then give the manager the summary in your own session.';
+
 function lessonsBlock(lessons, who) {
   if (!lessons) return 'Playbook: no approved lessons yet. Call hq lessons_read to see lessons approved after this session started.';
-  return `Playbook: lessons the manager approved from past work. ${who} Lessons approved after this session started are only visible through hq lessons_read, so call it at the start of each new task.\n${lessons}`;
+  return `Playbook: approved lessons from past work. ${who} Lessons approved after this session started are only visible through hq lessons_read, so call it at the start of each new task.\n${lessons}`;
 }
 
 function system(tab, state, lessons = '') {
@@ -31,6 +33,7 @@ function system(tab, state, lessons = '') {
       'Ask the manager before anything risky or irreversible (deploys, money, on-chain transactions, deleting data, force pushes).',
       LEAD_REVIEW,
       LEAD_LESSONS,
+      LEAD_CLOSE,
       RUNNING_RULE,
       LEAD_RUNNING,
       NOTES_LINE,
@@ -50,9 +53,9 @@ function system(tab, state, lessons = '') {
 }
 
 function mcpInstructions(tab) {
-  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the Playbook lessons the manager approved that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the Team Lead or the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step.';
+  const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read shows the approved Playbook lessons that apply to you (newer than your system prompt); propose_lesson suggests a new lesson, which only applies after the Team Lead or the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step.';
   return tab.role === 'lead'
-    ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief), send_to_session (type a message into another session), lessons_pending and lessons_decide (approve, reject or flag proposed Playbook lessons; flag the ones that change the system for the manager).'
+    ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief), send_to_session (type a message into another session), close_session (close a finished, checked worker; its card stays on the board as closed with your summary), lessons_pending and lessons_decide (approve, reject or flag proposed Playbook lessons; flag the ones that change the system for the manager).'
     : base;
 }
 
@@ -62,7 +65,7 @@ function brief(tab, lessons = '') {
     '',
     tab.initialTask,
     '',
-    ...(lessons ? ['Playbook lessons the manager approved for this folder (follow them):', lessons, ''] : []),
+    ...(lessons ? ['Approved Playbook lessons for this folder (follow them):', lessons, ''] : []),
     RUNNING_RULE,
     '',
     'First, post the requirement as you understand it to the board (hq board_update, status working). Then do the work. Keep the board current and finish with status done or needs_input. Before you set done, do the short self-review and propose_lesson if something reusable came up.',

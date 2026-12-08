@@ -57,6 +57,13 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
+  **The lead closes finished workers itself** (`close_session`): once it has checked a worker's work, it closes the
+  session when the task is fully done and nothing is pending from you, keeps it open when you still have a decision to
+  make or follow-ups are likely, and sums the work up for you in its own session. Closing works like your ✕ (the
+  conversation is kept, nothing is deleted), but the worker's last card stays on the board under *Closed*, dimmed,
+  with the lead's one-line summary: **reopen** brings the tab back and resumes the same conversation, **clear** removes
+  the card (only you clear it). The lead is refused while a session is working or waiting at a permission prompt
+  (unless it passes `force`, meant only for when you asked), and it can never close itself.
   **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
   *Ask the Team Lead*, or restarting the app brings back the same conversation (`claude --resume`, same tab, same
   board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
@@ -151,8 +158,8 @@ active one start when you first click them.
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `lessons_pending`,
-  `lessons_decide` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`,
+  `lessons_pending`, `lessons_decide` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
 - `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder

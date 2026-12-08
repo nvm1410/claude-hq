@@ -101,6 +101,7 @@ function publicState() {
     activeTabId: state.activeTabId, layout: state.layout, board: state.board,
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
+    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary })),
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -321,6 +322,39 @@ function closeTab(tabId) {
   changed();
 }
 
+// A worker the Team Lead closed (close_session): the tab goes exactly as with the manager's ✕ (the Claude conversation
+// stays on disk), but its last card stays on the board as "closed", with the lead's summary, until the manager clears
+// it. Reopen brings the same tab back (same id, same Claude session via --resume).
+function closeWorker(tab, by, summary) {
+  const entry = { tab: { ...tab }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  state.closedWorkers = [entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)].slice(0, 40);
+  closeTab(tab.id);
+  log('worker closed', tab.name, tab.sessionId, 'by', by);
+  return entry;
+}
+function reopenWorker(id) {
+  const list = state.closedWorkers || [];
+  const c = list.find(x => x.tab.id === id); if (!c) return null;
+  state.closedWorkers = list.filter(x => x !== c);
+  const tab = { ...c.tab, name: uniqueName(c.tab.name) };
+  state.tabs.push(tab);
+  state.board[tab.id] = c.card || { status: 'idle', headline: 'Reopened', summary: '', needs: '', next: '', progress: null, updatedAt: Date.now(), history: [] };
+  state.activeTabId = tab.id;
+  changed();
+  startPty(tab); // a kept transcript means `claude --resume <same session>`
+  log('worker reopened', tab.name, tab.sessionId);
+  return tab;
+}
+// close_session takes an id or a name; a partial name only when it matches exactly one session
+function findSessionStrict(ref) {
+  const r = String(ref || '').trim().toLowerCase(); if (!r) return null;
+  const exact = state.tabs.find(t => t.id === r) || state.tabs.find(t => t.name.toLowerCase() === r);
+  if (exact) return exact;
+  const some = state.tabs.filter(t => t.id.startsWith(r) || t.name.toLowerCase().includes(r));
+  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} sessions (${some.map(t => t.name).join(', ')}). Use the exact name or id.`);
+  return some[0] || null;
+}
+
 function ensureLead() {
   if (leadTab()) return;
   if (state.closedLead) restoreLead();
@@ -403,7 +437,7 @@ function tickNotes(tab, at) {
 function pendingLessonsNote() {
   const p = lessons.snapshot().filter(l => l.status === 'proposed' && !l.flagged);
   if (!p.length) return '';
-  const list = p.slice(0, 8).map(l => `[${l.id}] "${l.text}"${l.from ? ' (from ' + l.from + ')' : ''}`).join('; ');
+  const list = p.slice(0, 8).map(l => `[${l.id}] "${l.text}"${l.from ? ' (from ' + l.from + (l.why ? ', why: ' + l.why : '') + ')' : l.why ? ' (why: ' + l.why + ')' : ''}`).join('; ');
   return ` ${p.length} proposed lesson${p.length > 1 ? 's are' : ' is'} waiting for your decision: ${list}${p.length > 8 ? '; …' : ''}. Decide now with lessons_decide (lessons_pending has the details): approve, reject with a reason, or flag the ones that change the system for the manager.`;
 }
 
@@ -458,7 +492,7 @@ const T = {
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
   lessons_read: {
-    description: 'Read the Playbook: lessons the manager approved from past work that apply to you (to your project folder, or to all sessions). Your system prompt only has the lessons that existed when this session started, so call this at the start of each new task.',
+    description: 'Read the Playbook: approved lessons from past work that apply to you (to your project folder, or to all sessions). Your system prompt only has the lessons that existed when this session started, so call this at the start of each new task.',
     inputSchema: { type: 'object', properties: {} },
   },
   running_list: {
@@ -516,6 +550,14 @@ const LEAD_T = {
       task: { type: 'string', description: 'The full, self-contained brief.' },
       name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
     }, required: ['folder', 'task'] },
+  },
+  close_session: {
+    description: 'Close a worker session whose work is finished and checked, as the manager\'s ✕ does: the tab goes, the conversation is kept (the manager can reopen it from the board and it resumes), nothing is deleted. Its last board card stays on the board as closed, with your summary. Refused while the session is working or waiting at a permission prompt, unless force is true. Never closes the Team Lead.',
+    inputSchema: { type: 'object', properties: {
+      session: { type: 'string', description: 'Session name or id (see list_sessions).' },
+      summary: { type: 'string', description: 'One line: what it delivered. Shown on its closed card.' },
+      force: { type: 'boolean', description: 'Close even while it is working or at a permission prompt (stops that work). Only when the manager asked for it.' },
+    }, required: ['session', 'summary'] },
   },
   lessons_pending: {
     description: 'List the proposed Playbook lessons waiting for a decision: id, scope, folder, lesson, why, who proposed it, and whether it is already flagged for the manager. Decide each with lessons_decide.',
@@ -637,6 +679,18 @@ async function callTool(tab, name, a = {}) {
       if (!x) throw new Error('No running piece has id ' + a.id + '. Use running_list.');
       changed();
       return `Removed [${x.id}] ${x.name} from the Running register.`;
+    }
+    case 'close_session': {
+      if (!lead) break;
+      const t = findSessionStrict(a.session);
+      if (!t) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
+      if (t.role === 'lead' || t.id === tab.id) throw new Error('The Team Lead cannot be closed with close_session.');
+      const summary = String(a.summary || '').trim();
+      if (!summary) throw new Error('Give a one-line summary of what it delivered.');
+      const live = R(t.id).live;
+      if (!a.force && ['working', 'starting', 'needs_approval'].includes(live)) throw new Error(`"${t.name}" is ${liveLabel(live)}, so it was not closed. Wait until it finishes, or pass force: true only if the manager asked for it.`);
+      closeWorker(t, 'Team Lead', summary);
+      return `Closed "${t.name}". Its card stays on the board as closed with your summary; the manager can reopen the conversation from there. Now give the manager the summary in your own session.`;
     }
     case 'lessons_pending':
       if (!lead) break;
@@ -824,6 +878,8 @@ ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   return t.id;
 });
 ipcMain.on('tab:close', (_e, id) => closeTab(id));
+ipcMain.on('closed:reopen', (_e, id) => reopenWorker(id));
+ipcMain.on('closed:clear', (_e, id) => { state.closedWorkers = (state.closedWorkers || []).filter(c => c.tab.id !== id); changed(); });
 ipcMain.on('tab:activate', (_e, id) => activate(id));
 ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); if (t && name.trim()) { t.name = name.trim(); changed(); } });
 ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });

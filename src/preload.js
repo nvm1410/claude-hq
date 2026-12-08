@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('hq', {
   addRoot: () => ipcRenderer.invoke('roots:add'),
   removeRoot: (p) => ipcRenderer.send('roots:remove', p),
   clearCard: (id) => ipcRenderer.send('board:clear', id),
+  reopenClosed: (id) => ipcRenderer.send('closed:reopen', id),
+  clearClosed: (id) => ipcRenderer.send('closed:clear', id),
   openPath: (p) => ipcRenderer.send('open:path', p),
   reveal: (p) => ipcRenderer.send('open:reveal', p),
   openUrl: (u) => ipcRenderer.send('open:url', u),

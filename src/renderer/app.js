@@ -622,6 +622,29 @@ function renderBoard() {
     card.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     frag.append(card);
   }
+  // sessions the Team Lead closed: the last card stays, dimmed, with the lead's summary, until the manager clears it
+  const closed = S.closedWorkers || [];
+  if (closed.length) {
+    frag.append(h('div', 'group', `Closed · ${closed.length}`));
+    for (const x of closed) {
+      const c = x.card || {};
+      const card = h('div', 'card closed');
+      const top = h('div', 'top');
+      top.append(h('span', 'dot closed'), h('span', 'who', x.name), h('span', 'pill closed', 'Closed'));
+      card.append(top, h('div', 'where', x.cwd));
+      if (x.summary) card.append(h('div', 'hl', x.summary));
+      if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum clamp', 'Last card: ' + c.headline));
+      const meta = h('div', 'meta');
+      meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
+      const ro = h('a', null, 'reopen'); ro.title = 'Open the tab again and resume its conversation';
+      ro.onclick = (e) => { e.stopPropagation(); hq.reopenClosed(x.id); };
+      const cl = h('a', null, 'clear'); cl.title = 'Remove this card from the board (the conversation stays on disk)';
+      cl.onclick = (e) => { e.stopPropagation(); hq.clearClosed(x.id); };
+      meta.append(ro, cl);
+      card.append(meta);
+      frag.append(card);
+    }
+  }
   const top = wrap.scrollTop; // keep the manager's place in a long board across re-renders
   wrap.replaceChildren(frag);
   // a description longer than 2 lines: hover shows it all, a click on it (or on "more") expands it in place

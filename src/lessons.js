@@ -22,7 +22,7 @@ function createLessons(dataDir, log = () => {}) {
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
       fs.renameSync(tmp, FILE);
       const ap = data.lessons.filter(l => l.status === 'approved');
-      const md = ['# Claude HQ Playbook', '', 'Lessons the manager approved. Claude HQ keeps this file in sync with lessons.json; edit lessons in the app.', '']
+      const md = ['# Claude HQ Playbook', '', 'Approved lessons (by the manager, or by the Team Lead where noted). Claude HQ keeps this file in sync with lessons.json; edit lessons in the app.', '']
         .concat(ap.map(l => `- ${l.text}  _(${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)}${l.decidedBy && l.decidedBy !== 'manager' ? ' by ' + l.decidedBy : ''})_`));
       fs.writeFileSync(MD, md.join('\n') + '\n');
     } catch (e) { log('lessons save', e.message); }

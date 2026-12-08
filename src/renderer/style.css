@@ -350,3 +350,9 @@ h3.lflagged { color: #f0aa3c; }
 .ldecided { color: var(--faint); font-size: 12px; margin-top: 4px; }
 .ldecided.bylead { color: var(--dim); }
 #pbLink.flagged { color: #f0aa3c; }
+
+/* board: sessions the Team Lead closed (card kept, dimmed, with its summary) */
+.card.closed { cursor: default; opacity: .72; border-left-color: var(--faint); }
+.card.closed:hover { opacity: .9; }
+.dot.closed { background: transparent; border: 1px dashed var(--faint); }
+.pill.closed { color: var(--faint); }
