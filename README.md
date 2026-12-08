@@ -212,9 +212,10 @@ Notifications never take the focus either; only your click on one brings the win
     descriptions, and in the automatic "worker finished" note (the Team Lead checks the register when it reviews a
     worker). A **resumed** session keeps the system prompt it started with, so only new sessions have the rule in
     their prompt; resumed ones still see it in the tool descriptions.
-  - **First start**: when there is no `running.json` yet, Claude HQ imports the list bundled in
-    `src/running-seed.json` (what was found running on 2026-12-08, checked read-only; anything that could not be
-    checked is *Unknown* with a note saying why). After that the file is never re-imported.
+  - **First start**: when there is no `running.json` yet, Claude HQ imports the starter list bundled in
+    `src/running-seed.json` (empty in this repo, so a new install starts with an empty register; put your own pieces
+    there before a first start if you want them preloaded, but never commit them). After that the file is never
+    re-imported.
 - **Keys** (the key icon, Ctrl+Shift+5; since 0.6.0): secrets such as API keys, RPC URLs and tokens, stored so that
   sessions can **use** them without ever **seeing** them. Each key has a name that works like an environment variable
   (`BASE_RPC_URL`), a value, an optional description and optional project folders it is limited to. Each key is one
