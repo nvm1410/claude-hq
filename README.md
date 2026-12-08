@@ -102,7 +102,9 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   project facts), rejects duplicates or wrong ones with a reason, and **flags** any lesson that changes the system
   (Claude HQ itself, permissions, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force
   rules, or overriding an earlier instruction of yours). A flagged lesson stays pending and shows at the top under
-  *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. Every
+  *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. Two
+  kinds are always yours: a merge proposal (it retires lessons already approved), which the lead can only flag, and
+  a lesson from your own 👍/👎, which the lead may approve or flag but never reject. Every
   decision records who made it and when (*Approved by Team Lead · Dec 8 — note*), so you can undo it: **Retire** an
   approved lesson, or **Bring back for review** a rejected one. You can still **Keep**, **Edit** or **Reject** any
   pending lesson yourself, or write one. (A Team Lead conversation resumed from before 0.4.0 gets the two tools and

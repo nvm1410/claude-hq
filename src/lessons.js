@@ -90,7 +90,11 @@ function createLessons(dataDir, log = () => {}) {
       if (/^manager/.test(l.source)) throw new Error("This lesson came from the manager's own 👍/👎 feedback: approve it or flag it, do not reject it.");
       return setStatus(id, 'rejected', by, note);
     }
-    if (decision === 'approve') return setStatus(id, 'approved', by, note);
+    if (decision === 'approve') {
+      // a merge retires lessons that are already approved, so it overrides earlier decisions: the manager's call
+      if ((l.replaces || []).some(rid => byId(rid))) throw new Error(`Lesson ${id} merges and replaces approved lessons (${l.replaces.join(', ')}). Flag it for the manager instead of approving it.`);
+      return setStatus(id, 'approved', by, note);
+    }
     throw new Error('decision must be approve, reject or flag.');
   }
   function pendingText() {

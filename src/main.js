@@ -326,7 +326,8 @@ function closeTab(tabId) {
 // stays on disk), but its last card stays on the board as "closed", with the lead's summary, until the manager clears
 // it. Reopen brings the same tab back (same id, same Claude session via --resume).
 function closeWorker(tab, by, summary) {
-  const entry = { tab: { ...tab }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
+  const entry = { tab: { ...tab, initialTask: null }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
   state.closedWorkers = [entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)].slice(0, 40);
   closeTab(tab.id);
   log('worker closed', tab.name, tab.sessionId, 'by', by);
