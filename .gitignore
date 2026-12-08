@@ -1,2 +1,17 @@
 node_modules/
 dist/
+
+# The app's own data (it lives in %APPDATA%\Claude HQ); never commit a copy of it
+running.json
+lessons.json
+keys.json
+state.json
+playbook.md
+hq.log
+*.log
+notes/
+sessions/
+dev-cmd.json
+.env
+.env.*
+*.bundle

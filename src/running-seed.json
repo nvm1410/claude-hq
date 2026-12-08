@@ -1,0 +1,4 @@
+{
+  "note": "Starter list for the Running register, imported once on the first start (when there is no running.json yet). Keep it empty in the repo: the real register lives in the app's data folder (running.json), never here.",
+  "pieces": []
+}
