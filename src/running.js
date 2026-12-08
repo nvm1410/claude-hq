@@ -81,7 +81,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     if (!x) {
       if (!clean(p.name)) throw new Error('A new piece needs a name.');
       if (opts.requireReason && !why) throw new Error('Give a reason: what you set up and why.');
-      x = normalize({ ...p, status: p.status || 'running', createdBy: by, updatedBy: by, createdAt: at, updatedAt: at });
+      x = normalize({ ...p, project: p.project || opts.defaultProject || '', status: p.status || 'running', createdBy: by, updatedBy: by, createdAt: at, updatedAt: at });
       x.history.push({ at, by, from: null, to: x.status, why: why || 'Added.' });
       data.pieces.push(x);
       save();

@@ -17,7 +17,7 @@
   let statusFor = null;        // { id, to } while asking why a status changes
   const open = new Set();      // pieces whose details are shown
   const hist = new Set();      // pieces whose history is shown
-  let showEnded = false, lastBox = null, dirty = false;
+  let showEnded = false, lastBox = null, dirty = false, lastSig = '';
 
   const all = () => (S && S.running) || [];
   const runningCount = () => all().filter((p) => p.status === 'running').length;
@@ -143,6 +143,10 @@
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) { dirty = true; return; }
     if (editing || statusFor) { if (box.querySelector('.rform, .rwhy')) { dirty = true; return; } }
     dirty = false;
+    // state pushes for other reasons (a session's status, a note) must not rebuild the list under the mouse
+    const sig = JSON.stringify([all(), editing, statusFor, showEnded, [...open], [...hist]]);
+    if (sig === lastSig && box.firstChild && box.firstChild.classList.contains('running')) return;
+    lastSig = sig;
     const keep = box.scrollTop;
     const wrap = el('div', 'pbook running');
     const top = el('div', 'rtop');

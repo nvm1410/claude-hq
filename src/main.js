@@ -605,9 +605,8 @@ async function callTool(tab, name, a = {}) {
     case 'running_list':
       return running.listText(a);
     case 'running_upsert': {
-      const p = { ...a };
-      if (!p.id && !p.project) p.project = tab.cwd;
-      const r = running.upsert(p, tab.name, { requireReason: true });
+      // the session's folder is only the default for a NEW piece: updating one by name must not move it
+      const r = running.upsert({ ...a }, tab.name, { requireReason: true, defaultProject: tab.cwd });
       changed();
       log('running upsert', tab.name, r.piece.id, r.piece.status);
       return `${r.created ? 'Added' : 'Updated'} [${r.piece.id}] ${r.piece.name}: ${r.piece.status}. The manager sees it in the Running tab.`;
