@@ -269,8 +269,10 @@ between your devices): no public port, no password page. It is **off until you s
 
 - **What is sent**: for each Board card the session name, folder name, live state, status, headline, needs, summary,
   next steps and progress; for the Running register name, kind, status, where, when, cost, notes and project; for
-  waiting lessons their title, text, why and scope. **Never** keys or key names, notes, transcripts, terminal output,
-  task texts, session ids or `hq.log`.
+  waiting lessons their title, text, why and scope. **Nothing from Keys** (no values, no key list), and never notes,
+  transcripts, terminal output, task texts, session ids or `hq.log`. Card and register text is sent as written, so it
+  is as private as what sessions write on the Board. Anyone on your tailnet can open the page: keep it to your own
+  devices.
 - **How**: while the app is open it checks every 30 s and sends the snapshot only when something changed, plus a
   small heartbeat every 2 minutes, so the page can show "updated X min ago" and warn when the PC is off or the app
   is closed. Requests time out after 8 s and never block the window; a failure is one line in `hq.log` (and one
