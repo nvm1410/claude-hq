@@ -10,6 +10,7 @@ addEventListener('error', (e) => { (window.__errs = window.__errs || []).push(St
 addEventListener('unhandledrejection', (e) => { (window.__errs = window.__errs || []).push(String((e.reason && e.reason.stack) || e.reason)); });
 let S = null;            // state from main
 let TEMP_DIR = null;     // where pasted images are saved (<data folder>\temp)
+let TERM_PASTE = 'path'; // how Ctrl+V pastes an image into a terminal: 'path' (since 0.6.1), or 'altv' (HQ_TERM_PASTE=altv)
 const terms = new Map(); // tabId -> { term, fit, el }
 const kids = new Map();  // dir -> children (cache)
 let expanded = new Set();
@@ -19,6 +20,7 @@ let selected = null;
 (async () => {
   const init = await hq.init();
   TEMP_DIR = init.tempDir;
+  TERM_PASTE = init.termPaste || 'path';
   S = init.state;
   expanded = new Set(S.expanded || []);
   selected = S.selected || S.roots[0];
@@ -258,8 +260,20 @@ tree.addEventListener('contextmenu', (e) => {
   const items = [];
   if (isDir) items.push(['New Claude session here', () => newSession(p)]);
   if (isDir) items.push(['Ask Team Lead about this folder…', () => { const t = $('#askText'); t.value = `In ${p}: `; t.focus(); }]);
+  // sessions closed in this folder or below it (by the Team Lead or from the board), newest first: reopen resumes the
+  // conversation in the same tab
+  const norm = (x) => String(x || '').replace(/[\\/]+$/, '').toLowerCase();
+  const inside = (c) => norm(c) === norm(p) || norm(c).startsWith(norm(p) + '\\') || norm(c).startsWith(norm(p) + '/');
+  const closedHere = isDir ? (S.closedWorkers || []).filter((x) => inside(x.cwd)).sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, 8) : [];
   items.push(['Insert path into current session', () => S.activeTabId && insertPaths(S.activeTabId, [p])]);
   items.push(null);
+  if (closedHere.length) {
+    for (const x of closedHere) {
+      const label = `Reopen closed session: ${x.name} (${ago(x.closedAt)})`;
+      items.push([label.length > 70 ? label.slice(0, 69) + '…' : label, () => hq.reopenClosed(x.id)]);
+    }
+    items.push(null);
+  }
   items.push([isDir ? 'Open in Explorer' : 'Open', () => isDir ? hq.openPath(p) : hq.openPath(p)]);
   items.push(['Reveal in Explorer', () => hq.reveal(p)]);
   items.push(['Copy path', () => hq.clipWrite(p)]);
@@ -389,8 +403,7 @@ function ensureTerm(id) {
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { if (term.hasSelection()) hq.clipWrite(term.getSelection()); return false; }
     if (e.ctrlKey && e.key.toLowerCase() === 'v') {
       e.preventDefault();
-      // no text but an image (e.g. a Win+Shift+S snip): send Alt+V, Claude Code's own image paste on Windows
-      hq.clipRead().then(async (t) => { if (t) term.paste(t); else hq.input(id, (await hq.clipHasImage()) ? '\x1bv' : '\x16'); });
+      termPaste(id, term, e);
       return false;
     }
     if (e.shiftKey && e.key === 'Enter') { hq.input(id, '\x1b\r'); return false; } // newline in the Claude prompt
@@ -416,6 +429,48 @@ function ensureTerm(id) {
 }
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => e.preventDefault());
+
+// Ctrl+V in a Claude terminal.
+// An image (e.g. a Win+Shift+S snip): main saves it as a PNG in the app's temp folder (exactly as the clipboard has it)
+// and its path is pasted (bracketed paste), which Claude Code turns into [Image #N] by reading the file. This replaced
+// sending Alt+V (0.6.0 and before): Claude Code's own Alt+V on Windows starts a new PowerShell, loads Windows Forms,
+// reads the clipboard and re-encodes the image to PNG, which took most of a second. The file has to be complete before
+// the path goes in (Claude Code reads it at once), so this waits for the save; if it fails, Alt+V is sent as before.
+// Text, copied files and anything else go exactly as before: text read and pasted (bracketed, multi-line kept), else
+// Alt+V if there is an image after all, else Ctrl+V. HQ_TERM_PASTE=altv brings back the old way for images.
+// Every paste writes one `term paste` line to hq.log (ms after the keydown, no clipboard content).
+async function termPaste(id, term, e) {
+  const T = termPasteTimer(e);
+  const altv = (how) => { T.marks.kind = 'image'; T.marks.how = how; hq.pasteWatch(T.id, id); hq.input(id, '\x1bv'); T.mark('input'); };
+  try {
+    if (TERM_PASTE !== 'altv') {
+      T.mark('sent');
+      const kind = await hq.clipKind({ id: T.id, t0: T.t0, term: true });
+      T.mark('answer');
+      if (kind === 'image') {
+        T.marks.kind = 'image';
+        const r = await hq.saveClipboardImage(pastedName('png'), T.id).catch(() => null);
+        if (r && r.ok) { T.marks.how = 'path'; hq.pasteWatch(T.id, id); term.paste(quotePath(r.file)); T.mark('input'); return; }
+        altv('altvFallback'); return;
+      }
+    } else hq.pasteStart({ id: T.id, t0: T.t0 });
+    const t = await hq.clipRead(); T.mark('read');
+    if (t) { T.marks.kind = 'text'; term.paste(t); T.mark('input'); return; }
+    const img = await hq.clipHasImage(); T.mark('hasImage');
+    if (img) altv('altv'); else { T.marks.kind = 'other'; hq.input(id, '\x16'); T.mark('input'); }
+  } catch { /* the paste just does nothing, as a failed clipboard read did before */ } finally { T.finish(); }
+}
+// like pasteTimer (text boxes), but the marks go to main once the paste is finished and the 1.5 s stall watch is over
+function termPasteTimer(e) {
+  const t0 = performance.timeOrigin + e.timeStamp, at = () => performance.timeOrigin + performance.now() - t0;
+  const id = [...crypto.getRandomValues(new Uint8Array(4))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const marks = { seen: at() };
+  let last = performance.now(), gap = 0, finished = false, watched = false;
+  const send = () => { if (finished && watched) hq.pasteMarks(id, marks); };
+  const iv = setInterval(() => { const n = performance.now(); gap = Math.max(gap, n - last - 5); last = n; }, 5);
+  setTimeout(() => { clearInterval(iv); marks.rendererGap = gap; watched = true; send(); }, Math.max(0, 1500 - at()));
+  return { id, t0, marks, mark(k) { marks[k] = at(); }, finish() { finished = true; send(); } };
+}
 
 // Hidden terminals use visibility:hidden, so they can be fitted too; keeping every tab at the
 // real size means background sessions (e.g. ones the Team Lead opened) render at the right width.
@@ -697,8 +752,9 @@ function renderBoard() {
     card.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     frag.append(card);
   }
-  // sessions the Team Lead closed: the last card stays, dimmed, with the lead's summary, until the manager clears it
-  const closed = S.closedWorkers || [];
+  // sessions closed with their card kept (keep_card, or from before 0.6.1): the last card stays, dimmed, with the
+  // lead's summary, until it is cleared. Cleared ones are reopened from the folder tree (right-click a folder).
+  const closed = (S.closedWorkers || []).filter((x) => !x.cleared);
   if (closed.length) {
     frag.append(h('div', 'group', `Closed · ${closed.length}`));
     for (const x of closed) {
@@ -713,7 +769,7 @@ function renderBoard() {
       meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
       const ro = h('a', null, 'reopen'); ro.title = 'Open the tab again and resume its conversation';
       ro.onclick = (e) => { e.stopPropagation(); hq.reopenClosed(x.id); };
-      const cl = h('a', null, 'clear'); cl.title = 'Remove this card from the board (the conversation stays on disk)';
+      const cl = h('a', null, 'clear'); cl.title = 'Remove this card from the board (the conversation is kept: right-click its folder > Reopen closed session)';
       cl.onclick = (e) => { e.stopPropagation(); hq.clearClosed(x.id); };
       meta.append(ro, cl);
       card.append(meta);
@@ -744,7 +800,7 @@ $('#ask').addEventListener('submit', (e) => {
 });
 // An image pasted into a text box (e.g. a Win+Shift+S snip into the Ask box) is saved as a PNG in the app's temp
 // folder and its path is typed in at the cursor, so the Team Lead gets a file it can open. Text pastes are untouched.
-// (xterm's own hidden textarea is left alone: terminals paste images with Alt+V.)
+// (xterm's own hidden textarea is left alone: a terminal has its own Ctrl+V, see termPaste.)
 // The path is typed in at once; the bytes are written in the background, exactly as pasted (no re-encoding).
 const pasteBox = (t) => t && t.tagName === 'TEXTAREA' && !t.closest('.xterm') && TEMP_DIR;
 function pastedName(ext) {

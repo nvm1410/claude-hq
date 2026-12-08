@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('hq', {
   clipKind: (trace) => ipcRenderer.invoke('clip:kind', trace),
   pasteMarks: (id, marks) => ipcRenderer.send('paste:marks', id, marks),
   pasteNote: (text) => ipcRenderer.send('paste:note', text),
+  pasteStart: (info) => ipcRenderer.send('paste:start', info),
+  pasteWatch: (traceId, tabId) => ipcRenderer.send('paste:watch', traceId, tabId),
   nativePaste: () => ipcRenderer.send('clip:nativePaste'),
   saveClipboardImage: (name, traceId) => ipcRenderer.invoke('paste:clipImage', name, traceId),
   devtools: () => ipcRenderer.send('devtools'),

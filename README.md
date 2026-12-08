@@ -63,8 +63,14 @@ Notifications never take the focus either; only your click on one brings the win
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it. Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
-  **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`: HQ
-  sends Claude Code's own image-paste key, Alt+V, which you can also press yourself.
+  **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`. Since
+  0.6.1 HQ saves the image as a PNG in `<data folder>\temp` (exactly as the clipboard has it) and pastes that file's
+  path, which Claude Code attaches as `[Image #N]` by reading the file (about 0.25 s for a 3840 x 1600 snip). Before,
+  HQ sent Claude Code's own image-paste key, Alt+V, which took 1.5 to 1.8 s: on Windows Claude Code starts a new
+  PowerShell for it, loads Windows Forms, reads the clipboard and re-encodes the image to PNG. HQ's own checks were
+  never the slow part (about 2 ms). The path has to arrive as a paste (bracketed paste): typed in, Claude Code keeps it
+  as text. If the save fails, HQ sends Alt+V as before; you can still press Alt+V yourself. Text (multi-line kept),
+  copied files and dropped files paste exactly as before. `HQ_TERM_PASTE=altv` brings back the old Alt+V way.
   `/clear` in a tab starts a fresh conversation there: its board card resets to idle (the old card stays in its
   history). For the Team Lead, the cleared conversation can be brought back with *Switch back to the previous conversation*.
 - **Small windows**: the side panel, then the board, shrink first so the terminal keeps ~55 columns; when the window
@@ -95,16 +101,26 @@ Notifications never take the focus either; only your click on one brings the win
   logged. The owner and the format names come from a small hidden PowerShell helper started after the first image
   paste (it stays 10 idle minutes; it never reads the image, so it never makes the owner produce it). An image pasted
   some other way (right-click → Paste) is logged as `paste event path`, with how long Chromium held that paste back.
+  **Ctrl+V in a Claude terminal is timed too** (since 0.6.1), as `term paste <id> image (path): … save 2.6 -> 154.2
+  (image/png, 5382877 bytes) · path pasted 154.7 · Claude showed [Image #1] 253.4 (98.7 after we sent it) · …`. *Claude
+  showed* is when the new `[Image #N]` first came through the terminal's output, so the line splits the time into the
+  Snipping Tool producing the image (*save*), HQ (*path pasted*) and Claude Code (*after we sent it*). Text pastes get
+  a short `term paste <id> text` line (no content).
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
   **The lead closes finished workers itself** (`close_session`): once it has checked a worker's work, it closes the
   session when the task is fully done and nothing is pending from you, keeps it open when you still have a decision to
   make or follow-ups are likely, and sums the work up for you in its own session. Closing works like your ✕ (the
-  conversation is kept, nothing is deleted), but the worker's last card stays on the board under *Closed*, dimmed,
-  with the lead's one-line summary: **reopen** brings the tab back and resumes the same conversation, **clear** removes
-  the card (only you clear it). The lead is refused while a session is working or waiting at a permission prompt
-  (unless it passes `force`, meant only for when you asked), and it can never close itself.
+  conversation is kept, nothing is deleted) and, since 0.6.1, **also clears the worker's card from the board**. To
+  bring a closed worker back, right-click its folder (or any folder above it) in the folder tree: *Reopen closed
+  session: <name>* (the 8 most recent closed there) brings the tab back and resumes the same conversation. In the rare
+  case the lead wants you to still see the card, it passes `keep_card: true`: the card then stays under *Closed*,
+  dimmed, with the lead's one-line summary, **reopen** and **clear** links. Your **clear** and the lead's `clear_card`
+  (one closed card, or `all: true`; lead only) take such a card off the board; the session stays reopenable from the
+  folder tree. Closed cards from before 0.6.1 stay on the board until cleared. The lead is refused while a session is
+  working or waiting at a permission prompt (unless it passes `force`, meant only for when you asked), and it can
+  never close itself.
   **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
   *Ask the Team Lead*, or restarting the app brings back the same conversation (`claude --resume`, same tab, same
   board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
@@ -243,7 +259,7 @@ active one start when you first click them.
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`,
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval

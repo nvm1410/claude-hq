@@ -110,7 +110,7 @@ function publicState() {
     activeTabId: state.activeTabId, layout: state.layout, board: state.board,
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
-    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary })),
+    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared })),
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
     lessons: lessons.snapshot(), promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -282,6 +282,7 @@ function startPty(tab, cols, rows) {
 function emit(tabId, d) {
   const r = R(tabId);
   r.buf += d;
+  if (r.imgWatch) watchImageTag(r, d);
   if (r.buf.length > BUF_MAX) r.buf = r.buf.slice(r.buf.length - BUF_MAX);
   if (win && !win.isDestroyed()) win.webContents.send('pty:data', tabId, d);
 }
@@ -334,15 +335,41 @@ function closeTab(tabId) {
 }
 
 // A worker the Team Lead closed (close_session): the tab goes exactly as with the manager's ✕ (the Claude conversation
-// stays on disk), but its last card stays on the board as "closed", with the lead's summary, until the manager clears
-// it. Reopen brings the same tab back (same id, same Claude session via --resume).
-function closeWorker(tab, by, summary) {
+// stays on disk). Since 0.6.1 its card is cleared from the board at once (cleared: true) unless the lead passes
+// keep_card, which keeps it on the board as "closed" with the lead's summary until it is cleared. A cleared entry is
+// kept (hidden), so the session can still be reopened from the folder tree (right-click a folder > Reopen closed
+// session). Reopen brings the same tab back (same id, same Claude session via --resume).
+// Entries from before 0.6.1 have no `cleared` and stay on the board until cleared.
+const CLOSED_SHOWN_MAX = 40, CLOSED_HIDDEN_MAX = 60;
+function capClosed(list) {
+  let shown = 0, hidden = 0;
+  return list.filter(c => c.cleared ? ++hidden <= CLOSED_HIDDEN_MAX : ++shown <= CLOSED_SHOWN_MAX);
+}
+function closeWorker(tab, by, summary, { keepCard = false } = {}) {
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
   const entry = { tab: { ...tab, initialTask: null }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
-  state.closedWorkers = [entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)].slice(0, 40);
+  if (!keepCard) { entry.cleared = true; entry.clearedAt = entry.closedAt; }
+  state.closedWorkers = capClosed([entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)]);
   closeTab(tab.id);
-  log('worker closed', tab.name, tab.sessionId, 'by', by);
+  log('worker closed', tab.name, tab.sessionId, 'by', by, keepCard ? '(card kept)' : '(card cleared)');
   return entry;
+}
+// take a closed card off the board; the entry stays (hidden) so the session can still be reopened
+function clearClosedCard(c) {
+  if (!c || c.cleared) return false;
+  c.cleared = true; c.clearedAt = Date.now();
+  state.closedWorkers = capClosed(state.closedWorkers || []);
+  return true;
+}
+// clear_card takes an id or a name of a closed session whose card is still on the board; a partial name only when it
+// matches exactly one (closed names can repeat, so ambiguity is refused)
+function findClosedCard(ref) {
+  const r = String(ref || '').trim().toLowerCase(); if (!r) return null;
+  const shown = (state.closedWorkers || []).filter(c => !c.cleared);
+  const exact = shown.filter(c => c.tab.id === r || c.tab.name.toLowerCase() === r);
+  const some = exact.length ? exact : shown.filter(c => c.tab.id.startsWith(r) || c.tab.name.toLowerCase().includes(r));
+  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} closed cards (${some.map(c => `${c.tab.name} [id ${c.tab.id}]`).join(', ')}). Use the id.`);
+  return some[0] || null;
 }
 function reopenWorker(id) {
   const list = state.closedWorkers || [];
@@ -578,12 +605,20 @@ const LEAD_T = {
     }, required: ['folder', 'task'] },
   },
   close_session: {
-    description: 'Close a worker session whose work is finished and checked, as the manager\'s ✕ does: the tab goes, the conversation is kept (the manager can reopen it from the board and it resumes), nothing is deleted. Its last board card stays on the board as closed, with your summary. Refused while the session is working or waiting at a permission prompt, unless force is true. Never closes the Team Lead.',
+    description: 'Close a worker session whose work is finished and checked, as the manager\'s ✕ does: the tab goes and its card is cleared from the board; the conversation is kept and nothing is deleted (the manager can reopen it from the folder tree: right-click its folder > Reopen closed session, and it resumes). Pass keep_card: true only in the rare case the manager should still see its card (it then stays on the board under Closed with your summary until cleared). Refused while the session is working or waiting at a permission prompt, unless force is true. Never closes the Team Lead.',
     inputSchema: { type: 'object', properties: {
       session: { type: 'string', description: 'Session name or id (see list_sessions).' },
-      summary: { type: 'string', description: 'One line: what it delivered. Shown on its closed card.' },
+      summary: { type: 'string', description: 'One line: what it delivered. Kept with the closed session (shown on its card if you keep it, and in the reopen menu).' },
+      keep_card: { type: 'boolean', description: 'Keep its card on the board under Closed instead of clearing it. Default false. Rarely needed.' },
       force: { type: 'boolean', description: 'Close even while it is working or at a permission prompt (stops that work). Only when the manager asked for it.' },
     }, required: ['session', 'summary'] },
+  },
+  clear_card: {
+    description: 'Clear the card of an already closed worker session from the board (the cards under Closed). The conversation is kept and can still be reopened from the folder tree. Give session (name or id of the closed card), or all: true to clear every closed card. Only closed sessions\' cards; it never touches open sessions.',
+    inputSchema: { type: 'object', properties: {
+      session: { type: 'string', description: 'Name or id of a closed session whose card is still on the board.' },
+      all: { type: 'boolean', description: 'Clear every closed card on the board.' },
+    } },
   },
   lessons_pending: {
     description: 'List the proposed Playbook lessons waiting for a decision: id, scope, folder, lesson, why, who proposed it, and whether it is already flagged for the manager. Decide each with lessons_decide.',
@@ -722,8 +757,28 @@ async function callTool(tab, name, a = {}) {
       if (!summary) throw new Error('Give a one-line summary of what it delivered.');
       const live = R(t.id).live;
       if (!a.force && ['working', 'starting', 'needs_approval'].includes(live)) throw new Error(`"${t.name}" is ${liveLabel(live)}, so it was not closed. Wait until it finishes, or pass force: true only if the manager asked for it.`);
-      closeWorker(t, 'Team Lead', summary);
-      return `Closed "${t.name}". Its card stays on the board as closed with your summary; the manager can reopen the conversation from there. Now give the manager the summary in your own session.`;
+      const keepCard = a.keep_card === true;
+      closeWorker(t, 'Team Lead', summary, { keepCard });
+      return keepCard
+        ? `Closed "${t.name}". Its card stays on the board under Closed with your summary (clear it later with clear_card); the conversation is kept and can be reopened. Now give the manager the summary in your own session.`
+        : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`;
+    }
+    case 'clear_card': {
+      if (!lead) break;
+      if (a.all === true) {
+        const n = (state.closedWorkers || []).filter(c => clearClosedCard(c)).length;
+        if (n) changed();
+        return n ? `Cleared ${n} closed card${n === 1 ? '' : 's'} from the board. The conversations are kept and can be reopened from the folder tree.` : 'There are no closed cards on the board.';
+      }
+      const ref = String(a.session || '').trim().toLowerCase();
+      if (!ref) throw new Error('Give session (a closed session\'s name or id), or all: true.');
+      // an open session named exactly so is never matched to a closed card by a partial name
+      const exactClosed = (state.closedWorkers || []).some(c => !c.cleared && (c.tab.id === ref || c.tab.name.toLowerCase() === ref));
+      if (!exactClosed && state.tabs.some(t => t.id === ref || t.name.toLowerCase() === ref)) throw new Error(`"${a.session}" is an open session, not a closed card. Close it with close_session (which clears its card).`);
+      const c = findClosedCard(a.session);
+      if (!c) throw new Error('No closed card on the board matches "' + a.session + '".');
+      clearClosedCard(c); changed();
+      return `Cleared the closed card of "${c.tab.name}" from the board. The conversation is kept and can be reopened from the folder tree.`;
     }
     case 'lessons_pending':
       if (!lead) break;
@@ -874,7 +929,7 @@ const server = http.createServer(async (req, res) => {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('init', () => {
-  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file, tempDir: TEMP };
+  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file, tempDir: TEMP, termPaste: process.env.HQ_TERM_PASTE === 'altv' ? 'altv' : 'path' };
 });
 ipcMain.handle('fs:list', (_e, dir) => {
   try {
@@ -912,7 +967,8 @@ ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
 });
 ipcMain.on('tab:close', (_e, id) => closeTab(id));
 ipcMain.on('closed:reopen', (_e, id) => reopenWorker(id));
-ipcMain.on('closed:clear', (_e, id) => { state.closedWorkers = (state.closedWorkers || []).filter(c => c.tab.id !== id); changed(); });
+// the manager's "clear" on a closed card: off the board, still reopenable from the folder tree
+ipcMain.on('closed:clear', (_e, id) => { if (clearClosedCard((state.closedWorkers || []).find(c => c.tab.id === id))) changed(); });
 ipcMain.on('tab:activate', (_e, id) => activate(id));
 ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); if (t && name.trim()) { t.name = name.trim(); changed(); } });
 ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
@@ -987,8 +1043,23 @@ ipcMain.handle('clip:kind', async (_e, info) => {
 ipcMain.on('paste:marks', (_e, id, marks) => {
   const t = ptrace.get(String(id)); if (!t || !marks || typeof marks !== 'object') return;
   const m = {};
-  for (const k of ['seen', 'sent', 'answer', 'inbox', 'frame', 'rendererGap']) if (Number.isFinite(marks[k])) m[k] = marks[k];
+  for (const k of ['seen', 'sent', 'answer', 'inbox', 'frame', 'rendererGap', 'read', 'hasImage', 'input']) if (Number.isFinite(marks[k])) m[k] = marks[k];
+  if (['text', 'image', 'other'].includes(marks.kind)) m.kind = marks.kind;
+  if (['path', 'altv', 'altvFallback'].includes(marks.how)) m.how = marks.how;
   ptrace.part(t, 'renderer', m);
+});
+// Ctrl+V in a Claude terminal. The trace starts in clip:kind; with HQ_TERM_PASTE=altv (the old way) it starts here.
+ipcMain.on('paste:start', (_e, info) => { ptrace.start({ ...(info || {}), term: true }); });
+// The terminal is about to get an image (its path, or Alt+V): watch its output for the new "[Image #N]" Claude Code
+// shows once it has attached it. Tags already on screen are ignored.
+ipcMain.on('paste:watch', (_e, traceId, tabId) => {
+  const t = ptrace.get(String(traceId || '')); const tab = tabById(tabId); if (!t || !tab) return;
+  const r = R(tab.id);
+  if (r.imgWatch) clearTimeout(r.imgWatch.timer);
+  const before = new Set([...stripAnsi(r.buf.slice(-30000)).matchAll(/\[Image #(\d+)\]/g)].map(x => x[1]));
+  const w = { t, before, tail: '' };
+  w.timer = setTimeout(() => { if (r.imgWatch === w) { r.imgWatch = null; imageSeen(t, null); } }, 15000);
+  r.imgWatch = w;
 });
 ipcMain.on('paste:note', (_e, text) => log(String(text).slice(0, 300)));
 // paste the normal way (text, copied files): exactly what Ctrl+V would have done
@@ -1000,7 +1071,8 @@ ipcMain.on('clip:nativePaste', (e) => { try { e.sender.paste(); } catch {} });
 ipcMain.handle('paste:clipImage', async (_e, name, traceId) => {
   const t = ptrace.get(String(traceId || ''));
   if (t) t.marks.saveStart = ptrace.since(t);
-  const owner = () => { if (t) clipHelper.ask({}).then((r) => ptrace.part(t, 'owner', { owner: r.owner || r.error, formats: r.formats }), (e) => ptrace.part(t, 'owner', { owner: 'unknown (' + e.message + ')' })); };
+  // a terminal paste asks for the owner only after Claude Code has the image (see imageSeen)
+  const owner = () => { if (t && !t.term) traceOwner(t); };
   try {
     if (!/^pasted-[0-9]{8}-[0-9]{6}-[0-9a-f]{4,8}\.png$/.test(String(name))) throw new Error('bad file name');
     let blob = null;
@@ -1024,6 +1096,24 @@ ipcMain.handle('paste:clipImage', async (_e, name, traceId) => {
     return { ok: false, error: e.message };
   }
 });
+function traceOwner(t) {
+  clipHelper.ask({}).then((r) => ptrace.part(t, 'owner', { owner: r.owner || r.error, formats: r.formats }), (e) => ptrace.part(t, 'owner', { owner: 'unknown (' + e.message + ')' }));
+}
+// the terminal's output while an image paste is watched: the first [Image #N] that was not on screen before
+function watchImageTag(r, d) {
+  const w = r.imgWatch;
+  w.tail = (w.tail + d).slice(-6000);
+  for (const x of stripAnsi(w.tail).matchAll(/\[Image #(\d+)\]/g)) {
+    if (w.before.has(x[1])) continue;
+    r.imgWatch = null; clearTimeout(w.timer);
+    imageSeen(w.t, x[1]);
+    return;
+  }
+}
+function imageSeen(t, n) {
+  ptrace.part(t, 'claude', n == null ? {} : { claude: ptrace.since(t), imageN: n });
+  traceOwner(t); // only now, so the helper never competes with Claude Code's own clipboard read (Alt+V)
+}
 function pruneTemp() {
   try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
 }

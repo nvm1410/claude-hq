@@ -1,6 +1,6 @@
-// Timing of every Ctrl+V / Shift+Insert into a text box (the Ask box, feedback, Playbook…), written to hq.log as one
-// line per paste, so a slow paste on the manager's PC can be read afterwards. No image data and no clipboard text is
-// ever logged: only times (ms after the keydown), format names, byte counts and the clipboard owner's process name.
+// Timing of every Ctrl+V / Shift+Insert into a text box (the Ask box, feedback, Playbook…) and of every Ctrl+V in a
+// Claude terminal (`term paste …`, since 0.6.1), written to hq.log as one line per paste, so a slow paste on the
+// manager's PC can be read afterwards. No image data and no clipboard text is ever logged: only times (ms after the keydown), format names, byte counts and the clipboard owner's process name.
 //
 // The steps, all in ms after the browser got the keydown:
 //   seen      the renderer's keydown handler ran
@@ -22,13 +22,14 @@ function createPasteTrace(log) {
   const runs = new Map(); // id -> trace
   function start(info) {
     if (!info || typeof info.id !== 'string' || !/^[0-9a-f]{4,16}$/.test(info.id) || !Number.isFinite(info.t0)) return null;
-    const t = { id: info.id, t0: info.t0, got: epoch() - info.t0, checks: [], marks: {}, parts: new Set(), mainGap: 0 };
+    if (runs.has(info.id)) return runs.get(info.id);
+    const t = { id: info.id, t0: info.t0, got: epoch() - info.t0, checks: [], marks: {}, parts: new Set(), mainGap: 0, term: !!info.term };
     runs.set(t.id, t);
     // main's own event-loop lag while the paste goes on (a blocked main thread also holds up input to the page)
     let last = epoch();
     const iv = setInterval(() => { const n = epoch(); t.mainGap = Math.max(t.mainGap, n - last - 10); last = n; }, 10);
     setTimeout(() => clearInterval(iv), 1500);
-    setTimeout(() => write(t, 'timed out'), 20000); // whatever arrived by then
+    setTimeout(() => write(t, 'timed out'), t.term ? 40000 : 20000); // whatever arrived by then
     return t;
   }
   const get = (id) => runs.get(id) || null;
@@ -43,16 +44,24 @@ function createPasteTrace(log) {
   }
   // parts: 'renderer' (marks from the page), 'save' (the background save), 'owner' (owner and formats); the line is
   // written once every expected part is in
+  // A terminal paste (t.term) of an image also waits for 'claude' (Claude Code showed the new [Image #N], or 15 s
+  // passed); 'save' only when HQ saved the image itself (how 'path', or a failed save before falling back to Alt+V).
+  function need(t) {
+    if (t.kind !== 'image') return ['renderer'];
+    if (!t.term) return ['renderer', 'save', 'owner'];
+    return (t.marks.how === 'altv' ? ['renderer', 'claude', 'owner'] : ['renderer', 'save', 'claude', 'owner']);
+  }
   function part(t, name, data) {
     if (!t) return;
     Object.assign(t.marks, data || {});
+    if (t.marks.kind) t.kind = t.marks.kind; // a terminal paste's own verdict (e.g. 'other' then an image after all)
     t.parts.add(name);
-    const need = t.kind === 'image' ? ['renderer', 'save', 'owner'] : ['renderer'];
-    if (need.every((p) => t.parts.has(p))) write(t);
+    if (need(t).every((p) => t.parts.has(p))) write(t);
   }
   function write(t, why) {
     if (t.written) return; t.written = true;
     runs.delete(t.id);
+    if (t.term) return writeTerm(t, why);
     const m = t.marks;
     const seg = [
       `paste ${t.id} ${t.kind || '?'}${why ? ' (' + why + ')' : ''}:`,
@@ -61,6 +70,27 @@ function createPasteTrace(log) {
       `answered ${r1(t.answered)}`, `renderer got answer ${r1(m.answer)}`,
       `${t.kind === 'image' ? 'path in box' : 'normal paste asked'} ${r1(m.inbox)}`, `next frame ${r1(m.frame)}`,
       t.kind === 'image' ? `save ${r1(m.saveStart)} -> ${r1(m.saveEnd)} (${m.saveHow || '?'}${m.bytes != null ? ', ' + m.bytes + ' bytes' : ''}${m.saveError ? ', error: ' + m.saveError : ''})` : '',
+      `max stall main ${r1(t.mainGap)} / renderer ${r1(m.rendererGap)}`,
+      m.owner ? `owner ${m.owner}` : '', m.formats ? `formats ${m.formats}` : '',
+    ].filter(Boolean);
+    log(seg[0] + ' ' + seg.slice(1).join(' · ') + ' (ms after keydown)');
+  }
+  // Ctrl+V in a Claude terminal. how: 'path' (HQ saved the image and pasted its path, which Claude Code attaches),
+  // 'altv' (Claude Code's own Alt+V: it starts PowerShell to read the clipboard), 'altv after failed save'.
+  // 'Claude showed [Image #N]' is when that new tag first came through the terminal's output.
+  function writeTerm(t, why) {
+    const m = t.marks, img = t.kind === 'image';
+    const how = { path: 'path', altv: 'Alt+V', altvFallback: 'Alt+V after the save failed' }[m.how] || '';
+    const seg = [
+      `term paste ${t.id} ${t.kind || '?'}${img && how ? ' (' + how + ')' : ''}${why ? ' (' + why + ')' : ''}:`,
+      `seen ${r1(m.seen)}`,
+      m.sent != null ? `sent ${r1(m.sent)}` : '', t.checks.length || t.answered != null ? `main got ${r1(t.got)}` : '',
+      t.checks.length ? `[${t.checks.join(', ')}]` : '',
+      t.answered != null ? `answered ${r1(t.answered)}` : '', m.answer != null ? `renderer got answer ${r1(m.answer)}` : '',
+      m.read != null ? `text read ${r1(m.read)}` : '', m.hasImage != null ? `image check ${r1(m.hasImage)}` : '',
+      m.saveStart != null ? `save ${r1(m.saveStart)} -> ${r1(m.saveEnd)} (${m.saveHow || '?'}${m.bytes != null ? ', ' + m.bytes + ' bytes' : ''}${m.saveError ? ', error: ' + m.saveError : ''})` : '',
+      `${!img ? (t.kind === 'text' ? 'text pasted' : 'Ctrl+V sent') : m.how === 'path' ? 'path pasted' : 'Alt+V sent'} ${r1(m.input)}`,
+      img ? (m.claude != null ? `Claude showed [Image #${m.imageN}] ${r1(m.claude)} (${r1(m.claude - m.input)} after we sent it)` : 'Claude showed no new [Image #] within 15 s') : '',
       `max stall main ${r1(t.mainGap)} / renderer ${r1(m.rendererGap)}`,
       m.owner ? `owner ${m.owner}` : '', m.formats ? `formats ${m.formats}` : '',
     ].filter(Boolean);
