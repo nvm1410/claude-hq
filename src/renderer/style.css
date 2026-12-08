@@ -66,7 +66,7 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #tabbar { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 36px; }
 #tabs { display: flex; overflow-x: auto; overflow-y: hidden; flex: 1; min-width: 0; scrollbar-width: thin; }
 /* tab strips scroll sideways when the column is narrow: a thin dark bar, not the default light one */
-#tabs, .ntabs { scrollbar-color: #3a414b transparent; }
+#tabs, .ntscroll { scrollbar-color: #3a414b transparent; }
 #newTab { flex: none; }
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
@@ -157,7 +157,9 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 /* notes view: its own column, left of the terminals */
 #notesView { flex: 1; min-height: 0; background: var(--bg); display: flex; flex-direction: column; }
 .ntabs .hide-col { padding: 0 10px; }
-.ntabs { display: flex; align-items: stretch; gap: 0; overflow-y: hidden; background: #17191d; border-bottom: 1px solid var(--line); min-height: 32px; overflow-x: auto; scrollbar-width: thin; }
+.ntabs { display: flex; align-items: stretch; gap: 0; overflow: hidden; background: #17191d; border-bottom: 1px solid var(--line); min-height: 36px; }
+.ntscroll { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.ntabs > button, .ntscroll > .ntab { flex: none; }
 .ntab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 220px; position: relative; }
 .ntab:hover { background: #1e2227; color: var(--text); }
 .ntab.active { background: var(--bg); color: var(--text); }

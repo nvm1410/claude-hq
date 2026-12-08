@@ -348,6 +348,8 @@ function closeTab(id) {
 
 // ------------------------------------------------------------ render
 let lastActive = null;
+let notesTouched = 0; // when the manager last typed or clicked in Notes
+for (const ev of ['keydown', 'mousedown']) $('#notesCol').addEventListener(ev, () => { notesTouched = Date.now(); }, true);
 function render() {
   applyLayout();
   renderTabs();
@@ -367,7 +369,10 @@ function render() {
       requestAnimationFrame(() => {
         fitTerm(ax);
         hq.ensure(ax.id, ax.term.cols, ax.term.rows); // start (or resume) claude when its tab is first shown
-        ax.term.focus();
+        // Notes sits beside the terminal: never pull the focus out of a note the manager is typing in
+        // (clicking a tab or a card focuses its terminal by itself)
+        const inNotes = document.activeElement && document.activeElement.closest('#notesCol');
+        if (!(inNotes && Date.now() - notesTouched < 3000)) ax.term.focus();
       });
     }
   }

@@ -79,17 +79,21 @@ const Notes = (() => {
     const sig = JSON.stringify([Object.entries(extra.views).map(([k, x]) => [k, x.label, x.badge ? x.badge() : '']), N.order.map((id) => [id, (N.notes.get(id) || {}).title]), [...N.notes.values()].filter((n) => n.archived).length]);
     if (sig === barSig) {
       for (const t of bar.querySelectorAll('.ntab')) t.classList.toggle('active', t.dataset.key === (view === 'note' ? N.active : view));
+      revealActive(bar.querySelector('.ntscroll'));
       return;
     }
     barSig = sig;
-    bar.replaceChildren();
+    // only the tabs scroll sideways; +, Archived and « stay pinned at the right, like the session tab bar
+    const keep = bar.querySelector('.ntscroll') ? bar.querySelector('.ntscroll').scrollLeft : 0;
+    const strip = el('div', 'ntscroll');
+    bar.replaceChildren(strip);
     for (const [key, x] of Object.entries(extra.views)) {
       const t = el('div', 'ntab pinned' + (view === key ? ' active' : '')); t.dataset.key = key;
       t.append(el('span', 'nm', x.label));
       if (x.badge && x.badge()) t.append(el('span', 'nbadge', x.badge()));
       t.title = x.title || '';
       t.onclick = () => setView(key);
-      bar.append(t);
+      strip.append(t);
     }
     for (const id of N.order) {
       const n = N.notes.get(id); if (!n) continue;
@@ -116,7 +120,7 @@ const Notes = (() => {
         }
         dragNote = null;
       };
-      bar.append(t);
+      strip.append(t);
     }
     const add = el('button', 'nadd', '+'); add.title = 'New note';
     add.onclick = async () => {
@@ -125,7 +129,7 @@ const Notes = (() => {
       const t = [...$n('#ntabs').querySelectorAll('.ntab')].find((x) => x.classList.contains('active'));
       if (t) renameNote(t, N.notes.get(r.id));
     };
-    bar.append(add, el('span', 'grow'));
+    bar.append(add);
     const arch = [...N.notes.values()].filter((n) => n.archived).sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0));
     const ab = el('button', 'narch', `Archived (${arch.length}) ▾`);
     ab.disabled = !arch.length;
@@ -137,6 +141,15 @@ const Notes = (() => {
     const hide = el('button', 'hide-col', '«'); hide.title = 'Hide notes (Ctrl+Alt+B; 📝 in the tab bar brings them back)';
     hide.onclick = () => toggleCol('notes', false);
     bar.append(hide);
+    strip.scrollLeft = keep;
+    revealActive(strip);
+  }
+  // scroll the tab strip (only the strip) so the active tab is fully visible
+  function revealActive(strip) {
+    const a = strip && strip.querySelector('.ntab.active'); if (!a) return;
+    const sr = strip.getBoundingClientRect(), ar = a.getBoundingClientRect();
+    if (ar.left < sr.left) strip.scrollLeft -= sr.left - ar.left;
+    else if (ar.right > sr.right) strip.scrollLeft += ar.right - sr.right;
   }
   function renameNote(t, n) {
     const nm = t.querySelector('.nm');
