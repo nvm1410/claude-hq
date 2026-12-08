@@ -183,19 +183,27 @@ Notifications never take the focus either; only your click on one brings the win
   project facts), rejects duplicates or wrong ones with a reason, and **flags** any lesson that changes the system
   (Claude HQ itself, permissions, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force
   rules, or overriding an earlier instruction of yours). A flagged lesson stays pending and shows at the top under
-  *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. Two
-  kinds are always yours: a merge proposal (it retires lessons already approved), which the lead can only flag, and
-  a lesson from your own 👍/👎, which the lead may approve or flag but never reject. Every
-  decision records who made it and when (*Approved by Team Lead · Dec 8 — note*), so you can undo it: **Retire** an
-  approved lesson, or **Bring back for review** a rejected one. You can still **Keep**, **Edit** or **Reject** any
-  pending lesson yourself, or write one. (A Team Lead conversation resumed from before 0.4.0 gets the two tools and
-  their descriptions, which carry the flag rule, but not the rule in its system prompt; *New conversation* gives it
-  that.) Approved lessons are added to every new session's system
-  prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read the current list
-  with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it sees newer
-  lessons). When the list passes 15, *Ask the Team Lead to merge duplicates* has it propose merged lessons, which replace
-  the old ones once you keep them. **Promote to CLAUDE.md** appends a lesson to `D:\Code\CLAUDE.md` (your first code
-  root), only when you click it and confirm.
+  *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. A
+  lesson from your own 👍/👎 the lead may approve or flag but never reject. Every approval records who made it and
+  when (*Approved by Team Lead · Dec 8 — note*); you can **Edit** or **Retire** any approved lesson. You can still
+  **Keep**, **Edit** or **Reject** any pending lesson yourself, or write one. **Reject and Retire delete a lesson**:
+  the Playbook keeps only pending and approved lessons (on the first start after this change the old rejected,
+  retired and merged ones were deleted, after a copy of the file was saved as `lessons.before-purge.json`). (A Team
+  Lead conversation resumed from before 0.4.0 gets the two tools and their descriptions, which carry the flag rule, but
+  not the rule in its system prompt; *New conversation* gives it that.) Approved lessons are added to every new
+  session's system prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read
+  the current list with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it
+  sees newer lessons).
+  **The Team Lead compacts the Playbook itself:** after every 10 approvals (merges do not count; the count is kept in
+  `lessons.json`), Claude HQ types one request into the Team Lead (starting it if needed). The lead groups lessons that
+  overlap and have the same scope and folder, proposes one merged lesson per group with `propose_lesson`
+  (`replaces` = the ids), and approves it with `lessons_decide`; approving deletes the replaced lessons, and the merged
+  lesson shows *Merged from n lessons* with their titles. A merge must keep every instruction of the lessons it
+  replaces (shorter wording is fine, dropping a rule is not) and never mixes scopes or folders: approving one is
+  refused unless every replaced lesson still exists, is approved and has the same scope and folder. *Ask the Team Lead
+  to merge now* (above the approved list) sends the same request at once and starts the count again.
+  **Promote to CLAUDE.md** appends a lesson to `D:\Code\CLAUDE.md` (your first code root), only when you click it and
+  confirm.
 - **Running** (the stopwatch icon, Ctrl+Shift+4; also *⏱ n running* in the board header, which opens it in the side
   panel): one list of everything that keeps running on its own outside a chat, so nothing is forgotten: Claude
   cloud routines, Netlify scheduled functions, cron and Windows scheduled tasks, VPS machines and the bots on them,
@@ -361,7 +369,7 @@ Each session is launched with:
 App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. Notes are plain `.md` files in
 `%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active
 note and cursor positions). A `.md` file you drop into that folder shows up as a note on the next start.
-Playbook lessons are in `%APPDATA%\Claude HQ\lessons.json` (all of them, with status and source), and the approved
+Playbook lessons are in `%APPDATA%\Claude HQ\lessons.json` (the pending and approved ones, and how many were approved since the last compaction), and the approved
 ones are mirrored to `playbook.md` in the same folder for reading. The Running register is `running.json` in the same
 folder (a damaged file is kept aside as `running.json.bad-<time>`, never silently replaced).
 
@@ -371,6 +379,7 @@ also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing:
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
 lead's screen, to `rcscreen.json`), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
+Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 
 **Testing without stealing the manager's focus** (since 0.5.1; the manager may be in a full-screen game):
 - A dev instance (`HQ_DEV=1`) is **never shown**: its window stays hidden, never takes the focus and pops no Windows

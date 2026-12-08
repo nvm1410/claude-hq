@@ -1,10 +1,11 @@
 /* Playbook: its own section in the side panel (the book icon), where proposed lessons wait for a decision.
-   Keep / edit / reject proposals; edit, retire or promote approved lessons. Only approved ones reach sessions. */
+   Keep / edit / reject proposals; edit, retire or promote approved lessons. Only approved ones reach sessions.
+   Reject and Retire delete a lesson (nothing rejected, retired or merged is kept). */
 (() => {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
   const SRC = { 'manager-up': '👍 your feedback', 'manager-down': '👎 your feedback', manager: 'you', 'self-review': 'worker self-review', 'lead-review': 'Team Lead review' };
-  let editing = null, confirmId = null, showOld = false, lastBox = null, adding = false;
+  let editing = null, confirmId = null, lastBox = null, adding = false;
   const open = new Set(); // lessons the manager unfolded; every lesson starts as one line
   // a lesson's short title: its own (sessions give one since 0.7.0), else its first words
   const titleOf = (l) => l.title || shortTitle(l.text);
@@ -16,6 +17,13 @@
 
   const all = () => (S && S.lessons) || [];
   const pending = () => all().filter((l) => l.status === 'proposed');
+  // Keep / Reject / Retire; main refuses to keep a merge whose lessons are gone or of another scope, and says why
+  async function decide(id, status, done) {
+    const r = await hq.lessonStatus(id, status);
+    if (r && r.ok === false) toast(r.error || 'That did not work.');
+    else if (done) toast(done);
+  }
+  const KEPT = 'Approved. New sessions and briefs will include it.';
 
   function folders(l) {
     const set = new Map();
@@ -59,9 +67,9 @@
     if (l.status === 'proposed' && l.flagged) { const f = el('span', 'chip flag', '⚑'); f.title = 'Flagged for you by ' + (l.flaggedBy || 'Team Lead'); head.append(f); }
     if (l.status === 'proposed') {
       const ok = el('button', 'lmini ok', '✓'); ok.title = 'Keep (approve)';
-      ok.onclick = async (ev) => { ev.stopPropagation(); await hq.lessonStatus(l.id, 'approved'); toast('Approved. New sessions and briefs will include it.'); };
-      const no = el('button', 'lmini no', '✕'); no.title = 'Reject';
-      no.onclick = (ev) => { ev.stopPropagation(); hq.lessonStatus(l.id, 'rejected'); };
+      ok.onclick = (ev) => { ev.stopPropagation(); decide(l.id, 'approved', KEPT); };
+      const no = el('button', 'lmini no', '✕'); no.title = 'Reject (deletes it)';
+      no.onclick = (ev) => { ev.stopPropagation(); decide(l.id, 'rejected'); };
       head.append(ok, no);
     }
     head.onclick = () => { if (open.has(l.id)) open.delete(l.id); else open.add(l.id); rerender(); };
@@ -75,24 +83,30 @@
     if (l.status === 'proposed' && l.flagged) meta.append(el('span', 'chip flag', '⚑ Flagged for you by ' + (l.flaggedBy || 'Team Lead')));
     c.append(meta);
     if (l.status === 'proposed' && l.flagged && l.flagNote) c.append(el('div', 'lwhy lflag', `${l.flaggedBy || 'Team Lead'}'s note: ${l.flagNote}`));
-    if (l.status !== 'proposed' && l.decidedBy) {
-      const verb = { approved: 'Approved', rejected: 'Rejected', retired: 'Retired', merged: 'Merged' }[l.status] || l.status;
-      const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `${verb} by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
+    if (l.status === 'approved' && l.decidedBy) {
+      const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `Approved by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
       c.append(d);
     }
     if (l.context) c.append(el('div', 'lwhy', 'On: ' + l.context));
     if (l.why) c.append(el('div', 'lwhy', 'Why: ' + l.why));
-    if (l.replaces && l.replaces.length) {
+    // a merge waiting for a decision names what it replaces; once approved, the replaced lessons are deleted and only
+    // their titles stay (mergedFrom)
+    if (l.status === 'proposed' && l.replaces && l.replaces.length) {
       const m = el('div', 'lwhy', 'Merges and replaces: ');
-      for (const id of l.replaces) { const r = all().find((x) => x.id === id); m.append(el('div', 'lrep', '• ' + (r ? r.text : id))); }
+      for (const id of l.replaces) { const r = all().find((x) => x.id === id); m.append(el('div', 'lrep', '• ' + (r ? r.text : id + ' (already deleted)'))); }
+      c.append(m);
+    }
+    if (l.mergedFrom && l.mergedFrom.length) {
+      const m = el('div', 'lwhy', `Merged from ${l.mergedFrom.length} lesson${l.mergedFrom.length > 1 ? 's' : ''}: `);
+      for (const t of l.mergedFrom) m.append(el('div', 'lrep', '• ' + t));
       c.append(m);
     }
     const act = el('div', 'lact');
     const B = (label, fn, cls) => { const b = el('button', cls || null, label); b.onclick = fn; act.append(b); return b; };
     if (l.status === 'proposed') {
-      B('✓ Keep', async () => { await hq.lessonStatus(l.id, 'approved'); toast('Approved. New sessions and briefs will include it.'); }, 'primary');
+      B('✓ Keep', () => decide(l.id, 'approved', KEPT), 'primary');
       B('Edit', () => { editing = l.id; rerender(); });
-      B('Reject', () => hq.lessonStatus(l.id, 'rejected'));
+      B('Reject', () => decide(l.id, 'rejected')).title = 'Deletes it';
     } else if (l.status === 'approved') {
       B('Edit', () => { editing = l.id; rerender(); });
       if (!l.promotedAt) {
@@ -102,10 +116,7 @@
           B('Cancel', () => { confirmId = null; rerender(); });
         } else B('Promote to CLAUDE.md', () => { confirmId = l.id; rerender(); });
       }
-      B('Retire', () => hq.lessonStatus(l.id, 'retired'));
-    } else {
-      act.append(el('span', 'lstate', { rejected: 'Rejected', retired: 'Retired', merged: 'Merged into another lesson' }[l.status] || l.status));
-      B('Bring back for review', () => hq.lessonStatus(l.id, 'proposed'));
+      B('Retire', () => decide(l.id, 'retired', 'Retired: the lesson is deleted.')).title = 'Deletes it';
     }
     c.append(act);
     return c;
@@ -120,7 +131,7 @@
     // the long explanation lives in a tooltip (ⓘ); the section itself stays one line per lesson
     const top = el('div', 'ltop');
     const info = el('span', 'linfo', 'ⓘ');
-    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and undo the lead\'s (Retire, or Bring back for review). Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
+    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and edit or retire any approved lesson. Reject and Retire delete a lesson.\n\nEvery ' + ((S && S.compactEvery) || 10) + ' approvals the Team Lead compacts the Playbook by itself: it merges overlapping lessons of the same scope and folder into one, keeping every instruction, and approves the merge; the lessons it replaces are deleted. Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
     const addB = el('button', adding ? null : 'primary', adding ? 'Cancel' : '+ Add lesson');
     addB.onclick = () => { adding = !adding; rerender(); };
     top.append(info, el('span', 'grow'), addB);
@@ -138,11 +149,13 @@
 
     const ap = all().filter((l) => l.status === 'approved');
     wrap.append(el('h3', null, `Approved (${ap.length})`));
-    if (ap.length > 15) {
+    if (ap.length > 1) {
+      // the Team Lead also does this by itself after every compactEvery approvals; this asks it now
       const b = el('div', 'lbanner');
-      b.append(document.createTextNode(`The list is getting long (${ap.length}). `));
-      const a = el('button', null, 'Ask the Team Lead to merge duplicates');
-      a.onclick = () => { hq.lessonAskMerge(); toast('Asked the Team Lead. Its merge proposals will appear above for you to keep or reject.'); };
+      const every = S.compactEvery || 10, since = S.lessonsSinceCompact || 0;
+      b.append(el('span', 'lbtext', `The Team Lead merges overlapping lessons by itself after every ${every} approvals (${since} so far).`));
+      const a = el('button', null, 'Ask the Team Lead to merge now');
+      a.onclick = () => { hq.lessonAskMerge(); toast('Asked the Team Lead. It merges overlapping lessons and approves the merges itself; the lessons it replaces are deleted.'); };
       b.append(a); wrap.append(b);
     }
     for (const l of ap.slice().reverse()) wrap.append(card(l));
@@ -161,13 +174,6 @@
     add.append(ta, row);
     if (adding) { top.after(add); setTimeout(() => ta.focus(), 0); }
 
-    const old = all().filter((l) => !['proposed', 'approved'].includes(l.status));
-    if (old.length) {
-      const h = el('h3', 'lold', `${showOld ? '▾' : '▸'} Rejected, retired and merged (${old.length})`);
-      h.onclick = () => { showOld = !showOld; rerender(); };
-      wrap.append(h);
-      if (showOld) for (const l of old.slice().reverse()) wrap.append(card(l));
-    }
     box.replaceChildren(wrap);
   }
   function rerender() { if (lastBox && panelShows('playbook')) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); render(lastBox); } }

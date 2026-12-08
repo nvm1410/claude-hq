@@ -1,11 +1,16 @@
 // Playbook: lessons the team learns from the manager's feedback and from its own reviews.
 // Stored in <userData>/lessons.json; approved ones are also mirrored to <userData>/playbook.md for reading.
 // Nothing applies on its own: a lesson reaches sessions only after the Team Lead (lessons_decide) or the manager approves it.
+// Only proposed and approved lessons are kept: rejecting or retiring a lesson deletes it, and approving a
+// merge deletes the lessons it replaces. Every COMPACT_EVERY approvals Claude HQ asks the Team Lead to compact the
+// Playbook (main.js, compactDue / compactSent); the lead merges overlapping lessons and approves the merges itself.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const STATUSES = ['proposed', 'approved', 'rejected', 'retired', 'merged'];
+const STATUSES = ['proposed', 'approved']; // what lessons.json keeps
+const DELETES = ['rejected', 'retired'];   // what setStatus accepts on top: both delete the lesson
+const COMPACT_EVERY = 10;                  // approvals between two automatic compaction requests to the Team Lead
 const PROMPT_CAP = 4000; // characters of lessons put into a system prompt or brief (they travel as process arguments)
 
 function norm(p) { return path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase(); }
@@ -40,10 +45,29 @@ const TITLE_SEED = {
 function createLessons(dataDir, log = () => {}) {
   const FILE = path.join(dataDir, 'lessons.json');
   const MD = path.join(dataDir, 'playbook.md');
-  let data = { lessons: [] };
-  try { data = Object.assign(data, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch {}
+  let data = { lessons: [], approvedSinceCompact: 0 };
+  let raw = null;
+  try { raw = fs.readFileSync(FILE, 'utf8'); data = Object.assign(data, JSON.parse(raw)); } catch {}
+  if (!Array.isArray(data.lessons)) data.lessons = [];
+  if (!Number.isFinite(data.approvedSinceCompact)) data.approvedSinceCompact = 0;
   let seeded = 0;
   for (const l of data.lessons) if (!l.title && TITLE_SEED[l.id]) { l.title = TITLE_SEED[l.id]; seeded++; }
+  // One-time purge: rejected, retired and merged lessons used to be kept; now they are deleted. The file as it
+  // was is copied to lessons.before-purge.json first (only if that copy does not exist yet), and nothing is purged
+  // unless the copy is there.
+  let purged = 0;
+  const old = data.lessons.filter(l => !STATUSES.includes(l.status));
+  if (old.length && raw != null) {
+    const BACKUP = path.join(dataDir, 'lessons.before-purge.json');
+    try { if (!fs.existsSync(BACKUP)) fs.writeFileSync(BACKUP, raw); } catch (e) { log('lessons backup', e.message); }
+    if (fs.existsSync(BACKUP)) {
+      data.lessons = data.lessons.filter(l => STATUSES.includes(l.status));
+      purged = old.length;
+    }
+  }
+  // approved merges no longer point at the lessons they replaced (those are gone)
+  let cleared = 0;
+  for (const l of data.lessons) if (l.status === 'approved' && l.replaces && l.replaces.length) { l.replaces = []; cleared++; }
 
   function save() {
     try {
@@ -58,6 +82,25 @@ function createLessons(dataDir, log = () => {}) {
   }
   function day(t) { return t ? new Date(t).toISOString().slice(0, 10) : '?'; }
   function byId(id) { return data.lessons.find(l => l.id === id); }
+  function sameScope(a, b) { return a.scope === b.scope && (a.scope === 'all' || (!!a.folder && !!b.folder && norm(a.folder) === norm(b.folder))); }
+  function scopeText(l) { return l.scope === 'all' ? 'all sessions' : 'only project ' + l.folder; }
+  // A merge may only replace lessons that are still there and approved, all with the merge's own scope and folder.
+  // Throws a message the Team Lead (or the manager's toast) can act on.
+  function checkMerge(l, ids) {
+    const gone = ids.filter(id => !byId(id));
+    const what = `Lesson${gone.length > 1 ? 's' : ''} ${gone.join(', ')} ${gone.length > 1 ? 'do' : 'does'} not exist (any more): deleted, merged into another lesson, or a wrong id.`;
+    if (gone.length && l.id) throw new Error(`This merge can no longer be approved. ${what} Reject it; if the merge is still needed, propose a new one from the current lessons (lessons_read).`);
+    if (gone.length) throw new Error(`${what} Call lessons_read for the current ids.`);
+    const notAp = ids.map(byId).filter(r => r.status !== 'approved');
+    if (notAp.length) throw new Error(`A merge can only replace approved lessons; ${notAp.map(r => r.id + ' is ' + r.status).join(', ')}.`);
+    const other = ids.map(byId).filter(r => !sameScope(r, l));
+    if (other.length) throw new Error(`A merge must keep one scope and folder: this one is for ${scopeText(l)}, but ${other.map(r => r.id + ' is for ' + scopeText(r)).join('; ')}. Merge only lessons with the same scope and folder.`);
+  }
+  // the Playbook keeps proposed and approved lessons only: a rejected or retired one is deleted
+  function remove(l, why) {
+    data.lessons = data.lessons.filter(x => x !== l);
+    log('lesson deleted', l.id, why);
+  }
 
   function propose(p) {
     const text = String(p.text || '').trim().replace(/\s+/g, ' ');
@@ -66,9 +109,11 @@ function createLessons(dataDir, log = () => {}) {
     const scope = p.scope === 'project' ? 'project' : 'all';
     if (scope === 'project' && !p.folder) throw new Error('A project lesson needs a folder.');
     const folder = scope === 'project' ? path.resolve(p.folder) : null;
-    const same = data.lessons.find(l => (l.status === 'proposed' || l.status === 'approved') && l.text.toLowerCase() === text.toLowerCase() && l.scope === scope && (l.folder || '') === (folder || ''));
+    const replaces = Array.isArray(p.replaces) ? [...new Set(p.replaces.map(id => String(id || '').trim()).filter(Boolean))] : [];
+    if (replaces.length) checkMerge({ scope, folder }, replaces);
+    // a merge may keep the exact wording of one of the lessons it replaces
+    const same = data.lessons.find(l => l.text.toLowerCase() === text.toLowerCase() && sameScope(l, { scope, folder }) && !replaces.includes(l.id));
     if (same) return { lesson: same, duplicate: true };
-    const replaces = Array.isArray(p.replaces) ? p.replaces.filter(id => byId(id)) : [];
     const lesson = {
       id: 'L' + crypto.randomBytes(3).toString('hex'),
       title: cleanTitle(p.title) || autoTitle(text),
@@ -79,6 +124,9 @@ function createLessons(dataDir, log = () => {}) {
       replaces, createdAt: Date.now(), decidedAt: p.approved ? Date.now() : null,
     };
     data.lessons.push(lesson);
+    if (lesson.status === 'approved') {
+      if (replaces.length) applyMerge(lesson); else data.approvedSinceCompact++;
+    }
     save();
     return { lesson, duplicate: false };
   }
@@ -91,16 +139,33 @@ function createLessons(dataDir, log = () => {}) {
     l.editedAt = Date.now();
     save(); return l;
   }
-  // who decides: 'manager' (the Playbook buttons) or 'Team Lead' (lessons_decide); kept on the lesson so the
-  // manager can see and undo the lead's decisions
+  // an approved merge deletes the lessons it replaces (checkMerge has run) and keeps only their titles, for the Playbook
+  function applyMerge(l) {
+    const reps = (l.replaces || []).map(byId).filter(Boolean);
+    l.mergedFrom = reps.map(r => r.title || autoTitle(r.text));
+    for (const r of reps) remove(r, 'merged into ' + l.id);
+    l.replaces = [];
+  }
+  // who decides: 'manager' (the Playbook buttons) or 'Team Lead' (lessons_decide); kept on an approved lesson so the
+  // manager can see the lead's decisions. 'rejected' and 'retired' delete the lesson; approving a merge deletes the
+  // lessons it replaces, and throws (nothing changes) if they are gone, not approved, or of another scope or folder.
+  // Returns the lesson (also a deleted one), or null for an unknown id or status.
   function setStatus(id, status, by = 'manager', note = '') {
-    const l = byId(id); if (!l || !STATUSES.includes(status)) return null;
+    const l = byId(id); if (!l || !(STATUSES.includes(status) || DELETES.includes(status))) return null;
+    note = String(note || '').trim().slice(0, 600);
+    if (DELETES.includes(status)) {
+      remove(l, `${status} by ${by}${note ? ': ' + note : ''}`);
+      save(); return Object.assign(l, { status, decidedBy: by, decidedAt: Date.now(), decisionNote: note });
+    }
+    const merge = status === 'approved' && l.status !== 'approved' && (l.replaces || []).length > 0;
+    if (merge) checkMerge(l, l.replaces);
+    const newlyApproved = status === 'approved' && l.status !== 'approved';
     l.status = status; l.decidedAt = Date.now();
     l.decidedBy = status === 'proposed' ? null : by;
-    l.decisionNote = status === 'proposed' ? '' : String(note || '').trim().slice(0, 600);
+    l.decisionNote = status === 'proposed' ? '' : note;
     l.flagged = false; // any decision (or bringing it back) clears a flag; flagNote stays for the record
-    // approving a merge retires the lessons it replaces
-    if (status === 'approved') for (const rid of l.replaces || []) { const r = byId(rid); if (r && r.status === 'approved') { r.status = 'merged'; r.mergedInto = l.id; r.decidedAt = Date.now(); } }
+    if (merge) applyMerge(l);
+    else if (newlyApproved) data.approvedSinceCompact++;
     save(); return l;
   }
 
@@ -121,11 +186,7 @@ function createLessons(dataDir, log = () => {}) {
       if (/^manager/.test(l.source)) throw new Error("This lesson came from the manager's own 👍/👎 feedback: approve it or flag it, do not reject it.");
       return setStatus(id, 'rejected', by, note);
     }
-    if (decision === 'approve') {
-      // a merge retires lessons that are already approved, so it overrides earlier decisions: the manager's call
-      if ((l.replaces || []).some(rid => byId(rid))) throw new Error(`Lesson ${id} merges and replaces approved lessons (${l.replaces.join(', ')}). Flag it for the manager instead of approving it.`);
-      return setStatus(id, 'approved', by, note);
-    }
+    if (decision === 'approve') return setStatus(id, 'approved', by, note); // a merge is checked there (checkMerge)
     throw new Error('decision must be approve, reject or flag.');
   }
   function pendingText() {
@@ -137,7 +198,7 @@ function createLessons(dataDir, log = () => {}) {
       `  why: ${l.why || '(none given)'}`,
       `  from: ${src(l)}, ${day(l.createdAt)}`,
       l.context ? `  on: ${l.context}` : '',
-      l.replaces && l.replaces.length ? `  replaces: ${l.replaces.join(', ')}` : '',
+      l.replaces && l.replaces.length ? `  merge, replaces: ${l.replaces.map(r => byId(r) ? r : r + ' (gone)').join(', ')}` : '',
       l.flagged ? `  FLAGGED for the manager by ${l.flaggedBy}: ${l.flagNote} (only the manager decides it)` : '',
     ].filter(Boolean).join('\n');
     const open = p.filter(l => !l.flagged), fl = p.filter(l => l.flagged);
@@ -182,7 +243,7 @@ function createLessons(dataDir, log = () => {}) {
     s += tab.role === 'lead'
       ? `\n\nProposed and waiting for a decision: ${pending} (they do not apply until approved). List them with lessons_pending and decide with lessons_decide.`
       : `\n\nProposed and waiting for approval: ${pending} (they do not apply until the Team Lead or the manager approves them).`;
-    if (tab.role === 'lead' && list.length > 15) s += `\n\nThe Playbook has ${list.length} approved lessons. Offer the manager to merge duplicates: find overlapping lessons and propose one merged lesson per group with propose_lesson, passing replaces = the ids it replaces. The manager approves each merge.`;
+    if (tab.role === 'lead') s += `\n\n${MERGE_RULE}`;
     return s;
   }
 
@@ -200,11 +261,23 @@ function createLessons(dataDir, log = () => {}) {
     return file;
   }
 
-  if (seeded) { save(); log('lessons: wrote short titles for', seeded, 'lessons'); }
+  if (seeded || purged || cleared) save();
+  if (seeded) log('lessons: wrote short titles for', seeded, 'lessons');
+  if (purged) log('lessons: deleted', purged, 'rejected, retired or merged lessons (copy kept in lessons.before-purge.json)');
 
   function snapshot() { return data.lessons; }
   function pendingCount() { return data.lessons.filter(l => l.status === 'proposed').length; }
-  return { propose, update, setStatus, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel, file: FILE, md: MD };
+  // automatic compaction: due once COMPACT_EVERY lessons were approved since the last request; compactSent resets it
+  function sinceCompact() { return data.approvedSinceCompact; }
+  function compactDue() { return data.approvedSinceCompact >= COMPACT_EVERY; }
+  function compactSent() { data.approvedSinceCompact = 0; data.compactAskedAt = Date.now(); save(); }
+  function approvedCount() { return data.lessons.filter(l => l.status === 'approved').length; }
+  return { propose, update, setStatus, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
+    sinceCompact, compactDue, compactSent, approvedCount, file: FILE, md: MD };
 }
 
-module.exports = { createLessons };
+// How the Team Lead merges lessons (lessons_read, the compaction request, its system prompt). Self-contained, so a lead
+// resumed from an older conversation (whose prompt said to flag merges) still gets the current rule.
+const MERGE_RULE = 'Merging lessons: you compact the Playbook yourself (Claude HQ asks you after every ' + COMPACT_EVERY + ' approvals, or the manager asks). Group lessons that overlap AND have the same scope and folder (never mix scopes or folders in one merge). For each group, propose ONE merged lesson with propose_lesson (same scope and folder, replaces = the ids of the group), then approve it yourself with lessons_decide; approving deletes the lessons it replaces. A merge must keep every instruction from the lessons it replaces: shorter wording is fine, dropping a rule is not. Leave lessons that do not overlap alone.';
+
+module.exports = { createLessons, COMPACT_EVERY, MERGE_RULE };

@@ -13,7 +13,7 @@ const pty = require('@lydell/node-pty');
 const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const { createNotes } = require('./notes');
-const { createLessons } = require('./lessons');
+const { createLessons, COMPACT_EVERY, MERGE_RULE } = require('./lessons');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
@@ -119,7 +119,7 @@ function publicState() {
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared })),
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
-    lessons: lessons.snapshot(), promoteFile: promoteFile(),
+    lessons: lessons.snapshot(), lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: remote.snapshot(),
@@ -646,7 +646,7 @@ const T = {
       scope: { type: 'string', enum: ['all', 'project'], description: '"all" if every session should follow it; "project" if it only concerns one project folder.' },
       folder: { type: 'string', description: 'For scope "project": the project folder (default: your own folder).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
-      replaces: { type: 'array', items: { type: 'string' }, description: 'When merging duplicates: the ids (from lessons_read) of the approved lessons this one replaces.' },
+      replaces: { type: 'array', items: { type: 'string' }, description: 'When merging overlapping lessons: the ids (from lessons_read) of the approved lessons this one replaces. They must all have the same scope and folder as this lesson, and the merged lesson must keep every instruction they give. Once the merge is approved they are deleted.' },
     }, required: ['title', 'lesson', 'scope'] },
   },
 };
@@ -690,7 +690,7 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: {} },
   },
   lessons_decide: {
-    description: 'Decide on a proposed lesson. approve: it applies to new sessions and briefs. reject: it is dropped (give the reason, e.g. a duplicate of [id], or wrong). flag: it stays pending and is shown to the manager at the top of the Playbook with your note; use it for any lesson that changes the system (Claude HQ itself, permissions or what sessions may do, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force rules) or overrides an earlier instruction from the manager. Your decision is recorded as "by Team Lead" and the manager can undo it.',
+    description: 'Decide on a proposed lesson. approve: it applies to new sessions and briefs; approving a merge (a lesson with replaces) deletes the lessons it replaces, and is refused unless they all still exist, are approved and have the same scope and folder as the merge. reject: it is deleted (give the reason, e.g. a duplicate of [id], or wrong). flag: it stays pending and is shown to the manager at the top of the Playbook with your note; use it for any lesson that changes the system (Claude HQ itself, permissions or what sessions may do, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force rules) or overrides an earlier instruction from the manager. Merges that compact the Playbook you approve yourself (no flag needed). Your approvals are recorded as "by Team Lead"; the manager can edit or retire any approved lesson.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'The lesson id from lessons_pending, e.g. L1a2b3c.' },
       decision: { type: 'string', enum: ['approve', 'reject', 'flag'] },
@@ -885,9 +885,10 @@ async function callTool(tab, name, a = {}) {
       const l = lessons.decide(String(a.id || '').trim(), d, 'Team Lead', a.note);
       changed();
       log('lesson decided', l.id, d, 'by Team Lead');
-      return d === 'flag'
-        ? `Flagged ${l.id} for the manager. It stays pending and shows at the top of the Playbook with your note.`
-        : `${d === 'approve' ? 'Approved' : 'Rejected'} ${l.id} (recorded as decided by Team Lead; the manager can undo it in the Playbook).`;
+      maybeCompact();
+      if (d === 'flag') return `Flagged ${l.id} for the manager. It stays pending and shows at the top of the Playbook with your note.`;
+      if (d === 'reject') return `Rejected ${l.id}: it is deleted from the Playbook.`;
+      return `Approved ${l.id} (recorded as approved by Team Lead; the manager can edit or retire it in the Playbook).${l.mergedFrom && l.mergedFrom.length ? ` It replaces ${l.mergedFrom.length} lesson${l.mergedFrom.length > 1 ? 's' : ''}, now deleted.` : ''}`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -1246,11 +1247,21 @@ ipcMain.handle('lessons:propose', (_e, p) => {
   try {
     const r = lessons.propose({ text: p.text, scope: p.scope, folder: p.folder, source: p.source || 'manager', from: p.from, context: p.context, approved: !!p.approved });
     changed();
+    maybeCompact();
     return { ok: true, id: r.lesson.id, duplicate: r.duplicate };
   } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('lessons:update', (_e, id, patch) => { lessons.update(id, patch || {}); changed(); return true; });
-ipcMain.handle('lessons:status', (_e, id, status) => { lessons.setStatus(id, status, 'manager'); changed(); return true; });
+// Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
+ipcMain.handle('lessons:status', (_e, id, status) => {
+  try {
+    const l = lessons.setStatus(id, status, 'manager');
+    changed();
+    if (l) log('lesson decided', l.id, status, 'by manager');
+    maybeCompact();
+    return { ok: !!l, error: l ? '' : 'That lesson is gone.' };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
 ipcMain.handle('lessons:promote', (_e, id) => {
   try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -1269,11 +1280,26 @@ ipcMain.on('running:ask', (_e, id) => {
   const msg = `Please check the real current state of ${what} (call running_list to see ${x ? 'its' : 'their'} details: where it runs and how to check it). Check READ-ONLY: do not pause, stop, start, trigger, deploy or change anything. Then update the register with running_upsert (status running / paused / stopped / cancelled, or unknown if it cannot be checked, with the reason and what you saw), and give me a short plain report.`;
   const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, msg);
 });
-ipcMain.on('lessons:askMerge', () => {
+// Compacting the Playbook: the Team Lead merges overlapping lessons and approves the merges itself. Asked automatically
+// once COMPACT_EVERY lessons were approved since the last request (merges do not count), or by the Playbook's button.
+// The counter resets when the request is queued; sendText starts the lead if needed and types it once the lead is ready.
+function compactRequest(auto) {
+  const n = lessons.approvedCount();
+  const why = auto
+    ? `[Claude HQ, automatic] ${COMPACT_EVERY} lessons have been approved since the Playbook was last compacted (${n} approved in all).`
+    : `The Playbook has ${n} approved lessons.`;
+  return `${why} Please compact it now: call lessons_read, then follow this rule. ${MERGE_RULE} If nothing overlaps, change nothing. Then tell the manager in one or two plain lines what you merged.`;
+}
+function askCompact(auto) {
   ensureLead();
-  const n = lessons.snapshot().filter(l => l.status === 'approved').length;
-  sendText(leadTab(), `The Playbook has ${n} approved lessons. Please call lessons_read, find duplicates or overlapping lessons, and propose one merged lesson per group with propose_lesson (replaces = the ids it replaces). I will approve the merges in the Playbook.`);
-});
+  const lead = leadTab(); if (!lead) return;
+  lessons.compactSent();
+  log('lessons compact request', auto ? 'automatic' : 'from the Playbook button', 'approved', lessons.approvedCount());
+  sendText(lead, compactRequest(auto));
+  changed();
+}
+function maybeCompact() { if (lessons.compactDue()) askCompact(true); }
+ipcMain.on('lessons:askMerge', () => askCompact(false));
 // Keys, from the Keys section. A value comes in only when the manager types one (add / replace), and goes out to the
 // page only for Reveal (one key, on the manager's click). Copy never sends it to the page: main puts it on the
 // clipboard (kept out of clipboard history) and empties the clipboard after ~30 s if it still holds that value.
