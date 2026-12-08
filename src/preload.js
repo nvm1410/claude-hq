@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('hq', {
   clipRead: () => ipcRenderer.invoke('clip:read'),
   clipHasImage: () => ipcRenderer.invoke('clip:hasImage'),
   clipWrite: (t) => ipcRenderer.send('clip:write', t),
+  savePastedImage: (bytes, mime) => ipcRenderer.invoke('paste:image', bytes, mime),
   devtools: () => ipcRenderer.send('devtools'),
   // notes
   notesInit: () => ipcRenderer.invoke('notes:init'),

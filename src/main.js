@@ -3,7 +3,7 @@
 // (your logged-in subscription), a local MCP server the sessions use to talk to the board and
 // to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -31,7 +31,6 @@ const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
 const notes = createNotes(DATA, log);
 const lessons = createLessons(DATA, log);
-const NOTES_TAB = 'notes'; // the pinned Notes tab's id in activeTabId (it is not a session)
 
 // ---------------------------------------------------------------- state
 function defaultRoot() {
@@ -47,7 +46,7 @@ function defaultState() {
     activeTabId: null,
     board: {},
     window: { width: 1500, height: 920 },
-    layout: { sidebar: 270, board: 380 },
+    layout: { sidebar: 270, notes: 380, board: 380, sideHidden: false, notesHidden: false },
     secret: crypto.randomBytes(18).toString('hex'),
   };
 }
@@ -127,7 +126,7 @@ function notify(title, body, tabId) {
   n.show();
 }
 function activate(tabId) {
-  if (tabId !== NOTES_TAB && !tabById(tabId)) return;
+  if (!tabById(tabId)) return; // Notes is a column now, never the active tab
   state.activeTabId = tabId;
   changed();
 }
@@ -777,6 +776,27 @@ ipcMain.handle('clip:hasImage', async () => {
   try { return (await clipboard.read()).some(it => (it.types || []).some(t => /^image\//.test(t))); } catch { return false; }
 });
 ipcMain.on('clip:write', (_e, t) => clipboard.writeText(t));
+// An image pasted into a text box (the Ask box, feedback, Playbook) is saved here and its path is typed in,
+// so the Team Lead or a session gets a file it can open. Old pastes are pruned after 30 days.
+const TEMP = path.join(DATA, 'temp');
+ipcMain.handle('paste:image', (_e, bytes, mime) => {
+  try {
+    fs.mkdirSync(TEMP, { recursive: true });
+    const buf = Buffer.from(bytes);
+    const img = nativeImage.createFromBuffer(buf);
+    const png = !img.isEmpty();
+    const ext = png ? 'png' : (String(mime || '').split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'bin';
+    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${crypto.randomBytes(2).toString('hex')}`;
+    const file = path.join(TEMP, `pasted-${stamp}.${ext}`);
+    fs.writeFileSync(file, png ? img.toPNG() : buf);
+    log('pasted image saved', file);
+    return file;
+  } catch (e) { log('paste:image failed', e.message); return null; }
+});
+function pruneTemp() {
+  try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
+}
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
 
 // Playbook. Promote appends to <first code root>\CLAUDE.md (D:\Code\CLAUDE.md), and only on the manager's click.
@@ -877,7 +897,7 @@ function devControl() {
       }
       try { dbg.detach(); } catch {}
     }
-    if (c.type === 'activate') { if (c.tab === NOTES_TAB) activate(NOTES_TAB); else { const t = findTab(c.tab); if (t) activate(t.id); } }
+    if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
     if (c.type === 'quit') app.quit();
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
@@ -918,7 +938,8 @@ app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
     port = server.address().port;
     ensureLead();
-    if (!state.activeTabId || (state.activeTabId !== NOTES_TAB && !tabById(state.activeTabId))) state.activeTabId = state.tabs[0].id;
+    if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
+    pruneTemp();
     saveNow();
     createWindow();
     devControl();

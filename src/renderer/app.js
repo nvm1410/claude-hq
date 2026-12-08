@@ -9,7 +9,6 @@ const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) 
 addEventListener('error', (e) => { (window.__errs = window.__errs || []).push(String((e.error && e.error.stack) || e.message)); });
 addEventListener('unhandledrejection', (e) => { (window.__errs = window.__errs || []).push(String((e.reason && e.reason.stack) || e.reason)); });
 let S = null;            // state from main
-const NOTES = 'notes';   // id of the pinned Notes tab (not a session)
 const terms = new Map(); // tabId -> { term, fit, el }
 const kids = new Map();  // dir -> children (cache)
 let expanded = new Set();
@@ -33,40 +32,81 @@ let selected = null;
 })();
 
 // ------------------------------------------------------------ layout + splitters
-// The saved panel widths are what the manager chose; on a smaller window they are squeezed for display only (never
-// saved): the folder tree shrinks first, then the board, and when even that leaves the terminal too narrow, the tree
-// folds away behind the folder button in the tab bar and opens over the terminal when needed.
-const MIN_SIDE = 160, MIN_BOARD = 260;
-let sideOpen = false;
+// Four columns: Folders | Notes | Claude sessions | Board. LAY is the renderer's own copy of the saved layout (widths
+// the manager dragged to, and which columns they hid with 📁 / 📝, Ctrl+B / Ctrl+Alt+B); state pushes from main
+// never overwrite it, so a push in the middle of a drag cannot make a column jump.
+// On a smaller window the widths are squeezed for display only (never saved): Notes shrinks first, then the folder
+// tree, then the board; when even that leaves the terminal too narrow, Notes and then the tree fold away behind
+// their toggle buttons and open over the terminal when clicked.
+const MIN_SIDE = 160, MIN_NOTES = 260, MIN_BOARD = 260;
+let LAY = null;
+const open = { side: false, notes: false };    // a folded column shown over the terminal
+const folded = { side: false, notes: false };  // folded because the window is too narrow (display only)
 function applyLayout() {
-  const W = innerWidth, want = { sw: S.layout.sidebar || 270, bw: S.layout.board || 380 };
-  const MIN_CENTER = Math.max(420, Math.round(W * 0.42)); // the terminal keeps at least ~55 columns
-  let sw = want.sw, bw = want.bw, over = sw + bw + 8 + MIN_CENTER - W;
-  if (over > 0) { const d = Math.min(over, Math.max(0, sw - MIN_SIDE)); sw -= d; over -= d; }
-  if (over > 0) { const d = Math.min(over, Math.max(0, bw - MIN_BOARD)); bw -= d; over -= d; }
-  const collapsed = over > 0;
-  if (collapsed) { sw = 0; bw = Math.max(220, Math.min(want.bw, W - 4 - MIN_CENTER)); }
-  else sideOpen = false;
-  document.body.classList.toggle('side-collapsed', collapsed);
-  document.body.classList.toggle('side-open', collapsed && sideOpen);
+  if (!LAY) LAY = Object.assign({ sidebar: 270, notes: 380, board: 380, sideHidden: false, notesHidden: false }, S.layout || {});
+  const W = innerWidth;
+  const MIN_CENTER = Math.max(420, Math.round(W * 0.3)); // the terminal keeps at least ~55 columns
+  let sw = LAY.sideHidden ? 0 : LAY.sidebar, nw = LAY.notesHidden ? 0 : LAY.notes, bw = LAY.board;
+  let over = sw + nw + bw + 4 + (sw ? 4 : 0) + (nw ? 4 : 0) + MIN_CENTER - W;
+  const shrink = (v, min) => { const d = Math.max(0, Math.min(over, v - min)); over -= d; return v - d; };
+  if (over > 0 && nw) nw = shrink(nw, MIN_NOTES);
+  if (over > 0 && sw) sw = shrink(sw, MIN_SIDE);
+  if (over > 0) bw = shrink(bw, MIN_BOARD);
+  folded.notes = over > 0 && nw > 0; if (folded.notes) { over -= nw + 4; nw = 0; }
+  folded.side = over > 0 && sw > 0; if (folded.side) { over -= sw + 4; sw = 0; }
+  if (over > 0) bw = Math.max(220, bw - over);
+  for (const k of ['side', 'notes']) if (!folded[k]) open[k] = false;
+  const b = document.body.classList;
+  b.toggle('side-hidden', !!LAY.sideHidden); b.toggle('notes-hidden', !!LAY.notesHidden);
+  b.toggle('side-collapsed', folded.side); b.toggle('side-open', folded.side && open.side);
+  b.toggle('notes-collapsed', folded.notes); b.toggle('notes-open', folded.notes && open.notes);
   const st = document.documentElement.style;
-  st.setProperty('--sw', sw + 'px');
-  st.setProperty('--s1', collapsed ? '0px' : '4px');
+  st.setProperty('--sw', sw + 'px'); st.setProperty('--s1', sw ? '4px' : '0px');
+  st.setProperty('--nw', nw + 'px'); st.setProperty('--s2', nw ? '4px' : '0px');
   st.setProperty('--bw', bw + 'px');
+  $('#sideToggle').classList.toggle('on', colVisible('side'));
+  $('#notesToggle').classList.toggle('on', colVisible('notes'));
+  if (window.Notes) Notes.show(colVisible('notes'));
+  notesBadge();
 }
-function toggleSide(open) { sideOpen = open == null ? !sideOpen : open; applyLayout(); }
-$('#sideToggle').onclick = (e) => { e.stopPropagation(); toggleSide(); };
-addEventListener('mousedown', (e) => { if (sideOpen && !e.target.closest('#side, #sideToggle, #menu')) toggleSide(false); });
+const colVisible = (k) => !LAY[k === 'side' ? 'sideHidden' : 'notesHidden'] && (!folded[k] || open[k]);
+function saveLayout() { hq.setUi({ layout: LAY }); }
+// 📁 / 📝 and Ctrl+B / Ctrl+Alt+B: hide or show a column (remembered). A column folded by a narrow window opens
+// over the terminal instead.
+function toggleCol(k, want) {
+  const key = k === 'side' ? 'sideHidden' : 'notesHidden';
+  const show = want == null ? !colVisible(k) : want;
+  const col = k === 'side' ? $('#side') : $('#notesCol');
+  const hadFocus = col.contains(document.activeElement);
+  if (show) { if (LAY[key]) { LAY[key] = false; saveLayout(); } applyLayout(); if (folded[k]) { open[k] = true; applyLayout(); } }
+  else if (folded[k]) { open[k] = false; applyLayout(); }
+  else { LAY[key] = true; saveLayout(); applyLayout(); }
+  if (!show && hadFocus) focusTerm(S.activeTabId);
+  fitActive();
+}
+function closeOverlays() { if (open.side || open.notes) { open.side = open.notes = false; applyLayout(); } }
+// open Notes (and optionally one of its views, e.g. the Playbook), un-hiding the column if needed
+function showNotes(viewKey) { toggleCol('notes', true); if (viewKey && window.Notes) Notes.setView(viewKey); }
+$('#sideToggle').onclick = (e) => { e.stopPropagation(); toggleCol('side'); };
+$('#notesToggle').onclick = (e) => { e.stopPropagation(); toggleCol('notes'); if (colVisible('notes') && window.Notes) Notes.focus(); };
+$('#sideHide').onclick = () => toggleCol('side', false);
+addEventListener('mousedown', (e) => {
+  if (open.side && !e.target.closest('#side, #sideToggle, #menu')) { open.side = false; applyLayout(); }
+  if (open.notes && !e.target.closest('#notesCol, #notesToggle, #menu, #toast, #capture, .modal-back')) { open.notes = false; applyLayout(); }
+});
 document.querySelectorAll('.split').forEach((sp) => {
   sp.addEventListener('mousedown', (e) => {
     e.preventDefault(); sp.classList.add('drag');
-    const which = sp.dataset.split;
+    const which = sp.dataset.split, x0 = e.clientX;
+    const w0 = ({ sidebar: $('#side'), notes: $('#notesCol'), board: $('#board') })[which].getBoundingClientRect().width;
     const move = (ev) => {
-      if (which === 'sidebar') S.layout.sidebar = Math.max(160, Math.min(600, ev.clientX));
-      else S.layout.board = Math.max(240, Math.min(760, window.innerWidth - ev.clientX));
+      const d = ev.clientX - x0;
+      if (which === 'sidebar') LAY.sidebar = Math.round(Math.max(MIN_SIDE, Math.min(600, w0 + d)));
+      else if (which === 'notes') LAY.notes = Math.round(Math.max(MIN_NOTES, Math.min(1400, w0 + d)));
+      else LAY.board = Math.round(Math.max(240, Math.min(760, w0 - d)));
       applyLayout(); fitActive();
     };
-    const up = () => { sp.classList.remove('drag'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); hq.setUi({ layout: S.layout }); };
+    const up = () => { sp.classList.remove('drag'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); saveLayout(); };
     addEventListener('mousemove', move); addEventListener('mouseup', up);
   });
 });
@@ -124,7 +164,7 @@ tree.addEventListener('click', async (e) => {
 });
 tree.addEventListener('dblclick', (e) => {
   const row = e.target.closest('.node'); if (!row) return;
-  if (row.dataset.dir) toggleSide(false);
+  if (row.dataset.dir) closeOverlays();
   if (row.dataset.dir) newSession(row.dataset.path); else hq.openPath(row.dataset.path);
 });
 tree.addEventListener('dragstart', (e) => {
@@ -169,7 +209,7 @@ addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(
 addEventListener('blur', hideMenu);
 
 async function newSession(cwd) {
-  if (sideOpen) toggleSide(false);
+  closeOverlays();
   const id = await hq.newTab(cwd || selected || S.roots[0]);
   setTimeout(() => focusTerm(id), 50);
 }
@@ -279,6 +319,9 @@ function fitActive() {
 function focusTerm(id) { const x = terms.get(id); if (x) x.term.focus(); }
 
 function appShortcut(e) {
+  // Ctrl+B shows / hides the folders, like VS Code (in a note, Ctrl+B is still bold: the editor handles it first)
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') { toggleCol('side'); return true; }
+  if (e.ctrlKey && !e.shiftKey && e.altKey && e.code === 'KeyB') { toggleCol('notes'); if (colVisible('notes') && window.Notes) Notes.focus(); return true; }
   if (e.ctrlKey && e.key === 'Tab') { cycle(e.shiftKey ? -1 : 1); return true; }
   // Ctrl+Shift so Claude keeps its own Ctrl+W / Ctrl+T in the prompt
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { newSession(selected); return true; }
@@ -289,18 +332,11 @@ function appShortcut(e) {
   return false;
 }
 addEventListener('keydown', (e) => { if (!e.target.closest('.xterm') && appShortcut(e)) e.preventDefault(); });
-// tab order as shown: ★ Team Lead, then the pinned Notes tab, then the sessions
-function tabOrder() {
-  const ids = S.tabs.map((t) => t.id);
-  const li = S.tabs.findIndex((t) => t.role === 'lead');
-  ids.splice(li + 1, 0, NOTES);
-  return ids;
-}
 function cycle(d) {
-  const ids = tabOrder();
+  const ids = S.tabs.map((t) => t.id);
   const i = ids.indexOf(S.activeTabId);
   const id = ids[(i + d + ids.length) % ids.length];
-  if (id) { hq.activate(id); if (id !== NOTES) setTimeout(() => focusTerm(id), 30); }
+  if (id) { hq.activate(id); setTimeout(() => focusTerm(id), 30); }
 }
 function closeTab(id) {
   const t = S.tabs.find((x) => x.id === id); if (!t) return;
@@ -315,18 +351,18 @@ let lastActive = null;
 function render() {
   applyLayout();
   renderTabs();
+  notesBadge();
   for (const t of S.tabs) ensureTerm(t.id);
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
-  if (window.Notes) { Notes.show(S.activeTabId === NOTES); Notes.refresh(); }
+  if (window.Notes) Notes.refresh();
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
   else if (empty) empty.remove();
   const ax = terms.get(S.activeTabId);
   if (S.activeTabId && (S.activeTabId !== lastActive || (ax && !ax.ensured))) {
     lastActive = S.activeTabId;
-    if (!ax) { if (S.activeTabId === NOTES && window.Notes) Notes.focus(); }
-    else {
+    if (ax) {
       ax.ensured = true; // tied to this terminal: a closed and reopened tab gets a new one and is started again
       requestAnimationFrame(() => {
         fitTerm(ax);
@@ -340,7 +376,7 @@ function render() {
   renderTree();
 }
 function updateInfo() {
-  if (S.activeTabId === NOTES) { $('#termInfo').textContent = window.Notes ? Notes.info() : ''; return; }
+  $('#notesInfo').textContent = window.Notes ? Notes.info() : '';
   const t = S.tabs.find((x) => x.id === S.activeTabId);
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
@@ -388,10 +424,8 @@ function renderTabs() {
     el.ondragleave = () => el.classList.remove('dragover');
     el.ondrop = (e) => { e.preventDefault(); el.classList.remove('dragover'); if (dragTab && dragTab !== t.id) hq.moveTab(dragTab, S.tabs.findIndex((x) => x.id === t.id)); dragTab = null; };
     bar.append(el);
-    if (t.role === 'lead') bar.append(notesTab());
   }
   if (!S.tabs.some((t) => t.role === 'lead')) {
-    bar.prepend(notesTab());
     if (S.closedLead) bar.prepend(closedLeadTab());
   }
 }
@@ -406,14 +440,13 @@ ${p} worker report(s) are waiting for it.` : '');
   el.onclick = () => hq.restoreLead();
   return el;
 }
-function notesTab() {
-  const el = h('div', 'tab pinned notes' + (S.activeTabId === NOTES ? ' active' : ''));
-  el.append(h('span', 'nm', '📝 Notes'));
+// proposed lessons waiting in the Playbook show as a badge on the 📝 toggle while Notes is hidden
+function notesBadge() {
   const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
-  if (lp) { const b = h('span', 'nbadge', lp); b.title = lp + ' lesson(s) waiting in the Playbook'; el.append(b); }
-  el.title = 'Notes (pinned) · Ctrl+Shift+N quick capture from anywhere';
-  el.onclick = () => hq.activate(NOTES);
-  return el;
+  const b = $('#notesBadge');
+  b.textContent = lp || '';
+  b.classList.toggle('hidden', !lp || colVisible('notes'));
+  $('#notesToggle').title = 'Show / hide notes (Ctrl+Alt+B) · Ctrl+Shift+N quick capture from anywhere' + (lp ? `\n${lp} lesson(s) waiting in the Playbook` : '');
 }
 function renameTab(el, t) {
   const nm = el.querySelector('.nm');
@@ -438,6 +471,7 @@ function bucket(t, c) {
 }
 const BUCKETS = ['Needs you', 'Working', 'Waiting / idle', 'Done'];
 const openHist = new Set();
+const openSum = new Set(); // cards whose full description the manager expanded
 let fbOpen = null; // { id, kind, text } while the manager writes feedback on a card
 function feedbackBox(t, c) {
   const box = h('div', 'fb');
@@ -458,7 +492,7 @@ function feedbackBox(t, c) {
     if (!r.ok) { toast(r.error); return; }
     hq.boardFeedback(t.id, fbOpen.kind);
     close();
-    toast(r.duplicate ? 'That lesson is already in the Playbook.' : 'Added to the Playbook for your review.', 'Open Playbook', () => { hq.activate(NOTES); Notes.setView('playbook'); });
+    toast(r.duplicate ? 'That lesson is already in the Playbook.' : 'Added to the Playbook for your review.', 'Open Playbook', () => showNotes('playbook'));
   };
   ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) send.click(); if (e.key === 'Escape') cancel.click(); };
   const row = h('div', 'fbrow'); row.append(sc, h('span', 'grow'), cancel, send);
@@ -477,7 +511,7 @@ function renderBoard() {
   const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
   const pl = $('#pbLink');
   pl.textContent = lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} to review` : '';
-  pl.onclick = () => { hq.activate(NOTES); if (window.Notes) Notes.setView('playbook'); };
+  pl.onclick = () => showNotes('playbook');
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
@@ -496,7 +530,7 @@ function renderBoard() {
     card.append(top);
     card.append(h('div', 'where', t.cwd));
     if (c.headline) card.append(h('div', 'hl', c.headline));
-    if (c.summary) card.append(h('div', 'sum', c.summary));
+    if (c.summary) { const sm = h('div', 'sum' + (openSum.has(t.id) ? ' long' : ' clamp'), c.summary); sm.dataset.id = t.id; card.append(sm); }
     if (c.needs) { const n = h('div', 'needs'); n.append(h('b', null, 'Needs from you: '), document.createTextNode(c.needs)); card.append(n); }
     if (c.next && c.status !== 'done') card.append(h('div', 'next', 'Next: ' + c.next));
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
@@ -531,6 +565,17 @@ function renderBoard() {
   }
   const top = wrap.scrollTop; // keep the manager's place in a long board across re-renders
   wrap.replaceChildren(frag);
+  // a description longer than 2 lines: hover shows it all, a click on it (or on "more") expands it in place
+  for (const sm of wrap.querySelectorAll('.card .sum')) {
+    const id = sm.dataset.id, isOpen = openSum.has(id);
+    if (!isOpen && sm.scrollHeight <= sm.clientHeight + 1) continue;
+    sm.classList.add('long');
+    if (!isOpen) sm.title = sm.textContent + '\n\n(click to show it all)';
+    const tg = h('a', 'sumtog', isOpen ? 'less ▴' : 'more ▾');
+    const flip = (e) => { e.stopPropagation(); if (openSum.has(id)) openSum.delete(id); else openSum.add(id); renderBoard(); };
+    sm.onclick = flip; tg.onclick = flip;
+    sm.after(tg);
+  }
   wrap.scrollTop = top;
 }
 
@@ -539,6 +584,28 @@ $('#ask').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('#askText').value.trim(); if (!v) return;
   hq.askLead(v); $('#askText').value = '';
+});
+// An image pasted into a text box (e.g. a Win+Shift+S snip into the Ask box) is saved as a PNG in the app's temp
+// folder and its path is typed in at the cursor, so the Team Lead gets a file it can open. Text pastes are untouched.
+// (xterm's own hidden textarea is left alone: terminals paste images with Alt+V.)
+document.addEventListener('paste', (e) => {
+  const ta = e.target;
+  if (!ta || ta.tagName !== 'TEXTAREA' || ta.closest('.xterm') || !e.clipboardData) return;
+  if (e.clipboardData.getData('text/plain')) return;
+  const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
+  const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler
+  if (!file) return;
+  e.preventDefault();
+  const a = ta.selectionStart, b = ta.selectionEnd;
+  file.arrayBuffer().then((buf) => hq.savePastedImage(new Uint8Array(buf), file.type)).then((p) => {
+    if (!p) { toast('Could not save the pasted image.'); return; }
+    const before = ta.value.slice(0, a);
+    const text = (before && !/\s$/.test(before) ? ' ' : '') + quotePath(p) + ' ';
+    ta.setRangeText(text, a, b, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true })); // boxes that keep their text in oninput see it
+    if (ta.isConnected) ta.focus();
+    toast('Pasted image saved: ' + p);
+  }).catch((err) => toast('Could not save the pasted image: ' + err.message));
 });
 $('#askText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); $('#ask').requestSubmit(); } });
 

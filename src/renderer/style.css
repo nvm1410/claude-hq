@@ -15,16 +15,31 @@ button.primary:hover { background: var(--accent2); }
 .grow { flex: 1; }
 
 /* one row exactly the window's height: panels scroll inside it instead of stretching the row (and the board with it) */
-#app { display: grid; grid-template-columns: var(--sw, 270px) var(--s1, 4px) minmax(0, 1fr) 4px var(--bw, 380px); grid-template-rows: minmax(0, 1fr); height: 100vh; }
+/* four columns: Folders | Notes | Claude sessions | Board, with a draggable splitter between each */
+#app { display: grid; grid-template-columns: var(--sw, 270px) var(--s1, 4px) var(--nw, 380px) var(--s2, 4px) minmax(0, 1fr) 4px var(--bw, 380px); grid-template-rows: minmax(0, 1fr); height: 100vh; }
 #app > * { min-height: 0; min-width: 0; }
-#side { grid-column: 1; } #app > .split[data-split="sidebar"] { grid-column: 2; } #center { grid-column: 3; } #app > .split[data-split="board"] { grid-column: 4; } #board { grid-column: 5; }
-/* narrow window: the folder tree folds away and opens over the terminal from the folder button */
-#sideToggle { display: none; border: 0; border-radius: 0; background: transparent; padding: 0 10px; border-right: 1px solid var(--line); }
-body.side-collapsed #sideToggle { display: block; }
-body.side-collapsed.side-open #sideToggle { background: var(--bg); }
+#side { grid-column: 1; } #app > .split[data-split="sidebar"] { grid-column: 2; }
+#notesCol { grid-column: 3; } #app > .split[data-split="notes"] { grid-column: 4; }
+#center { grid-column: 5; } #app > .split[data-split="board"] { grid-column: 6; } #board { grid-column: 7; }
+/* column toggles (left of the tab bar), like VS Code's sidebar toggle */
+.coltog { flex: none; border: 0; border-radius: 0; background: transparent; padding: 0 9px; border-right: 1px solid var(--line); opacity: .45; position: relative; }
+.coltog:hover { background: #22262c; opacity: .85; }
+.coltog.on { opacity: 1; box-shadow: inset 0 -2px var(--accent); }
+.coltog .nbadge { position: absolute; top: 3px; right: 1px; font-size: 9px; padding: 0 4px; }
+.hide-col { border: 0 !important; background: transparent !important; color: var(--faint); font-size: 13px; }
+.hide-col:hover { color: var(--text); }
+/* a hidden column takes no space; its splitter goes with it */
+body.side-hidden #side, body.side-hidden .split[data-split="sidebar"] { display: none; }
+body.notes-hidden #notesCol, body.notes-hidden .split[data-split="notes"] { display: none; }
+/* narrow window: a column that does not fit folds away and opens over the terminal from its toggle button */
 body.side-collapsed #side { position: fixed; z-index: 40; left: 0; top: 0; bottom: 0; width: min(300px, 85vw); box-shadow: 8px 0 24px rgba(0,0,0,.5); visibility: hidden; }
 body.side-collapsed.side-open #side { visibility: visible; }
 body.side-collapsed .split[data-split="sidebar"] { visibility: hidden; }
+body.notes-collapsed #notesCol { position: fixed; z-index: 39; left: 0; top: 0; bottom: 0; width: min(560px, 92vw); box-shadow: 8px 0 24px rgba(0,0,0,.5); visibility: hidden; }
+body.notes-collapsed.notes-open #notesCol { visibility: visible; }
+body.notes-collapsed .split[data-split="notes"] { visibility: hidden; }
+#notesCol { display: flex; flex-direction: column; background: var(--bg); border-right: 1px solid var(--line); }
+#notesInfo { flex: none; font-size: 11px; color: var(--faint); padding: 3px 12px; border-top: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .split { cursor: col-resize; background: var(--line); opacity: .5; }
 .split:hover, .split.drag { background: var(--accent); opacity: 1; }
 aside { background: var(--panel); display: flex; flex-direction: column; min-width: 0; }
@@ -50,7 +65,9 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #center { display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
 #tabbar { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 36px; }
 #tabs { display: flex; overflow-x: auto; overflow-y: hidden; flex: 1; min-width: 0; scrollbar-width: thin; }
-#newTab, #sideToggle { flex: none; }
+/* tab strips scroll sideways when the column is narrow: a thin dark bar, not the default light one */
+#tabs, .ntabs { scrollbar-color: #3a414b transparent; }
+#newTab { flex: none; }
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
 .tab:hover { background: #1e2227; color: var(--text); }
@@ -105,6 +122,12 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .pill.exited { color: var(--bad); background: rgba(229,83,75,.12); }
 .card .hl { margin-top: 6px; font-size: 13.5px; color: #eef0f2; }
 .card .sum { margin-top: 4px; color: #b6bcc4; white-space: pre-wrap; }
+/* the description is clamped to 2 lines; clicking it (or "more") shows all of it */
+.card .sum.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card .sum.long { cursor: zoom-in; }
+.card .sum.long:not(.clamp) { cursor: zoom-out; }
+.card .sumtog { display: inline-block; margin-top: 1px; font-size: 11px; color: var(--dim); cursor: pointer; }
+.card .sumtog:hover { color: var(--text); text-decoration: underline; }
 .card .needs { margin-top: 8px; background: rgba(240,180,41,.1); border: 1px solid rgba(240,180,41,.35); color: #f4d27a; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
 .card .needs b { color: var(--need); }
 .card .next { margin-top: 6px; color: var(--dim); white-space: pre-wrap; }
@@ -131,8 +154,9 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .tab.pinned { min-width: 0; padding: 0 14px; }
 .tab.notes .nm { color: inherit; }
 
-/* notes view (sits over the terminals, which keep their size) */
-#notesView { position: absolute; inset: 0; z-index: 3; background: var(--bg); display: flex; flex-direction: column; }
+/* notes view: its own column, left of the terminals */
+#notesView { flex: 1; min-height: 0; background: var(--bg); display: flex; flex-direction: column; }
+.ntabs .hide-col { padding: 0 10px; }
 .ntabs { display: flex; align-items: stretch; gap: 0; overflow-y: hidden; background: #17191d; border-bottom: 1px solid var(--line); min-height: 32px; overflow-x: auto; scrollbar-width: thin; }
 .ntab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 220px; position: relative; }
 .ntab:hover { background: #1e2227; color: var(--text); }
@@ -147,7 +171,7 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .ntab.dragover { box-shadow: inset 3px 0 var(--accent); }
 .nbadge { font-size: 10px; background: var(--need); color: #1a1310; border-radius: 8px; padding: 0 6px; font-weight: 700; }
 .nadd { border: 0; border-radius: 0; background: transparent; font-size: 16px; padding: 0 12px; color: var(--dim); }
-.narch { border: 0; border-radius: 0; background: transparent; color: var(--dim); font-size: 12px; padding: 0 12px; }
+.narch { border: 0; border-radius: 0; background: transparent; color: var(--dim); font-size: 12px; padding: 0 12px; white-space: nowrap; flex: none; }
 .narch:disabled { opacity: .4; cursor: default; }
 .ntools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .ntools button { min-width: 30px; padding: 2px 8px; font-size: 12.5px; }
@@ -156,7 +180,8 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .nother { flex: 1; overflow: auto; }
 
 /* the editor: each .ln is one markdown line */
-.md { outline: none; padding: 18px 28px 40vh; max-width: 900px; margin: 0 auto; font: 14.5px/1.6 var(--ui); color: #e3e6ea; white-space: pre-wrap; word-wrap: break-word; caret-color: var(--accent); tab-size: 2; }
+/* left-aligned: a centred max-width left an ever-growing empty gap on the left as the column got wider */
+.md { outline: none; padding: 16px 20px 40vh; max-width: 900px; margin: 0; font: 14.5px/1.6 var(--ui); color: #e3e6ea; white-space: pre-wrap; word-wrap: break-word; caret-color: var(--accent); tab-size: 2; }
 .md .ln { min-height: 1.6em; }
 .md .mk { color: #5f6873; }
 .md .ln:not(.act) .mk { display: none; }
@@ -210,7 +235,7 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .fbhint { color: var(--faint); font-size: 11px; margin-top: 5px; }
 
 /* playbook */
-.pbook { max-width: 860px; margin: 0 auto; padding: 18px 28px 60px; }
+.pbook { max-width: 860px; margin: 0; padding: 16px 20px 60px; }
 .pbook h2 { margin: 4px 0 6px; font-size: 20px; }
 .pbook h3 { margin: 22px 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
 .pbook h3.lold { cursor: pointer; }

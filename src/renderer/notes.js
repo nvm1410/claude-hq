@@ -21,8 +21,8 @@ const Notes = (() => {
     hq.onNotesTick((tabId, at) => applyTick(tabId, at));
     booted = true;
     // the app may have rendered before this script ran: render again now that Notes exists
+    // (Notes is a column beside the terminal now: it never takes the focus on its own, the terminal keeps it)
     if (typeof S !== 'undefined' && S) { lastActive = null; render(); }
-    if (shown) setTimeout(() => ed.focus(), 0);
   }
   function load(snap) {
     N = { dir: snap.dir, order: snap.order, active: snap.active, cursors: snap.cursors || {}, notes: new Map() };
@@ -134,6 +134,9 @@ const Notes = (() => {
       showMenu(r.left, r.bottom + 2, arch.map((n) => [`↺ ${n.title}   ·   ${n.archivedAt ? new Date(n.archivedAt).toLocaleDateString() : ''}`, () => restore(n.id)]));
     };
     bar.append(ab);
+    const hide = el('button', 'hide-col', '«'); hide.title = 'Hide notes (Ctrl+Alt+B; 📝 in the tab bar brings them back)';
+    hide.onclick = () => toggleCol('notes', false);
+    bar.append(hide);
   }
   function renameNote(t, n) {
     const nm = t.querySelector('.nm');
@@ -306,13 +309,12 @@ const Notes = (() => {
   }
 
   // ------------------------------------------------------------ public
+  // whether the Notes column is on screen (app.js decides; hidden or folded columns are not)
   function show(v) {
     const was = shown; shown = v;
-    $n('#notesView').classList.toggle('hidden', !v);
-    if (v && !was && booted && view === 'note') setTimeout(() => ed.focus(), 0);
-    if (v && view !== 'note' && extra.views[view]) extra.views[view].render($n('#nother'));
+    if (v && !was && booted && view !== 'note' && extra.views[view]) extra.views[view].render($n('#nother'));
   }
-  function focus() { if (booted && view === 'note') ed.focus(); }
+  function focus() { if (booted && view === 'note') setTimeout(() => ed.focus(), 0); }
   function info() { return N ? `Notes are plain .md files in ${N.dir}   ·   Ctrl+Shift+N quick capture · hover a ☐ task to send it to a session` : ''; }
   function register(key, viewDef) { extra.views[key] = viewDef; if (booted) renderBar(); }
   function refresh() { if (booted) { renderBar(); if (shown && view !== 'note' && extra.views[view]) extra.views[view].render($n('#nother')); } }

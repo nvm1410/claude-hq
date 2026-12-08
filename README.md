@@ -1,7 +1,8 @@
 # Claude HQ
 
-A desktop home for a team of Claude Code sessions. Folder tree on the left, Claude sessions as tabs in the
-middle (real terminals, like VS Code's), a manager's board on the right. Every session is the real `claude`
+A desktop home for a team of Claude Code sessions. Four columns, left to right: **Folders | Notes | Claude sessions |
+Board**. The folder tree, your notes, the Claude sessions as tabs (real terminals, like VS Code's) and a manager's
+board sit side by side. Every session is the real `claude`
 CLI on this PC, so it runs on your Claude subscription (no API key: `ANTHROPIC_API_KEY` is stripped from the
 sessions' environment).
 
@@ -23,6 +24,12 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 
 ## Using it
 
+- **Layout**: drag the thin bar between two columns to resize them; the widths are remembered. The two buttons at the
+  left of the tab bar hide and show columns, like VS Code's sidebar: **📁 Folders (Ctrl+B)** and **📝 Notes
+  (Ctrl+Alt+B)**. The « button in each column's header hides it too. A hidden column comes back at its previous width, and
+  hidden or shown is remembered across restarts. Ctrl+B works everywhere except inside a note, where it stays **bold**.
+  In a terminal Ctrl+B goes to Claude HQ, as in VS Code, so Claude Code's own Ctrl+B ("move a running command to the
+  background") is not available there.
 - **Folder tree**: click a folder to select or expand it. Double-click it, or right-click > *New Claude session here*, or press
   Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (scripts and programs are only revealed, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
@@ -34,13 +41,18 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   sends Claude Code's own image-paste key, Alt+V, which you can also press yourself.
   `/clear` in a tab starts a fresh conversation there: its board card resets to idle (the old card stays in its
   history). For the Team Lead, the cleared conversation can be brought back with *Switch back to the previous conversation*.
-- **Small windows**: the folder tree, then the board, shrink first so the terminal keeps ~55 columns; when the window
-  is too narrow for that, the folder tree folds behind the 📁 button at the left of the tab bar (click it to open it
-  over the terminal). The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
+- **Small windows**: Notes, then the folder tree, then the board, shrink first so the terminal keeps ~55 columns; when
+  the window is too narrow for that, Notes and then the folder tree fold behind their 📝 / 📁 buttons (click one to open
+  that column over the terminal, click outside to close it). This squeezing is for display only: your chosen widths
+  come back when the window is bigger. The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
   Smallest window: 640 x 420.
 - **Board**: one card per session, grouped *Needs you / Working / Waiting / Done*. Sessions write their own cards
   in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Click a card to jump to its tab.
+  A long description is cut to 2 lines: hover it to read it all, or click it (or *more ▾*) to expand it in place.
   You get a Windows notification when a session needs approval or input, or finishes while the app is in the background.
+- **Pasting screenshots into a text box**: paste an image (e.g. a Win+Shift+S snip) into *Ask the Team Lead*, a 👍/👎
+  feedback box or a Playbook box, and HQ saves it as a PNG in `<data folder>\temp` (kept 30 days) and types the file's
+  path in at the cursor, so the Team Lead or a session can open it. Pasting text works as before.
 - **Team Lead** (★, always the first tab, rooted at your first code root): type into *Ask the Team Lead* on the board.
   The lead finds the right project folder(s), opens a worker session per folder with a full brief, and reports back.
   When a worker it assigned finishes or gets stuck, HQ types an automatic note into the lead, so it never polls.
@@ -54,7 +66,7 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   lead's context is the surprising outcome. Making close always safe, with a fresh start as an explicit choice, means
   no click ever throws work away.
 
-- **Notes** (📝, pinned right after ★ Team Lead): Notepad-style note tabs. **+** adds a note, double-click renames,
+- **Notes** (📝, its own column between the folders and the terminals; hide it with 📝 or Ctrl+Alt+B): Notepad-style note tabs. **+** adds a note, double-click renames,
   drag reorders, ✕ archives (nothing is deleted; *Archived ▾* restores). Each note saves itself as you type, and the
   open note and cursor come back after a restart. Formatting shows as you type: `#` headings, `**bold**`, `*italic*`,
   `- ` bullets, `- [ ]` checkboxes (click to tick), `` `code` ``, `[links](https://…)` (Ctrl+click). Toolbar and keys:
@@ -68,11 +80,11 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
     waits while a session sits at an approval prompt. A task line then shows **→ Session** (click it to open the
     session), and its box ticks itself when that session's board card turns *done*. That tick is the only change Claude
     HQ ever makes to a note on its own; sessions can read notes but never write them.
-- **Playbook** (📘, pinned first in the Notes tab): the team learns from your feedback and from its own mistakes.
+- **Playbook** (📘, pinned first in the Notes column): the team learns from your feedback and from its own mistakes.
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
   worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result
   against the request. Each lesson is tagged *All sessions* or *Only project <folder>*. **Nothing applies on its own:**
-  proposals wait under *Waiting for you* (the Notes tab and the board header show how many), where you **Keep**,
+  proposals wait under *Waiting for you* (the Playbook tab, the 📝 button while Notes is hidden, and the board header show how many), where you **Keep**,
   **Edit** or **Reject** each one, or write one yourself. Approved lessons are added to every new session's system
   prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read the current list
   with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it sees newer
@@ -83,7 +95,7 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
-folders, panel widths, window size, and the board. Each tab is tied to a Claude session id, and reopening a tab runs
+folders, column widths and which columns are hidden, window size, and the board. Each tab is tied to a Claude session id, and reopening a tab runs
 `claude --resume <id>`, so the conversation is restored. **Running work stops when you close the app.** The
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
@@ -97,7 +109,7 @@ active one start when you first click them.
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
-| UI: tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`) | `src/renderer/` |
+| UI: tree, the four-column layout, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`) | `src/renderer/` |
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
