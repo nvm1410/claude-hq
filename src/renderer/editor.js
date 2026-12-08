@@ -28,10 +28,11 @@
       else if (m[5] != null || m[6] != null) { const d = m[5] != null ? '*' : '_'; marker(out, d); const b = mk('span', 'i'); inline(m[5] ?? m[6], b); out.append(b); marker(out, d); }
       else if (m[7] != null) {
         const url = m[8];
-        const tab = url.match(/^hq:tab\/([0-9a-f]+)\/(\d+)$/);
+        const tab = url.match(/^hq:tab\/([0-9a-f]+)\/(\d+)$/), lead = url === 'hq:lead';
         marker(out, '[');
-        const a = mk('span', tab ? 'a sent' : 'a'); a.dataset.href = url;
+        const a = mk('span', tab ? 'a sent' : lead ? 'a sent tl' : 'a'); a.dataset.href = url;
         if (tab) { a.dataset.tab = tab[1]; a.title = 'Sent to this session ' + new Date(+tab[2]).toLocaleString() + ' (click to open it)'; }
+        else if (lead) { a.dataset.tab = 'lead'; a.title = 'Added by the Team Lead (click to open it)'; }
         else a.title = 'Ctrl+click to open ' + url;
         inline(m[7], a); out.append(a);
         marker(out, ']('); out.append(mk('span', 'mk url', url)); marker(out, ')');
@@ -191,7 +192,16 @@
       const li = this.indexOf(n);
       const r = document.createRange(); r.setStart(n, 0);
       try { r.setEnd(node, offset); } catch { return this.lineStart(li); }
-      return this.lineStart(li) + Math.min(r.toString().length, this.lines[li] ? this.lines[li].length : 0);
+      const L = this.lines[li] ? this.lines[li].length : 0, off = Math.min(r.toString().length, L);
+      // a line that ends in a link (a → / TL chip) on a line not being edited: its "](url)" is hidden, so a point
+      // after the last visible character (Ctrl+A, a click at the line's end) means the end of the whole line
+      if (off < L && n.classList && !n.classList.contains('act')) {
+        const rest = document.createRange();
+        try { rest.setStart(node, offset); rest.setEnd(n, n.childNodes.length); } catch { return this.lineStart(li) + off; }
+        const f = rest.cloneContents();
+        if (f.querySelector && f.querySelector('.mk.url')) { f.querySelectorAll('.mk').forEach((x) => x.remove()); if (!f.textContent.length) return this.lineStart(li) + L; }
+      }
+      return this.lineStart(li) + off;
     }
     point(off) { // offset -> DOM point
       const { li, col } = this.lc(off);
@@ -406,6 +416,14 @@
       else if (t === 'historyRedo') { e.preventDefault(); this.undo(1); }
       else if (t === 'insertFromDrop' || t === 'deleteByDrag') e.preventDefault();
       else if (t.startsWith('format')) e.preventDefault();
+      else if ((t.startsWith('delete') || t === 'insertText') && !this.composing) {
+        // deleting or typing over a selection: do it on the text, as cut does. The browser skips hidden markdown
+        // (the "](url)" of a → / TL chip), which would be left behind after Ctrl+A, Delete.
+        const [s, f] = this.sel(); if (s === f) return;
+        const a = Math.min(s, f), b = Math.max(s, f), ins = t === 'insertText' ? (e.data || '') : '';
+        e.preventDefault();
+        this.edit(a, b, ins, a + ins.length, a + ins.length, ins ? 'type' : 'del');
+      }
     }
     onKey(e) {
       const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;

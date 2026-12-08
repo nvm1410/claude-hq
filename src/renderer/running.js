@@ -11,8 +11,35 @@
     { key: 'running', title: 'Running', has: ['running'] },
     { key: 'paused', title: 'Paused', has: ['paused'] },
     { key: 'unknown', title: 'Not checked / unknown', has: ['unknown'] },
-    { key: 'ended', title: 'Stopped and cancelled', has: ['stopped', 'cancelled'], collapsed: true },
+    { key: 'ended', title: 'Stopped', has: ['stopped', 'cancelled'], collapsed: true },
   ];
+  // the few words shown on a piece's folded row: its own `short` (running_upsert), else its schedule boiled down
+  // (common cron lines in words, otherwise the first clause), else where it runs
+  function shortOf(p) {
+    if (p.short) return p.short;
+    const s = cronWords(p.schedule) || firstClause(p.schedule) || firstClause(p.where);
+    if (s.length <= 34) return s;
+    const c = s.slice(0, 33), sp = c.lastIndexOf(' ');
+    return (sp > 20 ? c.slice(0, sp) : c).replace(/[\s,.:;]+$/, '') + '…';
+  }
+  // the first clause, without (parentheses); a very short head ("No cron.", "Crons:") keeps what follows
+  function firstClause(t) {
+    const s = String(t || '').replace(/\s*\([^)]*\)/g, '').trim();
+    const re = /\n|; |: | — | - |\. /g;
+    let m, cut = s.length;
+    while ((m = re.exec(s))) if (m.index >= 8) { cut = m.index; break; }
+    const r = s.slice(0, cut).trim().replace(/[.,:;]+$/, '');
+    return /^(n\/a|none)$/i.test(r) ? '' : r;
+  }
+  function cronWords(t) {
+    const m = String(t || '').trim().match(/^(\S+) (\S+) \* \* \*(?:\s|$)/); if (!m) return '';
+    const [, mi, hr] = m, p2 = (x) => String(x).padStart(2, '0');
+    if (/^\*\/\d+$/.test(mi) && hr === '*') return `every ${mi.slice(2)} min`;
+    if (/^\d+(,\d+)+$/.test(mi) && hr === '*') return `every ${60 / mi.split(',').length} min`;
+    if (/^\d+$/.test(mi) && hr === '*') return 'hourly';
+    if (/^\d+$/.test(mi) && /^\d+$/.test(hr)) return `daily ${p2(hr)}:${p2(mi)} UTC`;
+    return '';
+  }
   let editing = null;          // piece id being edited, or 'new'
   let statusFor = null;        // { id, to } while asking why a status changes
   const open = new Set();      // pieces whose details are shown
@@ -47,6 +74,7 @@
     row('Project', proj, true); f.append(dl);
     row('Where', text('where', 'machine / provider / URL, and its id (trigger id, site id, wallet address)', true), true);
     row('Schedule', text('schedule', 'e.g. daily 01:30 UTC, every 15 min, always on'));
+    row('Short', text('short', 'a few words for the list (optional), e.g. every 15 min'));
     row('Cost', text('cost', 'e.g. ~$0.40/day, EUR 1/month'));
     row('How to check', text('check', 'a read-only command, dashboard URL or log', true), true);
     row('How to pause / stop', text('stop', '', true), true);
@@ -75,16 +103,21 @@
   // ------------------------------------------------------------ one piece
   function card(p) {
     if (editing === p.id) { const c = el('div', 'rpiece editing'); c.append(form(p)); return c; }
-    const c = el('div', 'rpiece st-' + p.status);
+    // folded (default): name, status chip and a few words on when / where; a click unfolds the rest
+    const isOpen = open.has(p.id) || (statusFor && statusFor.id === p.id);
+    const c = el('div', 'rpiece st-' + p.status + (isOpen ? ' open' : ' folded'));
     const head = el('div', 'rhead');
-    const tg = el('span', 'rtog', open.has(p.id) ? '▾' : '▸');
-    head.append(tg, el('span', 'rname', p.name), el('span', 'chip rkind', p.kind || 'other'), el('span', 'rstat st-' + p.status, LABEL[p.status] || p.status));
+    const tg = el('span', 'rtog', isOpen ? '▾' : '▸');
+    const nm = el('span', 'rname', p.name); if (!isOpen) nm.title = p.name;
+    const sh = el('span', 'rshort', isOpen ? '' : shortOf(p)); if (!isOpen && p.schedule) sh.title = p.schedule;
+    head.append(tg, nm, sh, el('span', 'rstat st-' + p.status, LABEL[p.status] || p.status));
     head.onclick = () => { if (open.has(p.id)) open.delete(p.id); else open.add(p.id); rerender(true); };
     c.append(head);
+    if (!isOpen) return c;
     const sub = el('div', 'rsub');
-    for (const s of [p.project && baseName(p.project), p.schedule, p.cost].filter(Boolean)) sub.append(el('span', null, s));
+    sub.append(el('span', null, p.kind || 'other'));
     if (sub.childNodes.length) c.append(sub);
-    if (open.has(p.id)) {
+    {
       const d = el('div', 'rdet');
       const line = (k, v) => { if (!v) return; const r = el('div', 'rline'); r.append(el('span', 'rk', k), el('span', 'rv', v)); d.append(r); };
       line('Project', p.project); line('Where', p.where); line('Schedule', p.schedule); line('Cost', p.cost);
@@ -150,14 +183,16 @@
     const keep = box.scrollTop;
     const wrap = el('div', 'pbook running');
     const top = el('div', 'rtop');
-    top.append(el('span', 'grow'));
+    // the long explanation lives in a tooltip (ⓘ); the list itself is one line per piece
+    const info = el('span', 'linfo', 'ⓘ');
+    info.title = 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.\n\nStored in running.json next to the app\'s state. Deleting an entry never stops the piece itself.\n\nClick a piece to see where it runs, how to check it and how to stop it.';
+    top.append(info, el('span', 'grow'));
     const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; statusFor = null; rerender(true); };
     const askAll = el('button', null, 'Ask Team Lead to check all');
     askAll.title = 'The Team Lead checks every piece read-only and updates the list';
     askAll.onclick = () => { hq.runningAsk(null); toast('Asked the Team Lead to check every piece (read-only) and update the list.'); };
     top.append(askAll, add);
     wrap.append(top);
-    wrap.append(el('p', 'pintro', 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.'));
     if (editing === 'new') { const c = el('div', 'rpiece editing'); c.append(form(null)); wrap.append(c); }
     // within a group, pieces of the same project sit together (no project last), then by name
     const proj = (p) => (p.project ? baseName(p.project).toLowerCase() : '');
@@ -172,7 +207,6 @@
       wrap.append(h);
       if (!shut) for (const p of list) wrap.append(card(p));
     }
-    wrap.append(el('p', 'pintro', 'Stored in running.json next to the app\'s state. Deleting an entry never stops the piece itself.'));
     box.replaceChildren(wrap);
     box.scrollTop = keep;
   }

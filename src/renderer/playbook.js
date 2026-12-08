@@ -4,7 +4,15 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
   const SRC = { 'manager-up': '👍 your feedback', 'manager-down': '👎 your feedback', manager: 'you', 'self-review': 'worker self-review', 'lead-review': 'Team Lead review' };
-  let editing = null, confirmId = null, showOld = false, lastBox = null;
+  let editing = null, confirmId = null, showOld = false, lastBox = null, adding = false;
+  const open = new Set(); // lessons the manager unfolded; every lesson starts as one line
+  // a lesson's short title: its own (sessions give one since 0.7.0), else its first words
+  const titleOf = (l) => l.title || shortTitle(l.text);
+  function shortTitle(t) {
+    const w = String(t || '').replace(/[*`_]/g, '').split(/\s+/).filter(Boolean);
+    const s = w.slice(0, 8).join(' ').replace(/[,;:.]+$/, '');
+    return w.length > 8 ? s + '…' : s;
+  }
 
   const all = () => (S && S.lessons) || [];
   const pending = () => all().filter((l) => l.status === 'proposed');
@@ -28,17 +36,37 @@
   function card(l) {
     const c = el('div', 'lesson s-' + l.status);
     if (editing === l.id) {
+      const ti = el('input', 'ltitlein'); ti.value = l.title || ''; ti.placeholder = 'Short title, e.g. ' + shortTitle(l.text);
       const ta = el('textarea', 'ledit'); ta.value = l.text; ta.rows = 3;
       const sc = scopeSelect(l);
       const save = el('button', 'primary', 'Save');
-      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, ...scopeOf(sc.value) }); editing = null; rerender(); };
+      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, title: ti.value, ...scopeOf(sc.value) }); editing = null; rerender(); };
       const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { editing = null; rerender(); };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) save.click(); if (e.key === 'Escape') cancel.click(); };
       const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), cancel, save);
-      c.append(ta, row);
+      ti.onkeydown = ta.onkeydown;
+      c.append(ti, ta, row);
       setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
       return c;
     }
+    // the folded row: short title, scope chip (and ⚑ when flagged); pending ones keep ✓ / ✕ on the row
+    const isOpen = open.has(l.id);
+    c.classList.add(isOpen ? 'open' : 'folded');
+    const head = el('div', 'lhead');
+    head.append(el('span', 'chev', isOpen ? '▾' : '▸'));
+    const tt = el('span', 'ltitle', titleOf(l)); if (!isOpen) tt.title = l.text; head.append(tt);
+    head.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All' : baseName(l.folder)));
+    if (l.status === 'proposed' && l.flagged) { const f = el('span', 'chip flag', '⚑'); f.title = 'Flagged for you by ' + (l.flaggedBy || 'Team Lead'); head.append(f); }
+    if (l.status === 'proposed') {
+      const ok = el('button', 'lmini ok', '✓'); ok.title = 'Keep (approve)';
+      ok.onclick = async (ev) => { ev.stopPropagation(); await hq.lessonStatus(l.id, 'approved'); toast('Approved. New sessions and briefs will include it.'); };
+      const no = el('button', 'lmini no', '✕'); no.title = 'Reject';
+      no.onclick = (ev) => { ev.stopPropagation(); hq.lessonStatus(l.id, 'rejected'); };
+      head.append(ok, no);
+    }
+    head.onclick = () => { if (open.has(l.id)) open.delete(l.id); else open.add(l.id); rerender(); };
+    c.append(head);
+    if (!isOpen) return c;
     c.append(el('div', 'ltext', l.text));
     const meta = el('div', 'lmeta');
     meta.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All sessions' : 'Only ' + baseName(l.folder)));
@@ -89,7 +117,14 @@
     const ae = document.activeElement;
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) return;
     const wrap = el('div', 'pbook');
-    wrap.append(el('p', 'pintro', 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and undo the lead\'s (Retire, or Bring back for review). Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.'));
+    // the long explanation lives in a tooltip (ⓘ); the section itself stays one line per lesson
+    const top = el('div', 'ltop');
+    const info = el('span', 'linfo', 'ⓘ');
+    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and undo the lead\'s (Retire, or Bring back for review). Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
+    const addB = el('button', adding ? null : 'primary', adding ? 'Cancel' : '+ Add lesson');
+    addB.onclick = () => { adding = !adding; rerender(); };
+    top.append(info, el('span', 'grow'), addB);
+    wrap.append(top);
 
     // flagged ones first: the Team Lead left these to the manager (they change the system)
     const flagged = pending().filter((l) => l.flagged), pend = pending().filter((l) => !l.flagged);
@@ -98,7 +133,7 @@
       for (const l of flagged.slice().reverse()) wrap.append(card(l));
     }
     wrap.append(el('h3', null, `Waiting for a decision (${pend.length})`));
-    if (!pend.length) wrap.append(el('div', 'lempty', 'Nothing waiting. The Team Lead decides new proposals when a worker reports back; you can decide them here too.'));
+    if (!pend.length) wrap.append(el('div', 'lempty', 'Nothing waiting.'));
     for (const l of pend.slice().reverse()) wrap.append(card(l));
 
     const ap = all().filter((l) => l.status === 'approved');
@@ -112,7 +147,7 @@
     }
     for (const l of ap.slice().reverse()) wrap.append(card(l));
 
-    // add a lesson yourself (you wrote it, so it is approved straight away)
+    // add a lesson yourself (you wrote it, so it is approved straight away); folded behind + Add lesson
     const add = el('div', 'ladd');
     const ta = el('textarea'); ta.rows = 2; ta.placeholder = 'Write a lesson yourself, e.g. "Run the tests before reporting done."';
     const sc = scopeSelect(null);
@@ -120,11 +155,11 @@
     b.onclick = async () => {
       if (!ta.value.trim()) return;
       const r = await hq.lessonPropose({ text: ta.value, ...scopeOf(sc.value), source: 'manager', from: '', approved: true });
-      if (!r.ok) toast(r.error); else { ta.value = ''; ta.blur(); rerender(); }
+      if (!r.ok) toast(r.error); else { ta.value = ''; ta.blur(); adding = false; rerender(); }
     };
     const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), b);
     add.append(ta, row);
-    wrap.append(add);
+    if (adding) { top.after(add); setTimeout(() => ta.focus(), 0); }
 
     const old = all().filter((l) => !['proposed', 'approved'].includes(l.status));
     if (old.length) {
@@ -133,8 +168,6 @@
       wrap.append(h);
       if (showOld) for (const l of old.slice().reverse()) wrap.append(card(l));
     }
-    const foot = el('p', 'pintro', `Stored in lessons.json next to the app's state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ${S.promoteFile}, only when you click it.`);
-    wrap.append(foot);
     box.replaceChildren(wrap);
   }
   function rerender() { if (lastBox && panelShows('playbook')) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); render(lastBox); } }

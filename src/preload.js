@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('hq', {
   notesCapture: (text) => ipcRenderer.invoke('notes:capture', text),
   notesSend: (target, text) => ipcRenderer.invoke('notes:send', target, text),
   onNotesTick: (fn) => ipcRenderer.on('notes:tick', (_e, tabId, at) => fn(tabId, at)),
+  // the Team Lead's notes_append: main asks, the renderer appends to the open note and answers
+  onNotesAppend: (fn) => ipcRenderer.on('notes:append', async (_e, id, p) => {
+    let r; try { r = await fn(p); } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
+    ipcRenderer.send('renderer:answer', id, r);
+  }),
   // playbook
   lessonPropose: (p) => ipcRenderer.invoke('lessons:propose', p),
   lessonUpdate: (id, patch) => ipcRenderer.invoke('lessons:update', id, patch),

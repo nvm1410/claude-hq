@@ -501,12 +501,12 @@ const STATUS = ['working', 'needs_input', 'blocked', 'done'];
 const { KINDS: RUN_KINDS, STATUSES: RUN_STATUSES } = require('./running');
 const T = {
   board_update: {
-    description: 'Post your status to the manager\'s board. Write for a busy manager who does not read code: plain words, no jargon, no file dumps. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
+    description: 'Post your status to the manager\'s board. Write for a busy manager who does not read code: plain words, no jargon, no file dumps. The card shows one line (the headline) plus needs_from_manager when set; the rest is folded away, and anything longer than a line is cut off on screen. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
     inputSchema: { type: 'object', properties: {
       status: { type: 'string', enum: STATUS },
-      headline: { type: 'string', description: 'One short sentence: what you are doing, or the result.' },
+      headline: { type: 'string', description: 'At most about 10 words: what you are doing, or the result. Details go in summary.' },
       summary: { type: 'string', description: '2-5 short plain sentences: the requirement as you understood it, what you did / are doing, anything risky.' },
-      needs_from_manager: { type: 'string', description: 'Exactly what you need from the manager (a decision, access, an approval). Empty if nothing.' },
+      needs_from_manager: { type: 'string', description: 'One short sentence: exactly what you need from the manager (a decision, access, an approval). Details go in summary. Empty if nothing.' },
       next_steps: { type: 'string', description: 'What happens next, in one or two sentences.' },
       progress: { type: 'number', description: 'Rough percent complete, 0-100.' },
     }, required: ['status', 'headline'] },
@@ -553,6 +553,7 @@ const T = {
       project: { type: 'string', description: 'Project folder it belongs to (default: your folder, for a new piece).' },
       where: { type: 'string', description: 'Where it runs: machine / provider / URL, and its id (routine trigger id, site id, task name, wallet address).' },
       schedule: { type: 'string', description: 'When it runs, e.g. "daily 01:30 UTC", "every 15 min", "always on".' },
+      short: { type: 'string', description: 'Optional: when / where in a few words (max ~5), shown on the piece\'s one-line row in the manager\'s Running tab, e.g. "daily 01:30 UTC" or "Vultr VPS, always on". Left out, it is derived from schedule.' },
       cost: { type: 'string', description: 'What it costs, if known (e.g. "~$0.40/day API", "EUR 1/month").' },
       check: { type: 'string', description: 'How to check that it is alive (a read-only command, a dashboard URL, a log).' },
       stop: { type: 'string', description: 'How to pause or stop it.' },
@@ -583,15 +584,22 @@ const T = {
   propose_lesson: {
     description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits until the Team Lead or the manager approves it, and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
     inputSchema: { type: 'object', properties: {
+      title: { type: 'string', description: 'A short title for the manager\'s Playbook list, at most about 8 words (e.g. "Clean git status after every commit"). The manager skims titles; the full lesson is what sessions read.' },
       lesson: { type: 'string', description: 'The lesson: one short sentence, an instruction for next time.' },
       scope: { type: 'string', enum: ['all', 'project'], description: '"all" if every session should follow it; "project" if it only concerns one project folder.' },
       folder: { type: 'string', description: 'For scope "project": the project folder (default: your own folder).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
       replaces: { type: 'array', items: { type: 'string' }, description: 'When merging duplicates: the ids (from lessons_read) of the approved lessons this one replaces.' },
-    }, required: ['lesson', 'scope'] },
+    }, required: ['title', 'lesson', 'scope'] },
   },
 };
 const LEAD_T = {
+  notes_append: {
+    description: 'Add lines at the end of the note the manager has open right now in the Notes panel. Append only: it never changes, replaces or removes what is already there, and it cannot reach archived or closed notes. Use it only when the manager asks you to add something to their note. Each added line gets a small TL chip so the manager sees it came from you. If no note is open, nothing is written and you get an error: ask the manager to open the note. The result names the note it wrote to.',
+    inputSchema: { type: 'object', properties: {
+      lines: { type: 'array', items: { type: 'string' }, description: 'The lines to add, in order, as markdown (e.g. "- [ ] Check the ramp on Friday"). Keep them short.' },
+    }, required: ['lines'] },
+  },
   list_projects: {
     description: 'List the project folders under the manager\'s code roots, each with a one-line description (from CLAUDE.md / README / package.json) and when it last changed.',
     inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Optional substring to filter folder names.' } } },
@@ -683,6 +691,20 @@ function listProjects(filter) {
   return out.map(o => `${o.p}  (changed ${new Date(o.mtime).toISOString().slice(0, 10)})${o.desc ? ' — ' + o.desc : ''}`).join('\n') || 'No folders found.';
 }
 
+// Ask the renderer something only it knows (which note is open on screen) and wait for its answer.
+const rendererAsks = new Map();
+let askSeq = 0;
+function askRenderer(channel, payload, ms = 5000) {
+  if (!win || win.isDestroyed()) return Promise.resolve({ ok: false, error: 'The Claude HQ window is not open.' });
+  const id = ++askSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { rendererAsks.delete(id); resolve({ ok: false, error: 'Claude HQ did not answer in time; nothing was written. Try again in a moment.' }); }, ms);
+    rendererAsks.set(id, (r) => { clearTimeout(timer); rendererAsks.delete(id); resolve(r); });
+    win.webContents.send(channel, id, payload);
+  });
+}
+ipcMain.on('renderer:answer', (_e, id, r) => { const f = rendererAsks.get(id); if (f) f(r); });
+
 async function callTool(tab, name, a = {}) {
   const lead = tab.role === 'lead';
   switch (name) {
@@ -713,13 +735,16 @@ async function callTool(tab, name, a = {}) {
     case 'lessons_read':
       return lessons.readText(tab);
     case 'propose_lesson': {
+      const title = String(a.title || '').replace(/\s+/g, ' ').trim();
+      if (!title) throw new Error('Give a short title (at most about 8 words) for the manager\'s Playbook list, e.g. "Clean git status after every commit".');
+      if (title.split(' ').length > 12 || title.length > 80) throw new Error('The title is too long: keep it to about 8 words. Put the detail in lesson.');
       let folder = null;
       if (a.scope === 'project') {
         folder = a.folder ? resolveFolder(a.folder) : tab.cwd;
         if (!folder) throw new Error('Folder not found: ' + a.folder);
         if (lead && !a.folder) throw new Error('As team lead, give the folder of the project this lesson is for.');
       }
-      const r = lessons.propose({ text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, source: lead ? 'lead-review' : 'self-review', from: tab.name });
+      const r = lessons.propose({ title, text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, source: lead ? 'lead-review' : 'self-review', from: tab.name });
       changed();
       if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
       log('lesson proposed', tab.name, r.lesson.id);
@@ -762,6 +787,20 @@ async function callTool(tab, name, a = {}) {
       return keepCard
         ? `Closed "${t.name}". Its card stays on the board under Closed with your summary (clear it later with clear_card); the conversation is kept and can be reopened. Now give the manager the summary in your own session.`
         : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`;
+    }
+    case 'notes_append': {
+      if (!lead) break;
+      const lines = (Array.isArray(a.lines) ? a.lines : [a.lines ?? a.text ?? ''])
+        .flatMap(s => String(s ?? '').replace(/\r/g, '').split('\n')).map(s => s.replace(/\s+$/, ''));
+      while (lines.length && !lines[0]) lines.shift();
+      while (lines.length && !lines[lines.length - 1]) lines.pop();
+      if (!lines.length) throw new Error('Nothing to add: give lines.');
+      if (lines.length > 60) throw new Error('Too many lines (at most 60 at a time).');
+      if (lines.some(s => s.length > 2000)) throw new Error('A line is too long (at most 2000 characters).');
+      const r = await askRenderer('notes:append', { lines }, 8000);
+      if (!r || !r.ok) throw new Error((r && r.error) || 'The note could not be changed.');
+      log('notes append by', tab.name, 'to', r.id, r.count, 'lines');
+      return `Added ${r.count} line${r.count === 1 ? '' : 's'} to the end of the note "${r.title}", marked with a TL chip. Nothing else in the note changed.`;
     }
     case 'clear_card': {
       if (!lead) break;

@@ -654,7 +654,7 @@ function bucket(t, c) {
 }
 const BUCKETS = ['Needs you', 'Working', 'Waiting / idle', 'Done'];
 const openHist = new Set();
-const openSum = new Set(); // cards whose full description the manager expanded
+const openCards = new Set(); // cards the manager unfolded (tab ids, or 'closed:<id>'); every card starts folded
 let fbOpen = null; // { id, kind, text } while the manager writes feedback on a card
 function feedbackBox(t, c) {
   const box = h('div', 'fb');
@@ -711,18 +711,30 @@ function renderBoard() {
   for (const { t, c, b } of items) {
     if (b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
     const st = t.live === 'needs_approval' ? 'needs' : c.status || 'idle';
-    const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : ''));
+    // folded (default): dot, name, one-line headline, thin progress bar, and "Needs you" only when there is something;
+    // a click unfolds the rest (summary, next steps, folder, history, 👍/👎). The name opens the session's tab.
+    const isOpen = openCards.has(t.id) || (fbOpen && fbOpen.id === t.id);
+    const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
     const top = h('div', 'top');
     const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting') ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
     const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
-    top.append(h('span', 'dot ' + t.live), h('span', 'who', (t.role === 'lead' ? '★ ' : '') + t.name), h('span', 'pill ' + pillState, pillText));
+    const dot = h('span', 'dot ' + t.live); dot.title = pillText;
+    const who = h('span', 'who', (t.role === 'lead' ? '★ ' : '') + t.name); who.title = 'Open its tab';
+    who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
+    top.append(dot, who);
+    // folded, only a state that asks for the manager gets a pill; the dot carries the rest
+    if (isOpen || ['needs_approval', 'needs_input', 'blocked'].includes(pillState)) top.append(h('span', 'pill ' + pillState, pillText));
+    top.append(h('span', 'chev', isOpen ? '▾' : '▸'));
     card.append(top);
-    card.append(h('div', 'where', t.cwd));
-    if (c.headline) card.append(h('div', 'hl', c.headline));
-    if (c.summary) { const sm = h('div', 'sum' + (openSum.has(t.id) ? ' long' : ' clamp'), c.summary); sm.dataset.id = t.id; card.append(sm); }
-    if (c.needs) { const n = h('div', 'needs'); n.append(h('b', null, 'Needs from you: '), document.createTextNode(c.needs)); card.append(n); }
-    if (c.next && c.status !== 'done') card.append(h('div', 'next', 'Next: ' + c.next));
+    if (isOpen) card.append(h('div', 'where', t.cwd));
+    if (c.headline) { const hl = h('div', 'hl' + (isOpen ? '' : ' one'), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
+    if (c.needs) { const n = h('div', 'needs' + (isOpen ? '' : ' one')); n.append(h('b', null, 'Needs you: '), document.createTextNode(c.needs)); card.append(n); }
+    card.onclick = () => { if (String(getSelection())) return; if (openCards.has(t.id)) openCards.delete(t.id); else openCards.add(t.id); renderBoard(); };
+    card.ondblclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
+    if (!isOpen) { frag.append(card); continue; }
+    if (c.summary) card.append(h('div', 'sum', c.summary));
+    if (c.next && c.status !== 'done') card.append(h('div', 'next', 'Next: ' + c.next));
     const meta = h('div', 'meta');
     meta.append(h('span', null, c.updatedAt ? 'updated ' + ago(c.updatedAt) : ''));
     if (c.history && c.history.length > 1) {
@@ -733,6 +745,8 @@ function renderBoard() {
     if (c.status === 'done' || c.status === 'needs_input') {
       const a = h('a', null, 'clear'); a.title = 'Mark as seen'; a.onclick = (e) => { e.stopPropagation(); hq.clearCard(t.id); }; meta.append(a);
     }
+    const ot = h('a', null, 'open tab'); ot.title = 'Open its tab (or double-click the card)';
+    ot.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); }; meta.append(ot);
     // 👍 / 👎: the manager's feedback becomes a proposed Playbook lesson
     const thumbs = h('span', 'thumbs');
     for (const [kind, icon, tip] of [['up', '👍', 'Good work: propose a lesson to keep doing this'], ['down', '👎', 'Something to fix: propose a lesson for next time']]) {
@@ -749,7 +763,6 @@ function renderBoard() {
       for (const x of c.history) hi.append(h('div', null, `${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${STATUS_TEXT[x.status] || x.status} · ${x.headline}`));
       card.append(hi);
     }
-    card.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     frag.append(card);
   }
   // sessions closed with their card kept (keep_card, or from before 0.6.1): the last card stays, dimmed, with the
@@ -759,12 +772,17 @@ function renderBoard() {
     frag.append(h('div', 'group', `Closed · ${closed.length}`));
     for (const x of closed) {
       const c = x.card || {};
-      const card = h('div', 'card closed');
+      const key = 'closed:' + x.id, isOpen = openCards.has(key);
+      const card = h('div', 'card closed' + (isOpen ? ' open' : ' folded'));
       const top = h('div', 'top');
-      top.append(h('span', 'dot closed'), h('span', 'who', x.name), h('span', 'pill closed', 'Closed'));
-      card.append(top, h('div', 'where', x.cwd));
+      top.append(h('span', 'dot closed'), h('span', 'who', x.name), h('span', 'pill closed', 'Closed'), h('span', 'chev', isOpen ? '▾' : '▸'));
+      card.append(top);
+      card.onclick = () => { if (String(getSelection())) return; if (openCards.has(key)) openCards.delete(key); else openCards.add(key); renderBoard(); };
+      const line = x.summary || c.headline;
+      if (!isOpen) { if (line) { const hl = h('div', 'hl one', line); hl.title = line; card.append(hl); } frag.append(card); continue; }
+      card.append(h('div', 'where', x.cwd));
       if (x.summary) card.append(h('div', 'hl', x.summary));
-      if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum clamp', 'Last card: ' + c.headline));
+      if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum', 'Last card: ' + c.headline));
       const meta = h('div', 'meta');
       meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
       const ro = h('a', null, 'reopen'); ro.title = 'Open the tab again and resume its conversation';
@@ -778,17 +796,6 @@ function renderBoard() {
   }
   const top = wrap.scrollTop; // keep the manager's place in a long board across re-renders
   wrap.replaceChildren(frag);
-  // a description longer than 2 lines: hover shows it all, a click on it (or on "more") expands it in place
-  for (const sm of wrap.querySelectorAll('.card .sum')) {
-    const id = sm.dataset.id, isOpen = openSum.has(id);
-    if (!isOpen && sm.scrollHeight <= sm.clientHeight + 1) continue;
-    sm.classList.add('long');
-    if (!isOpen) sm.title = sm.textContent + '\n\n(click to show it all)';
-    const tg = h('a', 'sumtog', isOpen ? 'less ▴' : 'more ▾');
-    const flip = (e) => { e.stopPropagation(); if (openSum.has(id)) openSum.delete(id); else openSum.add(id); renderBoard(); };
-    sm.onclick = flip; tg.onclick = flip;
-    sm.after(tg);
-  }
   wrap.scrollTop = top;
 }
 

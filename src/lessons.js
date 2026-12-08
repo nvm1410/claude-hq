@@ -10,11 +10,40 @@ const PROMPT_CAP = 4000; // characters of lessons put into a system prompt or br
 
 function norm(p) { return path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase(); }
 
+// Short titles (since 0.7.0) for what the manager sees in the Playbook: one line per lesson. Sessions give one with
+// propose_lesson; a lesson without one (the manager's own, older ones) gets its first words. The full text is what
+// sessions read (lessons_read, briefs, system prompts), unchanged.
+const TITLE_MAX = 80;
+function autoTitle(text) {
+  const w = String(text || '').replace(/[*`_]/g, '').split(/\s+/).filter(Boolean);
+  const s = w.slice(0, 8).join(' ').replace(/[,;:.]+$/, '');
+  return w.length > 8 ? s + '…' : s;
+}
+function cleanTitle(t) { return String(t || '').replace(/\s+/g, ' ').trim().replace(/[.]+$/, '').slice(0, TITLE_MAX); }
+// titles written for the lessons approved before titles existed (applied once, to lessons that have none)
+const TITLE_SEED = {
+  Lf8ac15: 'Check Electron APIs in electron.d.ts first',
+  Lc2999a: 'Save and restore the clipboard around tests',
+  L0be9d3: 'Deep: give new elements their own class',
+  Lc8774e: 'Deep: test page changes on round trips',
+  L17a036: 'Deep: Netlify function tests go in utils/',
+  L8182e8: 'Clean git status after every commit',
+  L848a8b: 'Scope new CSS under the component id',
+  L5af9db: 'Never print, copy or save secret values',
+  L9f6d0e: 'Backslash scripts: Write tool, not heredocs',
+  L58b39e: 'HQ_DEV test instance: restart, coordinates, log',
+  L42243b: 'Test image paste with an on-request image',
+  Laa1466: 'Test each site before saying it blocks bots',
+  L822804: 'Capture raw terminal bytes before matching',
+};
+
 function createLessons(dataDir, log = () => {}) {
   const FILE = path.join(dataDir, 'lessons.json');
   const MD = path.join(dataDir, 'playbook.md');
   let data = { lessons: [] };
   try { data = Object.assign(data, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch {}
+  let seeded = 0;
+  for (const l of data.lessons) if (!l.title && TITLE_SEED[l.id]) { l.title = TITLE_SEED[l.id]; seeded++; }
 
   function save() {
     try {
@@ -42,6 +71,7 @@ function createLessons(dataDir, log = () => {}) {
     const replaces = Array.isArray(p.replaces) ? p.replaces.filter(id => byId(id)) : [];
     const lesson = {
       id: 'L' + crypto.randomBytes(3).toString('hex'),
+      title: cleanTitle(p.title) || autoTitle(text),
       text, scope, folder,
       status: p.approved ? 'approved' : 'proposed',
       source: p.source || 'manager', from: p.from || '', why: p.why ? String(p.why).trim().slice(0, 600) : '',
@@ -55,6 +85,7 @@ function createLessons(dataDir, log = () => {}) {
   function update(id, patch) {
     const l = byId(id); if (!l) return null;
     if (typeof patch.text === 'string' && patch.text.trim()) l.text = patch.text.trim().replace(/\s+/g, ' ');
+    if (typeof patch.title === 'string') l.title = cleanTitle(patch.title) || autoTitle(l.text);
     if (patch.scope === 'all') { l.scope = 'all'; l.folder = null; }
     if (patch.scope === 'project' && patch.folder) { l.scope = 'project'; l.folder = path.resolve(patch.folder); }
     l.editedAt = Date.now();
@@ -168,6 +199,8 @@ function createLessons(dataDir, log = () => {}) {
     save();
     return file;
   }
+
+  if (seeded) { save(); log('lessons: wrote short titles for', seeded, 'lessons'); }
 
   function snapshot() { return data.lessons; }
   function pendingCount() { return data.lessons.filter(l => l.status === 'proposed').length; }

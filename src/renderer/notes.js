@@ -16,6 +16,7 @@ const Notes = (() => {
     build();
     openNote(N.active, true);
     hq.onNotesTick((tabId, at) => applyTick(tabId, at));
+    hq.onNotesAppend((p) => leadAppend(p.lines));
     booted = true;
     // the app may have rendered before this script ran: render again now that Notes exists
     // (Notes is a column beside the terminal now: it never takes the focus on its own, the terminal keeps it)
@@ -54,7 +55,7 @@ const Notes = (() => {
       onChange: (t) => { const n = cur(); if (!n) return; n.text = t; hq.notesSet(n.id, t); },
       onCursor: (pos) => { const n = cur(); if (!n) return; N.cursors[n.id] = pos; clearTimeout(cursorTimer); cursorTimer = setTimeout(() => hq.notesCursor(n.id, pos), 400); },
       onSelect: (s, e) => selectBtn(s, e),
-      onOpenTab: (tabId) => { if (S.tabs.some((t) => t.id === tabId)) { hq.activate(tabId); setTimeout(() => focusTerm(tabId), 30); } else toast('That session is closed.'); },
+      onOpenTab: (tabId) => { if (tabId === 'lead') { const l = S.tabs.find((t) => t.role === 'lead'); if (l) tabId = l.id; } if (S.tabs.some((t) => t.id === tabId)) { hq.activate(tabId); setTimeout(() => focusTerm(tabId), 30); } else toast('That session is closed.'); },
       onOpenUrl: (u) => hq.openUrl(u),
     });
     v.append(bar, tools, wrap);
@@ -216,7 +217,8 @@ const Notes = (() => {
   }
   function hideSend() { const b = $n('#nsend'); if (b) { b.classList.add('hidden'); b.dataset.mode = ''; } }
 
-  const CHIP = /\s*\[→ [^\]]*\]\(hq:tab\/[0-9a-f]+\/\d+\)/g;
+  // chips that only mean something inside the note: "→ sent to" and the Team Lead's "TL" (dropped when text is sent)
+  const CHIP = /\s*\[(?:→ [^\]]*|TL)\]\(hq:(?:tab\/[0-9a-f]+\/\d+|lead)\)/g;
 
   function sendMenu(mode, rect) {
     const n = cur(); if (!n) return;
@@ -257,6 +259,31 @@ const Notes = (() => {
       if (n.id === N.active && ed) ed.applyExternal(t);
       hq.notesSet(n.id, t);
     }
+  }
+
+  // ------------------------------------------------------------ the Team Lead adds lines (notes_append)
+  // Only to the note open on screen right now (Notes showing, a live note active), only at its end, each line marked
+  // with a TL chip. Typing is never lost: the editor's text is current after every keystroke, the caret stays put,
+  // and while an IME composition is in progress we wait for it to end.
+  const LEAD_MARK = ' [TL](hq:lead)';
+  const NO_NOTE = 'No note is open; ask the manager to open one in the Notes panel. Nothing was written.';
+  async function leadAppend(lines) {
+    if (!booted || !shown) return { ok: false, error: NO_NOTE };
+    for (let i = 0; ed && ed.composing && i < 40; i++) await new Promise((r) => setTimeout(r, 100));
+    if (ed && ed.composing) return { ok: false, error: 'The manager is typing in the note right now; try again in a few seconds. Nothing was written.' };
+    if (!shown) return { ok: false, error: NO_NOTE };
+    const n = cur();
+    if (!n || n.archived) return { ok: false, error: NO_NOTE };
+    const add = (lines || []).map((s) => String(s).replace(/[\r\n]+/g, ' ').replace(/\s+$/, '')).map((s) => (s.trim() ? s + LEAD_MARK : ''));
+    const count = add.filter(Boolean).length;
+    if (!count) return { ok: false, error: 'Nothing to add.' };
+    const base = ed.text();
+    const t = (base === '' ? '' : base.endsWith('\n') ? base : base + '\n') + add.join('\n');
+    n.text = t;
+    ed.applyExternal(t);
+    hq.notesSet(n.id, t);
+    toast(`The Team Lead added ${count} line${count === 1 ? '' : 's'} to "${n.title}".`);
+    return { ok: true, id: n.id, title: n.title, count };
   }
 
   // ------------------------------------------------------------ quick capture

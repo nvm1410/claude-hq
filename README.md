@@ -79,7 +79,16 @@ Notifications never take the focus either; only your click on one brings the win
   come back when the window is bigger. The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
   Smallest window: 640 x 420.
 - **Board**: one card per session, grouped *Needs you / Working / Waiting / Done*. Sessions write their own cards
-  in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Click a card to jump to its tab.
+  in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Since 0.7.0 a card is **one
+  short line**: status dot, session name, headline (cut with … if long), a thin progress bar and, only when a session
+  needs something from you, one *Needs you: …* line. **Click a card to unfold it** (folder, summary, next steps,
+  history, 👍/👎, **open tab**) and click again to fold it. **Click the session's name** (or double-click the card) to
+  jump to its tab. Sessions are told to keep the headline to about 10 words and *needs_from_manager* to one short
+  sentence; the full text is always stored, and `read_session` returns all of it.
+- **One line per item everywhere** (since 0.7.0): Playbook, Running and Keys work the same way: one short row per
+  item, ▸ to unfold the details, the long explanations moved into the ⓘ tooltip at the top of each section. Only the
+  screen changed: every stored field and every tool's output (`lessons_read`, `running_list`, `read_session`,
+  `keys_list`) is exactly as before.
   A long description is cut to 2 lines: hover it to read it all, or click it (or *more ▾*) to expand it in place.
   You get a Windows notification when a session needs approval or input, or finishes while the app is in the background.
 - **Pasting screenshots into a text box**: paste an image (e.g. a Win+Shift+S snip) into *Ask the Team Lead*, a 👍/👎
@@ -149,8 +158,18 @@ Notifications never take the focus either; only your click on one brings the win
     typed in through the same queue as everything else, so it waits while a session sits at an approval prompt. There
     is no per-line ▶ button any more (removed in 0.6.0). A line sent from an earlier version shows **→ Session** (click
     it to open the session) and its ☐ still ticks itself when that session's board card turns *done*. That tick is the
-    only change Claude HQ ever makes to a note on its own; sessions can read notes but never write them.
-- **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes.
+    only change Claude HQ ever makes to a note on its own; sessions can read notes but never write them, except one:
+  - **The Team Lead can add lines to the note you have open** (since 0.7.0, `notes_append`, Team Lead only), when you
+    ask it to ("add these to my note"). It only appends at the end of the note open in the Notes panel right now; it
+    never edits, replaces or deletes text, and cannot reach an archived note. If the Notes panel is not showing, it
+    writes nothing and asks you to open the note. Each added line ends with a small orange **TL** chip (click it to
+    open the Team Lead); the chip is dropped when you send the line to a session. The lines appear at once, a toast
+    names the note, and your caret and anything you are typing stay where they are (it waits for an IME composition
+    to finish).
+- **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes. Each
+  lesson is one row: a **short title** (sessions must give one with `propose_lesson`, about 8 words; lessons written
+  before 0.7.0 got titles, and one without a title shows its first words) and its scope chip; a pending row keeps its
+  **✓ / ✕** buttons. Click a row for the full lesson, why, who decided and the buttons. **Edit** also edits the title.
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
   worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result
   against the request. Each lesson is tagged *All sessions* or *Only project <folder>*. **Nothing applies on its own:**
@@ -179,7 +198,9 @@ Notifications never take the focus either; only your click on one brings the win
   long-running processes, paid monthly services and funded hot wallets. Each piece has its kind, project folder,
   where it runs (provider, URL, trigger / site id, address), schedule, cost, how to check it, how to pause or stop it,
   notes, and a **status**: *Running*, *Paused*, *Unknown* (not checked) and, collapsed at the bottom, *Stopped* /
-  *Cancelled*. The icon's badge counts the *Unknown* pieces (not checked yet); the board header counts the running ones. **+ Add**, **Edit**, **Set status…** (with an optional reason)
+  *Cancelled*. Each piece is one row: name, when / where in a few words (its optional *Short* field, which sessions
+  can set with `running_upsert`, or else boiled down from the schedule, e.g. *every 15 min*, *daily 01:30 UTC*) and
+  the status chip; click it for the rest. The icon's badge counts the *Unknown* pieces (not checked yet); the board header counts the running ones. **+ Add**, **Edit**, **Set status…** (with an optional reason)
   and **Delete** (asks first; it only deletes the entry, it never stops the piece) work by hand; **History** shows every
   status change with who, when and why. **Ask Team Lead to check** (per piece, or *check all*) types a request into the
   Team Lead to verify the real state **read-only** (it must not pause, stop or change anything) and update the entry.
@@ -196,7 +217,8 @@ Notifications never take the focus either; only your click on one brings the win
     checked is *Unknown* with a note saying why). After that the file is never re-imported.
 - **Keys** (the key icon, Ctrl+Shift+5; since 0.6.0): secrets such as API keys, RPC URLs and tokens, stored so that
   sessions can **use** them without ever **seeing** them. Each key has a name that works like an environment variable
-  (`BASE_RPC_URL`), a value, an optional description and optional project folders it is limited to.
+  (`BASE_RPC_URL`), a value, an optional description and optional project folders it is limited to. Each key is one
+  row (name, *used 2h ago*); click it for the description, folder limits, Reveal / Copy and the usage log.
   - **You** add, edit and delete keys in the section. The value box is masked (*show* unmasks it while you type);
     **Edit** never shows the current value: leave the box empty to keep it, or type a new one to replace it. **Delete**
     asks first. Values show as dots; **Reveal** shows one value for 5 seconds, **Copy** puts it on the clipboard marked
@@ -260,7 +282,7 @@ Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
-  `lessons_pending`, `lessons_decide` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
+  `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
 - `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder

@@ -10,6 +10,7 @@
   const REVEAL_MS = 5000;
   let editing = null;        // key name being edited, or 'new'
   const usageOpen = new Set();
+  const open = new Set();    // keys the manager unfolded; every key starts as one line (name, last used)
   let revealed = null;       // { name, value } for a few seconds after Reveal
   let revealTimer = null;
   let lastBox = null, dirty = false, lastSig = '', seenAsked = 0;
@@ -91,12 +92,18 @@
   function card(k) {
     if (editing === k.name) { const c = el('div', 'kkey editing'); c.append(form(k)); return c; }
     const recentFlags = k.usage.filter((u) => u.hidden || u.refused).length;
-    const c = el('div', 'kkey');
+    const isOpen = open.has(k.name) || (revealed && revealed.name === k.name);
+    const c = el('div', 'kkey' + (isOpen ? ' open' : ' folded'));
     const head = el('div', 'khead');
-    head.append(el('span', 'kname', k.name));
-    head.append(k.projects.length ? el('span', 'chip proj', k.projects.length === 1 ? 'only ' + baseName(k.projects[0]) : `${k.projects.length} folders`) : el('span', 'chip all', 'all projects'));
+    head.append(el('span', 'chev', isOpen ? '▾' : '▸'), el('span', 'kname', k.name));
+    const used = el('span', 'kused', k.lastUsed ? 'used ' + ago(k.lastUsed.at) : 'not used yet');
+    if (k.lastUsed) used.title = `last used ${when(k.lastUsed.at)} by ${k.lastUsed.by}`;
+    head.append(used);
     if (recentFlags) { const fl = el('span', 'chip flag', `⚑ ${recentFlags}`); fl.title = 'Uses whose output contained the value (hidden) or that were refused: see Usage'; head.append(fl); }
+    head.onclick = () => { if (open.has(k.name)) open.delete(k.name); else open.add(k.name); rerender(true); };
+    if (k.desc && !isOpen) head.title = k.desc;
     c.append(head);
+    if (!isOpen) return c;
     if (k.desc) c.append(el('div', 'kdesc', k.desc));
     if (k.projects.length) c.append(el('div', 'kprojs', 'Only for: ' + k.projects.join(' · ')));
     const vr = el('div', 'kvalue');
@@ -160,22 +167,23 @@
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) { dirty = true; return; }
     if (editing && box.querySelector('.kform')) { dirty = true; return; }
     dirty = false;
-    const sig = JSON.stringify([all(), editing, [...usageOpen], revealed && revealed.name]);
+    const sig = JSON.stringify([all(), editing, [...usageOpen], [...open], revealed && revealed.name]);
     if (sig === lastSig && box.firstChild && box.firstChild.classList.contains('keys')) return;
     lastSig = sig;
     const keep = box.scrollTop;
     const wrap = el('div', 'pbook keys');
     const top = el('div', 'rtop');
-    top.append(el('span', 'grow'));
+    // the long explanation lives in a tooltip (ⓘ); the list itself is one line per key
+    const info = el('span', 'linfo', 'ⓘ');
+    info.title = 'Secrets that act like environment variables. Sessions see the names (keys_list) and use them through keys_run: Claude HQ runs their command with the key set, and hides the value everywhere in the output. No session can read a value.\n\nHiding the value protects against accidents (a stack trace or debug print showing an RPC URL). It is not a sandbox: a command written to leak a value on purpose can. Values are encrypted for your Windows user, so a copy of the disk is useless, but programs running as you could decrypt them.\n\nClick a key for its description, folder limits, Reveal / Copy and its usage log.';
+    top.append(info, el('span', 'grow'));
     const add = el('button', 'primary', '+ Add key'); add.onclick = () => { editing = 'new'; rerender(true); };
     top.append(add);
     wrap.append(top);
-    wrap.append(el('p', 'pintro', 'Secrets that act like environment variables. Sessions see the names (keys_list) and use them through keys_run: Claude HQ runs their command with the key set, and hides the value everywhere in the output. No session can read a value.'));
     if (editing === 'new') { const c = el('div', 'kkey editing'); c.append(form(null)); wrap.append(c); }
     const list = all();
     if (!list.length && editing !== 'new') wrap.append(el('div', 'lempty', 'No keys yet. + Add key to store one (e.g. BASE_RPC_URL).'));
     for (const k of list) wrap.append(card(k));
-    wrap.append(el('p', 'pintro', 'Hiding the value protects against accidents (a stack trace or debug print showing an RPC URL). It is not a sandbox: a command written to leak a value on purpose can. Values are encrypted for your Windows user, so a copy of the disk is useless, but programs running as you could decrypt them.'));
     box.replaceChildren(wrap);
     box.scrollTop = keep;
   }

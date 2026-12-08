@@ -9,7 +9,9 @@ const crypto = require('crypto');
 
 const KINDS = ['cloud routine', 'Netlify scheduled function', 'cron', 'Windows task', 'VPS', 'bot', 'process', 'service', 'wallet', 'other'];
 const STATUSES = ['running', 'paused', 'stopped', 'cancelled', 'unknown'];
-const FIELDS = ['name', 'kind', 'project', 'where', 'schedule', 'cost', 'check', 'stop', 'notes'];
+// short: the few words shown on the piece's folded row in the Running tab (optional; derived from the schedule if empty)
+const FIELDS = ['name', 'kind', 'project', 'where', 'schedule', 'short', 'cost', 'check', 'stop', 'notes'];
+const MAX = { short: 40 };
 const HISTORY_CAP = 40;
 
 const clean = (v, max = 2000) => String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, max);
@@ -43,7 +45,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
   function normalize(p) {
     const now = Date.now();
     const o = { id: p.id || 'R' + crypto.randomBytes(3).toString('hex') };
-    for (const f of FIELDS) o[f] = clean(p[f]);
+    for (const f of FIELDS) o[f] = clean(p[f], MAX[f]);
     if (!KINDS.includes(o.kind)) o.kind = 'other';
     o.status = STATUSES.includes(p.status) ? p.status : 'unknown';
     o.createdBy = clean(p.createdBy, 120) || 'manager';
@@ -89,7 +91,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     }
     const changedStatus = p.status != null && p.status !== x.status;
     if (changedStatus && opts.requireReason && !why) throw new Error('Give a reason for the status change (e.g. "paused by the manager\'s request: costs too much").');
-    for (const f of FIELDS) if (p[f] != null && !(f === 'name' && !clean(p[f]))) x[f] = clean(p[f]);
+    for (const f of FIELDS) if (p[f] != null && !(f === 'name' && !clean(p[f]))) x[f] = clean(p[f], MAX[f]);
     if (changedStatus) { x.history.push({ at, by, from: x.status, to: p.status, why }); x.status = p.status; }
     else if (why) x.history.push({ at, by, from: x.status, to: x.status, why });
     if (x.history.length > HISTORY_CAP) x.history = x.history.slice(-HISTORY_CAP);
