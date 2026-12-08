@@ -341,3 +341,12 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .rrow input, .rrow textarea, .rrow select { background: #111317; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font: 12.5px/1.4 var(--ui); resize: vertical; }
 .rrow input:focus, .rrow textarea:focus, .rrow select:focus { outline: none; border-color: var(--accent); }
 .rform .lact { grid-column: 1 / -1; margin-left: 0; }
+
+/* Playbook: who decided a lesson, and the ones the Team Lead flagged for the manager */
+.chip.flag { background: rgba(240,170,60,.16); color: #f0aa3c; }
+.lwhy.lflag { color: #f0c27a; }
+h3.lflagged { color: #f0aa3c; }
+.lesson.s-proposed:has(.chip.flag) { border-left: 3px solid #f0aa3c; }
+.ldecided { color: var(--faint); font-size: 12px; margin-top: 4px; }
+.ldecided.bylead { color: var(--dim); }
+#pbLink.flagged { color: #f0aa3c; }

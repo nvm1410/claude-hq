@@ -399,6 +399,14 @@ function tickNotes(tab, at) {
   }
 }
 
+// proposed lessons the lead has not decided yet, for its automatic "worker finished" note
+function pendingLessonsNote() {
+  const p = lessons.snapshot().filter(l => l.status === 'proposed' && !l.flagged);
+  if (!p.length) return '';
+  const list = p.slice(0, 8).map(l => `[${l.id}] "${l.text}"${l.from ? ' (from ' + l.from + ')' : ''}`).join('; ');
+  return ` ${p.length} proposed lesson${p.length > 1 ? 's are' : ' is'} waiting for your decision: ${list}${p.length > 8 ? '; …' : ''}. Decide now with lessons_decide (lessons_pending has the details): approve, reject with a reason, or flag the ones that change the system for the manager.`;
+}
+
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
 // so it never has to poll or sleep.
 function reportToLead(tab) {
@@ -411,7 +419,7 @@ function reportToLead(tab) {
   if (tab.lastReported === key) return;
   tab.lastReported = key; save();
   const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson. If it set up, paused, stopped, resumed or cancelled anything that keeps running on its own, check that running_list shows it correctly (fix it with running_upsert if not).' : ''} If this finishes what the manager asked for, give a short plain-language report.`);
+  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson. If it set up, paused, stopped, resumed or cancelled anything that keeps running on its own, check that running_list shows it correctly (fix it with running_upsert if not).' : ''} If this finishes what the manager asked for, give a short plain-language report.`) + pendingLessonsNote();
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
@@ -486,7 +494,7 @@ const T = {
     }, required: ['id', 'reason'] },
   },
   propose_lesson: {
-    description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits for the manager\'s approval and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
+    description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits until the Team Lead or the manager approves it, and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
     inputSchema: { type: 'object', properties: {
       lesson: { type: 'string', description: 'The lesson: one short sentence, an instruction for next time.' },
       scope: { type: 'string', enum: ['all', 'project'], description: '"all" if every session should follow it; "project" if it only concerns one project folder.' },
@@ -508,6 +516,18 @@ const LEAD_T = {
       task: { type: 'string', description: 'The full, self-contained brief.' },
       name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
     }, required: ['folder', 'task'] },
+  },
+  lessons_pending: {
+    description: 'List the proposed Playbook lessons waiting for a decision: id, scope, folder, lesson, why, who proposed it, and whether it is already flagged for the manager. Decide each with lessons_decide.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  lessons_decide: {
+    description: 'Decide on a proposed lesson. approve: it applies to new sessions and briefs. reject: it is dropped (give the reason, e.g. a duplicate of [id], or wrong). flag: it stays pending and is shown to the manager at the top of the Playbook with your note; use it for any lesson that changes the system (Claude HQ itself, permissions or what sessions may do, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force rules) or overrides an earlier instruction from the manager. Your decision is recorded as "by Team Lead" and the manager can undo it.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'The lesson id from lessons_pending, e.g. L1a2b3c.' },
+      decision: { type: 'string', enum: ['approve', 'reject', 'flag'] },
+      note: { type: 'string', description: 'Short reason. Required for reject and flag (what the manager should weigh).' },
+    }, required: ['id', 'decision'] },
   },
   send_to_session: {
     description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused.',
@@ -600,7 +620,7 @@ async function callTool(tab, name, a = {}) {
       changed();
       if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
       log('lesson proposed', tab.name, r.lesson.id);
-      return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the manager's Playbook and applies only once approved.`;
+      return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the Playbook for the Team Lead or the manager, and applies only once approved.`;
     }
     case 'running_list':
       return running.listText(a);
@@ -617,6 +637,19 @@ async function callTool(tab, name, a = {}) {
       if (!x) throw new Error('No running piece has id ' + a.id + '. Use running_list.');
       changed();
       return `Removed [${x.id}] ${x.name} from the Running register.`;
+    }
+    case 'lessons_pending':
+      if (!lead) break;
+      return lessons.pendingText();
+    case 'lessons_decide': {
+      if (!lead) break;
+      const d = String(a.decision || '').trim().toLowerCase();
+      const l = lessons.decide(String(a.id || '').trim(), d, 'Team Lead', a.note);
+      changed();
+      log('lesson decided', l.id, d, 'by Team Lead');
+      return d === 'flag'
+        ? `Flagged ${l.id} for the manager. It stays pending and shows at the top of the Playbook with your note.`
+        : `${d === 'approve' ? 'Approved' : 'Rejected'} ${l.id} (recorded as decided by Team Lead; the manager can undo it in the Playbook).`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -865,7 +898,7 @@ ipcMain.handle('lessons:propose', (_e, p) => {
   } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('lessons:update', (_e, id, patch) => { lessons.update(id, patch || {}); changed(); return true; });
-ipcMain.handle('lessons:status', (_e, id, status) => { lessons.setStatus(id, status); changed(); return true; });
+ipcMain.handle('lessons:status', (_e, id, status) => { lessons.setStatus(id, status, 'manager'); changed(); return true; });
 ipcMain.handle('lessons:promote', (_e, id) => {
   try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
   catch (e) { return { ok: false, error: e.message }; }

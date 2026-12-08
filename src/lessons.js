@@ -1,6 +1,6 @@
 // Playbook: lessons the team learns from the manager's feedback and from its own reviews.
 // Stored in <userData>/lessons.json; approved ones are also mirrored to <userData>/playbook.md for reading.
-// Nothing applies on its own: a lesson reaches sessions only after the manager approves it.
+// Nothing applies on its own: a lesson reaches sessions only after the Team Lead (lessons_decide) or the manager approves it.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -23,7 +23,7 @@ function createLessons(dataDir, log = () => {}) {
       fs.renameSync(tmp, FILE);
       const ap = data.lessons.filter(l => l.status === 'approved');
       const md = ['# Claude HQ Playbook', '', 'Lessons the manager approved. Claude HQ keeps this file in sync with lessons.json; edit lessons in the app.', '']
-        .concat(ap.map(l => `- ${l.text}  _(${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)})_`));
+        .concat(ap.map(l => `- ${l.text}  _(${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)}${l.decidedBy && l.decidedBy !== 'manager' ? ' by ' + l.decidedBy : ''})_`));
       fs.writeFileSync(MD, md.join('\n') + '\n');
     } catch (e) { log('lessons save', e.message); }
   }
@@ -60,12 +60,55 @@ function createLessons(dataDir, log = () => {}) {
     l.editedAt = Date.now();
     save(); return l;
   }
-  function setStatus(id, status) {
+  // who decides: 'manager' (the Playbook buttons) or 'Team Lead' (lessons_decide); kept on the lesson so the
+  // manager can see and undo the lead's decisions
+  function setStatus(id, status, by = 'manager', note = '') {
     const l = byId(id); if (!l || !STATUSES.includes(status)) return null;
     l.status = status; l.decidedAt = Date.now();
+    l.decidedBy = status === 'proposed' ? null : by;
+    l.decisionNote = status === 'proposed' ? '' : String(note || '').trim().slice(0, 600);
+    l.flagged = false; // any decision (or bringing it back) clears a flag; flagNote stays for the record
     // approving a merge retires the lessons it replaces
     if (status === 'approved') for (const rid of l.replaces || []) { const r = byId(rid); if (r && r.status === 'approved') { r.status = 'merged'; r.mergedInto = l.id; r.decidedAt = Date.now(); } }
     save(); return l;
+  }
+
+  // the Team Lead's decision on a proposed lesson. flag = leave it pending, marked for the manager.
+  function decide(id, decision, by, note) {
+    const l = byId(id);
+    if (!l) throw new Error('No lesson has id ' + id + '. Call lessons_pending.');
+    if (l.status !== 'proposed') throw new Error(`Lesson ${id} is already ${l.status}${l.decidedBy ? ' (by ' + l.decidedBy + ')' : ''}. Only pending lessons can be decided.`);
+    if (l.flagged) throw new Error(`Lesson ${id} is flagged for the manager; only the manager decides it now.`);
+    note = String(note || '').trim();
+    if (decision === 'flag') {
+      if (!note) throw new Error('Give a note: why the manager should decide this one.');
+      l.flagged = true; l.flagNote = note.slice(0, 600); l.flaggedBy = by; l.flaggedAt = Date.now();
+      save(); return l;
+    }
+    if (decision === 'reject') {
+      if (!note) throw new Error('Give a reason for rejecting it (e.g. a duplicate of L123abc, or wrong).');
+      if (/^manager/.test(l.source)) throw new Error("This lesson came from the manager's own 👍/👎 feedback: approve it or flag it, do not reject it.");
+      return setStatus(id, 'rejected', by, note);
+    }
+    if (decision === 'approve') return setStatus(id, 'approved', by, note);
+    throw new Error('decision must be approve, reject or flag.');
+  }
+  function pendingText() {
+    const p = data.lessons.filter(l => l.status === 'proposed');
+    if (!p.length) return 'No lessons are waiting for a decision.';
+    const src = (l) => sourceLabel(l) + (l.from ? ', proposed by ' + l.from : '');
+    const one = (l) => [
+      `- [${l.id}] (${l.scope === 'all' ? 'all sessions' : 'only project ' + l.folder}) ${l.text}`,
+      `  why: ${l.why || '(none given)'}`,
+      `  from: ${src(l)}, ${day(l.createdAt)}`,
+      l.context ? `  on: ${l.context}` : '',
+      l.replaces && l.replaces.length ? `  replaces: ${l.replaces.join(', ')}` : '',
+      l.flagged ? `  FLAGGED for the manager by ${l.flaggedBy}: ${l.flagNote} (only the manager decides it)` : '',
+    ].filter(Boolean).join('\n');
+    const open = p.filter(l => !l.flagged), fl = p.filter(l => l.flagged);
+    let s = `Lessons waiting for a decision: ${open.length}` + (fl.length ? `, plus ${fl.length} flagged for the manager` : '') + '.\n' + open.map(one).join('\n');
+    if (fl.length) s += '\n\nFlagged (the manager decides these):\n' + fl.map(one).join('\n');
+    return s;
   }
 
   function appliesTo(l, cwd) {
@@ -101,7 +144,9 @@ function createLessons(dataDir, log = () => {}) {
       ? `Approved Playbook lessons (${list.length}, all projects). Apply them yourself, and pass the ones that fit into your briefs (Claude HQ also adds the ones for the worker's folder to every brief).`
       : `Approved Playbook lessons that apply to you (${list.length}). Follow them.`;
     let s = head + '\n' + (list.map(l => line(l, true)).join('\n') || '(none yet)');
-    s += `\n\nProposed and waiting for the manager: ${pending} (they do not apply until approved).`;
+    s += tab.role === 'lead'
+      ? `\n\nProposed and waiting for a decision: ${pending} (they do not apply until approved). List them with lessons_pending and decide with lessons_decide.`
+      : `\n\nProposed and waiting for approval: ${pending} (they do not apply until the Team Lead or the manager approves them).`;
     if (tab.role === 'lead' && list.length > 15) s += `\n\nThe Playbook has ${list.length} approved lessons. Offer the manager to merge duplicates: find overlapping lessons and propose one merged lesson per group with propose_lesson, passing replaces = the ids it replaces. The manager approves each merge.`;
     return s;
   }
@@ -122,7 +167,7 @@ function createLessons(dataDir, log = () => {}) {
 
   function snapshot() { return data.lessons; }
   function pendingCount() { return data.lessons.filter(l => l.status === 'proposed').length; }
-  return { propose, update, setStatus, promptText, readText, promote, snapshot, pendingCount, scopeLabel, file: FILE, md: MD };
+  return { propose, update, setStatus, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel, file: FILE, md: MD };
 }
 
 module.exports = { createLessons };

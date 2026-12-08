@@ -89,8 +89,18 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
   worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result
   against the request. Each lesson is tagged *All sessions* or *Only project <folder>*. **Nothing applies on its own:**
-  proposals wait under *Waiting for you* (the Playbook tab, the 📝 button while Notes is hidden, and the board header show how many), where you **Keep**,
-  **Edit** or **Reject** each one, or write one yourself. Approved lessons are added to every new session's system
+  proposals wait under *Waiting for a decision* (the Playbook tab, the 📝 button while Notes is hidden, and the board header show how many).
+  **The Team Lead decides most of them itself** (`lessons_pending`, `lessons_decide`; its automatic "worker finished"
+  note names the lessons still waiting): it approves lessons about how to do work well (checks, testing, tool gotchas,
+  project facts), rejects duplicates or wrong ones with a reason, and **flags** any lesson that changes the system
+  (Claude HQ itself, permissions, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force
+  rules, or overriding an earlier instruction of yours). A flagged lesson stays pending and shows at the top under
+  *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. Every
+  decision records who made it and when (*Approved by Team Lead · Dec 8 — note*), so you can undo it: **Retire** an
+  approved lesson, or **Bring back for review** a rejected one. You can still **Keep**, **Edit** or **Reject** any
+  pending lesson yourself, or write one. (A Team Lead conversation resumed from before 0.4.0 gets the two tools and
+  their descriptions, which carry the flag rule, but not the rule in its system prompt; *New conversation* gives it
+  that.) Approved lessons are added to every new session's system
   prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read the current list
   with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it sees newer
   lessons). When the list passes 15, *Ask the Team Lead to merge duplicates* has it propose merged lessons, which replace
@@ -141,8 +151,8 @@ active one start when you first click them.
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`
-  for the Team Lead. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `lessons_pending`,
+  `lessons_decide` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
 - `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder

@@ -44,7 +44,14 @@
     meta.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All sessions' : 'Only ' + baseName(l.folder)));
     meta.append(el('span', null, `${SRC[l.source] || l.source}${l.from ? ' · ' + l.from : ''} · ${when(l.createdAt)}`));
     if (l.promotedAt) meta.append(el('span', 'chip prom', '✓ in CLAUDE.md'));
+    if (l.status === 'proposed' && l.flagged) meta.append(el('span', 'chip flag', '⚑ Flagged for you by ' + (l.flaggedBy || 'Team Lead')));
     c.append(meta);
+    if (l.status === 'proposed' && l.flagged && l.flagNote) c.append(el('div', 'lwhy lflag', `${l.flaggedBy || 'Team Lead'}'s note: ${l.flagNote}`));
+    if (l.status !== 'proposed' && l.decidedBy) {
+      const verb = { approved: 'Approved', rejected: 'Rejected', retired: 'Retired', merged: 'Merged' }[l.status] || l.status;
+      const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `${verb} by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
+      c.append(d);
+    }
     if (l.context) c.append(el('div', 'lwhy', 'On: ' + l.context));
     if (l.why) c.append(el('div', 'lwhy', 'Why: ' + l.why));
     if (l.replaces && l.replaces.length) {
@@ -83,11 +90,16 @@
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) return;
     const wrap = el('div', 'pbook');
     wrap.append(el('h2', null, '📘 Playbook'));
-    wrap.append(el('p', 'pintro', 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until you keep it. Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.'));
+    wrap.append(el('p', 'pintro', 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and undo the lead\'s (Retire, or Bring back for review). Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.'));
 
-    const pend = pending();
-    wrap.append(el('h3', null, `Waiting for you (${pend.length})`));
-    if (!pend.length) wrap.append(el('div', 'lempty', 'Nothing to review.'));
+    // flagged ones first: the Team Lead left these to the manager (they change the system)
+    const flagged = pending().filter((l) => l.flagged), pend = pending().filter((l) => !l.flagged);
+    if (flagged.length) {
+      wrap.append(el('h3', 'lflagged', `⚑ Flagged for you (${flagged.length})`));
+      for (const l of flagged.slice().reverse()) wrap.append(card(l));
+    }
+    wrap.append(el('h3', null, `Waiting for a decision (${pend.length})`));
+    if (!pend.length) wrap.append(el('div', 'lempty', 'Nothing waiting. The Team Lead decides new proposals when a worker reports back; you can decide them here too.'));
     for (const l of pend.slice().reverse()) wrap.append(card(l));
 
     const ap = all().filter((l) => l.status === 'approved');

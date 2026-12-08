@@ -561,9 +561,11 @@ function renderBoard() {
   const ae = document.activeElement;
   if (ae && ae.closest && ae.closest('#cards .fb')) { boardDirty = true; return; }
   boardDirty = false;
-  const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
+  // the Team Lead decides most proposals; the ones it flagged are the manager's to decide
+  const lpAll = (S.lessons || []).filter((l) => l.status === 'proposed'), lf = lpAll.filter((l) => l.flagged).length, lp = lpAll.length;
   const pl = $('#pbLink');
-  pl.textContent = lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} to review` : '';
+  pl.textContent = lf ? `⚑ ${lf} lesson${lf > 1 ? 's' : ''} flagged for you` : lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} pending` : '';
+  pl.classList.toggle('flagged', !!lf);
   pl.onclick = () => showNotes('playbook');
   // Running opens from here too, so it is reachable while the Notes column is hidden or folded
   const rl = $('#runLink'), rn = (S.running || []).filter((p) => p.status === 'running').length;
