@@ -54,16 +54,19 @@ const Notes = (() => {
       if (sendBtn.dataset.mode === 'line') sendMenu(+sendBtn.dataset.li, 'line', r);
       else sendMenu(null, 'selection', r);
     };
-    sendBtn.onmouseenter = () => clearTimeout(hoverHide);
+    sendBtn.onmouseenter = () => { clearTimeout(hoverHide); if (sendBtn.dataset.mode === 'line') sendBtn.textContent = '▶ Send to…'; };
+    sendBtn.onmouseleave = () => { if (sendBtn.dataset.mode === 'line') sendBtn.textContent = '▶'; };
     wrap.append(sendBtn);
     ed = new MdEditor(wrap, {
       onChange: (t) => { const n = cur(); if (!n) return; n.text = t; hq.notesSet(n.id, t); },
-      onCursor: (pos) => { const n = cur(); if (!n) return; N.cursors[n.id] = pos; clearTimeout(cursorTimer); cursorTimer = setTimeout(() => hq.notesCursor(n.id, pos), 400); },
+      onCursor: (pos) => { const n = cur(); if (!n) return; N.cursors[n.id] = pos; clearTimeout(cursorTimer); cursorTimer = setTimeout(() => hq.notesCursor(n.id, pos), 400); placeLineBtn(); },
       onHover: (li, ln) => hover(li, ln),
       onSelect: (s, e) => selectBtn(s, e),
       onOpenTab: (tabId) => { if (S.tabs.some((t) => t.id === tabId)) { hq.activate(tabId); setTimeout(() => focusTerm(tabId), 30); } else toast('That session is closed.'); },
       onOpenUrl: (u) => hq.openUrl(u),
     });
+    // leaving the note (a click in a terminal, the board…) takes the caret row's button away; hovering still shows it
+    ed.root.addEventListener('focusout', () => setTimeout(placeLineBtn, 0));
     v.append(bar, tools, wrap);
     renderBar();
   }
@@ -208,25 +211,45 @@ const Notes = (() => {
   }
 
   // ------------------------------------------------------------ Send to…
-  function hover(li, ln) {
+  // A small ▶ in the left margin of the line under the mouse or, when the mouse is elsewhere, of the line with the
+  // caret; it opens "Send to…". It sits in the margin so it never covers the text, and says "▶ Send to…" only while
+  // pointed at. Any line with text can be sent: a ☐ task, a bullet, plain text or a heading; not a blank line, a code
+  // block or a rule.
+  function sendable(li) {
+    const l = ed.lines[li], ln = ed.root.children[li];
+    if (l == null || !ln || !cleanLine(l)) return false;
+    return !['fence', 'codeblock', 'hr'].some((c) => ln.classList.contains(c));
+  }
+  function hover(li) {
     clearTimeout(hoverHide);
+    const next = li >= 0 && sendable(li) ? li : -1;
+    // moving off the line (e.g. onto the button itself) waits a moment, so the button can be reached
+    if (next < 0 && hoverLi >= 0) { hoverHide = setTimeout(() => { hoverLi = -1; placeLineBtn(); }, 250); return; }
+    hoverLi = next;
+    placeLineBtn();
+  }
+  function placeLineBtn() {
     const btn = $n('#nsend');
-    if (btn.dataset.mode === 'sel') return;
-    if (li < 0 || !ln || !MdEditor.RX.task.test(ed.lines[li] || '')) { hoverHide = setTimeout(hideSend, 250); return; }
-    hoverLi = li;
+    if (!btn || !ed || btn.dataset.mode === 'sel') return;
+    let li = hoverLi >= 0 && sendable(hoverLi) ? hoverLi : -1;
+    if (li < 0) li = ed.hasFocus() && ed.active >= 0 && sendable(ed.active) ? ed.active : -1;
+    if (li < 0) { hideSend(); return; }
+    const ln = ed.root.children[li];
     btn.dataset.mode = 'line'; btn.dataset.li = li;
-    btn.textContent = '▶ Send to…';
-    btn.style.top = (ln.offsetTop + 1) + 'px'; btn.style.left = ''; btn.style.right = '14px';
+    if (!btn.matches(':hover')) btn.textContent = '▶';
+    btn.title = 'Send this line to the Team Lead (as a new task) or to a session; it then ticks itself when that session is done';
+    btn.classList.add('compact');
+    btn.style.top = (ln.offsetTop + 2) + 'px'; btn.style.left = '1px'; btn.style.right = '';
     btn.classList.remove('hidden');
   }
   function selectBtn(s, e) {
     const btn = $n('#nsend');
-    if (s === e) { if (btn.dataset.mode === 'sel') hideSend(); return; }
+    if (s === e) { if (btn.dataset.mode === 'sel') { hideSend(); placeLineBtn(); } return; }
     const sel = getSelection(); if (!sel.rangeCount) return;
     const r = sel.getRangeAt(0).getBoundingClientRect();
     const w = $n('#nedwrap'), wr = w.getBoundingClientRect();
     btn.dataset.mode = 'sel';
-    btn.textContent = '▶ Send selection to…';
+    btn.textContent = '▶ Send selection to…'; btn.classList.remove('compact'); btn.title = '';
     btn.style.top = (r.bottom - wr.top + w.scrollTop + 4) + 'px';
     btn.style.left = Math.max(8, Math.min(r.left - wr.left, wr.width - 190)) + 'px'; btn.style.right = '';
     btn.classList.remove('hidden');
@@ -234,12 +257,13 @@ const Notes = (() => {
   function hideSend() { const b = $n('#nsend'); if (b) { b.classList.add('hidden'); b.dataset.mode = ''; } }
 
   const CHIP = /\s*\[→ [^\]]*\]\(hq:tab\/[0-9a-f]+\/\d+\)/g;
-  function cleanTask(line) { return line.replace(CHIP, '').replace(/^\s*[-*+] \[[ xX]\]\s*/, '').trim(); }
+  // the text to send: without the chip and the line's markdown prefix (heading #, ☐, bullet, number, quote)
+  function cleanLine(line) { return line.replace(CHIP, '').replace(/^\s*(#{1,6}\s+|[-*+] \[[ xX]\]\s*|[-*+]\s+|\d+[.)]\s+|>\s?)/, '').trim(); }
 
   function sendMenu(li, mode, rect) {
     const n = cur(); if (!n) return;
     let text = '';
-    if (mode === 'line') text = cleanTask(ed.lines[li] || '');
+    if (mode === 'line') text = cleanLine(ed.lines[li] || '');
     else if (mode === 'selection') { const [a, f] = ed.sel(); text = ed.text().slice(Math.min(a, f), Math.max(a, f)).replace(CHIP, '').trim(); }
     else text = n.text.replace(CHIP, '').trim();
     if (!text) { toast('Nothing to send.'); return; }
@@ -265,7 +289,12 @@ const Notes = (() => {
       let i = ed.lines[li] === lineSrc ? li : ed.lines.indexOf(lineSrc);
       if (i >= 0) {
         const name = r.name.replace(/[[\]()]/g, '');
-        ed.replaceLine(i, ed.lines[i].replace(CHIP, '').replace(/\s+$/, '') + ` [→ ${name}](hq:tab/${r.tabId}/${r.at})`);
+        let src = ed.lines[i].replace(CHIP, '').replace(/\s+$/, '');
+        // a plain line or a bullet becomes a ☐ task, so it can tick itself when the session is done
+        // (a heading or a quote keeps its form and only gets the → chip)
+        const RX = MdEditor.RX;
+        if (!RX.task.test(src) && !RX.heading.test(src) && !RX.quote.test(src)) { const m = src.match(/^(\s*)(?:[-*+]\s+|\d+[.)]\s+)?(.*)$/); src = m[1] + '- [ ] ' + m[2]; }
+        ed.replaceLine(i, src + ` [→ ${name}](hq:tab/${r.tabId}/${r.at})`);
       }
     }
     toast(`Sent to ${r.name}${r.held ? ' (it will be typed in once the session is free)' : ''}.`);
@@ -329,7 +358,7 @@ const Notes = (() => {
   // whether the Notes section is on screen (app.js decides: another section, a collapsed or folded panel is not)
   function show(v) { shown = v; }
   function focus() { if (booted) setTimeout(() => ed.focus(), 0); }
-  function info() { return N ? `Notes are plain .md files in ${N.dir}   ·   Ctrl+Shift+N quick capture · hover a ☐ task to send it to a session` : ''; }
+  function info() { return N ? `Notes are plain .md files in ${N.dir}   ·   Ctrl+Shift+N quick capture · hover a line (or put the cursor on it) and ▶ sends it to a session` : ''; }
   function refresh() { if (booted) renderBar(); }
 
   init();
