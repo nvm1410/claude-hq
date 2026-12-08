@@ -65,7 +65,7 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     return out;
   }
   const count = (re) => allLines().filter((l) => re.test(l)).length;
-  const ACTIVE_RE = /\/remote-control is active/;
+  const ACTIVE_RE = /^\s*\/remote-control is active · Continue here/; // Claude's own line, not a quote in the chat
   const DISC_RE = /⎿\s+Remote Control disconnected\./;
   // the header line ends with "· /rc" while connected ("· /rc connecting…" before); only while it is on screen
   const headerActive = () => screenRows().some((l) => /\s·\s\/rc\s*$/.test(l));
@@ -138,10 +138,10 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     const p = P();
     on = !!on;
     if (on === p.on) return;
-    // turning off: owed until a disconnect is confirmed, unless nothing can be connected now
+    // turning off: a disconnect is owed until Claude confirms it (or its hint says it is not connected). Also when the
+    // lead is not running now: a lead that was connected when it stopped reconnects by itself on resume.
     const lead = getLead(); const r = lead && R(lead.id);
-    const mayBeConnected = !!(r && r.proc) && status !== 'off';
-    setPersist({ on, owed: on ? false : (mayBeConnected || p.owed) });
+    setPersist({ on, owed: !on });
     log('remote control: switch', on ? 'on' : 'off');
     tries = 0; failNote = ''; pending = null; nextAt = Date.now();
     if (on) {
@@ -167,10 +167,12 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
   // Idle on screen: the input box shows (an approval or any other dialog replaces it) and the footer has no
   // "esc to interrupt" (shown while Claude works). Used when HQ's live state is stale, e.g. after a prompt answered
   // "No" (Claude sends no Stop hook then), and only once it has held for STEADY_MS.
+  // the spinner row while Claude works: "✽ Burrowing… (17s · ↓ 102 tokens)"
+  const SPINNER = /…\s*\((?:\d+[hms]\s*)+·/;
   let screenIdleSince = 0;
   const STEADY_MS = 10_000;
   function screenIdle() {
-    const ok = inputText() !== null && !screenRows().some((l) => /esc to interrupt/i.test(l));
+    const ok = inputText() !== null && !screenRows().some((l) => /esc to interrupt/i.test(l) || SPINNER.test(l));
     if (!ok) screenIdleSince = 0; else if (!screenIdleSince) screenIdleSince = Date.now();
     return ok && Date.now() - screenIdleSince >= STEADY_MS;
   }
@@ -178,7 +180,7 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     if (!r.proc || !r.ready) return 'the Team Lead is starting';
     const steady = screenIdle();
     if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? 'the Team Lead is waiting for an approval' : 'the Team Lead is busy';
-    if (r.queue && r.queue.length) return 'a message is waiting to be typed into the Team Lead';
+    if ((r.queue && r.queue.length) || Date.now() < (r.typingUntil || 0)) return 'a message is waiting to be typed into the Team Lead';
     if (Date.now() - (r.lastManagerInput || 0) < QUIET_MS) return 'you are typing in the Team Lead tab';
     if (inputText() === null) return 'the Team Lead\'s input box is not showing (a menu or prompt is open)';
     return '';
@@ -200,11 +202,12 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     const p = P();
     const lead = getLead();
     if (!p.on && !p.owed) { pending = null; if (status !== 'off') setStatus('off'); return; }
-    if (!lead) { setStatus(p.on ? 'connecting' : 'off', 'There is no Team Lead tab'); return; }
+    if (!lead) { setStatus(p.on ? 'connecting' : 'disconnecting', p.on ? 'There is no Team Lead tab' : 'Turning off when the Team Lead is reopened'); return; }
     const r = R(lead.id);
     if (pending && pending.kind !== (p.on ? 'enable' : 'disable')) pending = null; // the switch flipped meanwhile
     if (!r.proc || r.proc !== termFor) {
       if (p.on) setStatus('connecting', 'Waiting for the Team Lead to start (press Enter in its tab if it exited)');
+      else setStatus('disconnecting', 'Turning off when the Team Lead next starts');
       return;
     }
     if (p.on) {
@@ -238,11 +241,15 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     let outcome = null; // null = nothing typed is left behind
     try {
       write(CMD);
-      const h = await waitFor(() => (inputText() === CMD ? hint() : null), 2500);
+      const noCmd = () => screenRows().some((l) => /No commands match "\/remote-control"/.test(l));
+      const h = await waitFor(() => (inputText() === CMD ? hint() || (noCmd() && 'none') : null), 2500);
       const typed = inputText();
-      if (!h || typed !== CMD) {
+      if (!h || h === 'none' || typed !== CMD) {
         erase(); // takes back exactly what HQ typed: a draft the manager left in the box stays as it was
-        outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: 'the Team Lead\'s input box has unsent text' } : { fail: 'could not read Claude\'s hint for /remote-control' };
+        outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: 'the Team Lead\'s input box has unsent text' }
+          : h === 'none' && kind === 'disable' ? { off: true } // no Remote Control here: nothing to disconnect
+          : h === 'none' ? { fail: 'Remote Control is not available in the Team Lead\'s Claude Code (it needs a claude.ai subscription login, and no setting or variable that turns it off)' }
+          : { fail: 'could not read Claude\'s hint for /remote-control' };
         return;
       }
       const connected = /^Disconnect/i.test(h);

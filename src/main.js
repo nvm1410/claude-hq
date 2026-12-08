@@ -371,6 +371,7 @@ function flushQueue(tab) {
     }, delay);
     delay += 1200;
   }
+  r.typingUntil = Date.now() + delay; // the last Enter goes out 250 ms after its paste: nothing else types until then
 }
 
 function closeTab(tabId) {

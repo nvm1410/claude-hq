@@ -307,21 +307,23 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
   90 s apart), then **failed**; switch off and on to try again.
 - **Turning it off**: the lead is started without the flag from then on. A lead that was connected when it stopped
   reconnects by itself when resumed, so HQ also disconnects it: `/remote-control` > *Disconnect this session*, at the
-  lead's next idle moment. If the lead is busy, or the app closes first, that disconnect is remembered and done after
-  the next start.
+  lead's next idle moment. If the lead is busy, closed or not running, or the app closes first, that disconnect is
+  remembered and done after the next start.
 - **Never into a busy session, never approving a prompt**: HQ types only when the lead is idle (its last turn ended,
-  no message waiting to be typed, you have not typed into it for 8 s), and reads every step on its own copy of the
+  or for 10 s its screen shows the input box and no "esc to interrupt" or working spinner; no message of HQ's own
+  still being typed; you have not typed into it for 8 s), and reads every step on its own copy of the
   lead's screen first. Enter is pressed only when the screen shows exactly `/remote-control` alone in the input box
   with Claude's hint for it, or the Remote Control panel with *Disconnect this session* selected. A permission or any
   other prompt replaces the input box, so it is never answered. If you left unsent text in the lead's input box, HQ
   removes only what it typed (your text stays) and waits. Your own keystrokes into the lead during those 1-2 seconds
   are held and passed on right after.
-- **Limits**: each time Remote Control is turned on again, the Claude app lists a new session entry (the
-  conversation is the same). A connection dropped by the network while the lead runs is not detected (Claude Code
-  normally reconnects by itself). Remote Control needs a claude.ai subscription login; Claude Code may ask a one-time
-  question the very first time Remote Control is used on an account, which you answer in the lead's tab. Turning
-  Remote Control off by hand in the lead's tab while the switch is on makes HQ connect it again at the next idle
-  moment.
+- **Limits**: a connection dropped by the network while the lead runs is not detected (Claude Code normally
+  reconnects by itself). Remote Control needs a claude.ai subscription login; without it (or with a setting or
+  variable that turns it off) the switch shows **failed** with that reason. Turning Remote Control off by hand in the
+  lead's tab while the switch is on makes HQ connect it again at the next idle moment. Not checked from the Claude
+  app's side: each time Remote Control is turned on again Claude Code gives a new session link (the conversation is
+  the same), so the app probably lists a new entry; and Claude Code may ask a one-time question the very first time
+  Remote Control is used on an account (answer it in the lead's tab; until then the switch stays amber, then red).
 
 ## Closing and reopening
 
