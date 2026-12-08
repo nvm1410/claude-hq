@@ -42,7 +42,29 @@ if (!GOT_LOCK) { app.exit(0); process.exit(0); }
 fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
-if (process.env.NO_COLOR !== undefined) log('started with NO_COLOR set (e.g. from a Claude Code shell): not passed to Claude tabs');
+// What a Claude Code shell sets for the commands it runs (checked in Claude Code 2.1.x). An HQ started from one (e.g.
+// relaunched by an install script) would pass it all on to every tab and keys_run command.
+// - CLAUDE_SESSION_ENV: the markers that say "running inside Claude Code" and the parent session's ids, socket and
+//   messaging token. Nobody sets these on purpose: taken out of HQ's own environment at once.
+// - CLAUDE_SHELL_ENV: generic ones a person might also set on purpose. Kept out of the tabs only when HQ itself was
+//   started from a Claude Code shell (CLAUDECODE was set); NO_COLOR always (passed on, every tab draws without colour
+//   or dim, and Claude Code's grey prompt suggestion looks like typed text).
+// TEMP, TMP and SHELL are left alone. HQ's own CLAUDE_HQ_TAB / COLORTERM are set per tab in startPty.
+const CLAUDE_SESSION_ENV = ['CLAUDECODE', 'AI_AGENT', 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH',
+  'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_SESSION_ATTENDED',
+  'CLAUDE_CODE_STARTER_MAY_HOLD_CONNECTOR_FILE', 'CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS', 'CLAUDE_CODE_STARTER_SAVES_NOTHING',
+  'CLAUDE_CODE_INVOKED_SKILLS', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_BRIDGE_SESSION_ID',
+  'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_TMPDIR'];
+const CLAUDE_SHELL_ENV = ['CLAUDE_EFFORT', 'PYTHONIOENCODING', 'GIT_EDITOR', 'GIT_ASKPASS', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE',
+  'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_SYSTEM', 'COREPACK_ENABLE_AUTO_PIN', 'TMPDIR', 'TMPPREFIX', 'TRACEPARENT', 'BUN_OPTIONS'];
+const FROM_CLAUDE_SHELL = process.env.CLAUDECODE !== undefined;
+const TAB_ENV_DROP = ['NO_COLOR', ...(FROM_CLAUDE_SHELL ? CLAUDE_SHELL_ENV : [])];
+{
+  const gone = CLAUDE_SESSION_ENV.filter((k) => k in process.env);
+  for (const k of gone) delete process.env[k];
+  const kept = TAB_ENV_DROP.filter((k) => k in process.env);
+  if (gone.length || kept.length) log('started from a Claude Code shell?', FROM_CLAUDE_SHELL ? 'yes' : 'no', '- removed:', gone.join(' ') || 'none', '- not passed to tabs:', kept.join(' ') || 'none');
+}
 const notes = createNotes(DATA, log);
 const lessons = createLessons(DATA, log);
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
@@ -286,9 +308,7 @@ function startPty(tab, cols, rows) {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription
   delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ATTACH_CONSOLE;
-  // HQ started from a Claude Code shell (e.g. relaunched after an install) inherits NO_COLOR=1, which Claude Code adds to
-  // its tool shells. Passed on, every tab draws without colour or dim, and a grey prompt suggestion looks typed.
-  delete env.NO_COLOR;
+  for (const k of TAB_ENV_DROP) delete env[k]; // NO_COLOR and, if HQ was started from a Claude Code shell, its other variables
   env.CLAUDE_HQ_TAB = tab.id;
   env.COLORTERM = 'truecolor';
 
