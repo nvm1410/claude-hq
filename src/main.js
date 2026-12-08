@@ -42,6 +42,7 @@ if (!GOT_LOCK) { app.exit(0); process.exit(0); }
 fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
+if (process.env.NO_COLOR !== undefined) log('started with NO_COLOR set (e.g. from a Claude Code shell): not passed to Claude tabs');
 const notes = createNotes(DATA, log);
 const lessons = createLessons(DATA, log);
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
@@ -285,6 +286,9 @@ function startPty(tab, cols, rows) {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription
   delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ATTACH_CONSOLE;
+  // HQ started from a Claude Code shell (e.g. relaunched after an install) inherits NO_COLOR=1, which Claude Code adds to
+  // its tool shells. Passed on, every tab draws without colour or dim, and a grey prompt suggestion looks typed.
+  delete env.NO_COLOR;
   env.CLAUDE_HQ_TAB = tab.id;
   env.COLORTERM = 'truecolor';
 
