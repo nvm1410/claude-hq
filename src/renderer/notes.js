@@ -1,16 +1,14 @@
-/* Notes tab: Notepad-style note tabs over a live markdown editor, quick capture (Ctrl+Shift+N),
-   and "Send to…" a session. Main owns the files; every edit is sent to main, which writes it. */
+/* Notes section (in the side panel): Notepad-style note tabs over a live markdown editor, quick capture
+   (Ctrl+Shift+N), and "Send to…" a session. Main owns the files; every edit is sent to main, which writes it. */
 const Notes = (() => {
   const $n = (s) => document.querySelector(s);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let N = null;               // { dir, order, active, cursors, notes: Map(id -> {id,title,archived,archivedAt,text}) }
   let ed = null;
   const hists = new Map();    // per-note undo history
-  let view = 'note';          // 'note' | 'playbook'
   let shown = false, booted = false;
   let cursorTimer = null;
   let hoverLi = -1, hoverHide = null;
-  const extra = { views: {} }; // other views (Playbook) register here
 
   // ------------------------------------------------------------ boot
   async function init() {
@@ -66,8 +64,7 @@ const Notes = (() => {
       onOpenTab: (tabId) => { if (S.tabs.some((t) => t.id === tabId)) { hq.activate(tabId); setTimeout(() => focusTerm(tabId), 30); } else toast('That session is closed.'); },
       onOpenUrl: (u) => hq.openUrl(u),
     });
-    const other = el('div', 'nother hidden'); other.id = 'nother';
-    v.append(bar, tools, wrap, other);
+    v.append(bar, tools, wrap);
     renderBar();
   }
 
@@ -76,9 +73,9 @@ const Notes = (() => {
   function renderBar() {
     const bar = $n('#ntabs'); if (!bar || bar.querySelector('input')) return;
     // only rebuild when the tabs themselves changed, so a click never replaces the element being double-clicked
-    const sig = JSON.stringify([Object.entries(extra.views).map(([k, x]) => [k, x.label, x.badge ? x.badge() : '']), N.order.map((id) => [id, (N.notes.get(id) || {}).title]), [...N.notes.values()].filter((n) => n.archived).length]);
+    const sig = JSON.stringify([N.order.map((id) => [id, (N.notes.get(id) || {}).title]), [...N.notes.values()].filter((n) => n.archived).length]);
     if (sig === barSig) {
-      for (const t of bar.querySelectorAll('.ntab')) t.classList.toggle('active', t.dataset.key === (view === 'note' ? N.active : view));
+      for (const t of bar.querySelectorAll('.ntab')) t.classList.toggle('active', t.dataset.key === N.active);
       // same tabs: scroll only when the active tab changed (this runs on every app update, and a strip scrolled
       // by hand with the wheel must stay where it was)
       revealActive(bar.querySelector('.ntscroll'), false);
@@ -89,23 +86,15 @@ const Notes = (() => {
     const keep = bar.querySelector('.ntscroll') ? bar.querySelector('.ntscroll').scrollLeft : 0;
     const strip = tabStrip(el('div', 'ntscroll'));
     bar.replaceChildren(strip);
-    for (const [key, x] of Object.entries(extra.views)) {
-      const t = el('div', 'ntab pinned' + (view === key ? ' active' : '')); t.dataset.key = key;
-      t.append(el('span', 'nm', x.label));
-      if (x.badge && x.badge()) t.append(el('span', 'nbadge', x.badge()));
-      t.title = x.title || '';
-      t.onclick = () => setView(key);
-      strip.append(t);
-    }
     for (const id of N.order) {
       const n = N.notes.get(id); if (!n) continue;
-      const t = el('div', 'ntab' + (view === 'note' && id === N.active ? ' active' : '')); t.dataset.key = id;
+      const t = el('div', 'ntab' + (id === N.active ? ' active' : '')); t.dataset.key = id;
       const nm = el('span', 'nm', n.title);
       const x = el('button', 'x', '✕'); x.title = 'Close (archives the note; restore it from Archived)';
       x.onclick = (e) => { e.stopPropagation(); archive(id); };
       t.append(nm, x);
       t.title = n.title + '\nDouble-click to rename · drag to reorder';
-      t.onclick = () => { if (view === 'note' && id === N.active) return; setView('note', true); openNote(id); };
+      t.onclick = () => { if (id !== N.active) openNote(id); };
       t.ondblclick = () => renameNote(t, n);
       t.onauxclick = (e) => { if (e.button === 1) archive(id); };
       t.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, [['Rename', () => renameNote(t, n)], ['▶ Send note to…', () => { openNote(id); sendMenu(null, 'note', { left: e.clientX, bottom: e.clientY }); }], ['Open notes folder', () => hq.openPath(N.dir)], null, ['Close (archive)', () => archive(id)]]); };
@@ -127,7 +116,7 @@ const Notes = (() => {
     const add = el('button', 'nadd', '+'); add.title = 'New note';
     add.onclick = async () => {
       const r = await hq.notesCreate('Untitled');
-      load(r.snap); view = 'note'; setView('note', true); openNote(r.id, false, true); renderBar();
+      load(r.snap); openNote(r.id, false, true); renderBar();
       const t = [...$n('#ntabs').querySelectorAll('.ntab')].find((x) => x.classList.contains('active'));
       if (t) renameNote(t, N.notes.get(r.id));
     };
@@ -138,8 +127,8 @@ const Notes = (() => {
     ab.disabled = !arch.length;
     ab.onclick = () => archMenu();
     bar.append(ab);
-    const hide = el('button', 'hide-col', '«'); hide.title = 'Hide notes (Ctrl+Alt+B; 📝 in the tab bar brings them back)';
-    hide.onclick = () => toggleCol('notes', false);
+    const hide = el('button', 'hide-col', '«'); hide.title = 'Hide the side panel (Ctrl+B)';
+    hide.onclick = () => hidePanel();
     bar.append(hide);
     strip.scrollLeft = keep;
     revealActive(strip, true);
@@ -171,7 +160,7 @@ const Notes = (() => {
 
   // scroll the tab strip (only the strip) so the active tab is fully visible
   function revealActive(strip, always) {
-    const key = view === 'note' ? N.active : view;
+    const key = N.active;
     if (!strip || (!always && key === revealedKey)) return;
     revealedKey = key;
     revealIn(strip, strip.querySelector('.ntab.active'));
@@ -209,24 +198,13 @@ const Notes = (() => {
     const n = N.notes.get(id);
     const snap = await hq.notesArchive(id);
     load(snap);
-    if (view === 'note') openNote(N.active);
+    openNote(N.active);
     renderBar();
     toast(`Archived "${n.title}".`, 'Undo', () => restore(id));
   }
   async function restore(id) {
     const snap = await hq.notesRestore(id);
-    load(snap); setView('note'); openNote(id); renderBar();
-  }
-  function setView(v, noFocus) {
-    view = v;
-    const other = $n('#nother');
-    const isNote = v === 'note';
-    $n('#nedwrap').classList.toggle('hidden', !isNote);
-    $n('#ntools').classList.toggle('hidden', !isNote);
-    other.classList.toggle('hidden', isNote);
-    if (!isNote && extra.views[v]) extra.views[v].render(other);
-    renderBar();
-    if (isNote && !noFocus) setTimeout(() => ed.focus(), 0);
+    load(snap); openNote(id); renderBar();
   }
 
   // ------------------------------------------------------------ Send to…
@@ -282,7 +260,7 @@ const Notes = (() => {
     const r = await hq.notesSend(target, msg);
     if (!r || !r.ok) { toast(r && r.error ? r.error : 'Could not send.'); return; }
     hideSend();
-    if (mode === 'line' && note.id === N.active && view === 'note') {
+    if (mode === 'line' && note.id === N.active) {
       // find the line again (the note may have changed while the menu was open)
       let i = ed.lines[li] === lineSrc ? li : ed.lines.indexOf(lineSrc);
       if (i >= 0) {
@@ -327,7 +305,7 @@ const Notes = (() => {
         const r = await hq.notesCapture(v);
         load(r.snap);
         const n = N.notes.get(r.id);
-        if (view === 'note' && N.active === r.id) ed.applyExternal(n.text);
+        if (N.active === r.id) ed.applyExternal(n.text);
         renderBar();
         closeCapture();
         toast('Added to Inbox.');
@@ -348,18 +326,14 @@ const Notes = (() => {
   }
 
   // ------------------------------------------------------------ public
-  // whether the Notes column is on screen (app.js decides; hidden or folded columns are not)
-  function show(v) {
-    const was = shown; shown = v;
-    if (v && !was && booted && view !== 'note' && extra.views[view]) extra.views[view].render($n('#nother'));
-  }
-  function focus() { if (booted && view === 'note') setTimeout(() => ed.focus(), 0); }
+  // whether the Notes section is on screen (app.js decides: another section, a collapsed or folded panel is not)
+  function show(v) { shown = v; }
+  function focus() { if (booted) setTimeout(() => ed.focus(), 0); }
   function info() { return N ? `Notes are plain .md files in ${N.dir}   ·   Ctrl+Shift+N quick capture · hover a ☐ task to send it to a session` : ''; }
-  function register(key, viewDef) { extra.views[key] = viewDef; if (booted) renderBar(); }
-  function refresh() { if (booted) { renderBar(); if (shown && view !== 'note' && extra.views[view]) extra.views[view].render($n('#nother')); } }
+  function refresh() { if (booted) renderBar(); }
 
   init();
-  return { show, focus, info, capture, register, refresh, setView, get view() { return view; } };
+  return { show, focus, info, capture, refresh };
 })();
 
 window.Notes = Notes;

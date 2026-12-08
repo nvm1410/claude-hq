@@ -9,28 +9,43 @@
 </head>
 <body>
 <div id="app">
-  <aside id="side">
-    <div class="pane-head">
-      <span>Folders</span>
-      <span class="grow"></span>
-      <button id="addRoot" title="Add a root folder">+</button>
-      <button id="sideHide" class="hide-col" title="Hide folders (Ctrl+B)">«</button>
-    </div>
-    <div id="tree" tabindex="0"></div>
-    <div id="sideFoot">
-      <button id="newHere" class="primary" title="Ctrl+Shift+T">New session in <b id="selName">…</b></button>
-    </div>
-  </aside>
-  <div class="split" data-split="sidebar"></div>
-  <section id="notesCol">
-    <div id="notesView"></div>
-    <div id="notesInfo"></div>
-  </section>
-  <div class="split" data-split="notes"></div>
+  <!-- activity bar (like VS Code's): one icon per section; the chosen one opens in the side panel next to it -->
+  <nav id="actbar">
+    <button class="act" data-sec="folders"><svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M3 10h18"/></svg><span class="abadge hidden"></span></button>
+    <button class="act" data-sec="notes"><svg viewBox="0 0 24 24"><path d="M14.5 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7.5z"/><path d="M14.5 3v4.5H19"/><path d="M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span class="abadge hidden"></span></button>
+    <button class="act" data-sec="playbook"><svg viewBox="0 0 24 24"><path d="M12 6.5C10.3 5 7.8 4.5 4 4.5v13.5c3.8 0 6.3.5 8 2 1.7-1.5 4.2-2 8-2V4.5c-3.8 0-6.3.5-8 2z"/><path d="M12 6.5V20"/></svg><span class="abadge hidden"></span></button>
+    <button class="act" data-sec="running"><svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M12 2.5V6M18.2 6.8l1.6-1.6"/></svg><span class="abadge hidden"></span></button>
+  </nav>
+  <!-- the side panel: one section at a time -->
+  <div id="panel">
+    <aside id="side" class="sec" data-sec="folders">
+      <div class="pane-head">
+        <span>Folders</span>
+        <span class="grow"></span>
+        <button id="addRoot" title="Add a root folder">+</button>
+        <button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button>
+      </div>
+      <div id="tree" tabindex="0"></div>
+      <div id="sideFoot">
+        <button id="newHere" class="primary" title="Ctrl+Shift+T">New session in <b id="selName">…</b></button>
+      </div>
+    </aside>
+    <section id="notesCol" class="sec" data-sec="notes">
+      <div id="notesView"></div>
+      <div id="notesInfo"></div>
+    </section>
+    <section id="pbCol" class="sec" data-sec="playbook">
+      <div class="pane-head"><span>Playbook</span><span class="grow"></span><button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button></div>
+      <div id="pbView" class="secbody" tabindex="-1"></div>
+    </section>
+    <section id="runCol" class="sec" data-sec="running">
+      <div class="pane-head"><span>Running</span><span class="grow"></span><button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button></div>
+      <div id="runView" class="secbody" tabindex="-1"></div>
+    </section>
+  </div>
+  <div class="split" data-split="panel"></div>
   <main id="center">
     <div id="tabbar">
-      <button id="sideToggle" class="coltog" title="Show / hide folders (Ctrl+B)">📁</button>
-      <button id="notesToggle" class="coltog" title="Show / hide notes (Ctrl+Alt+B)">📝<span id="notesBadge" class="nbadge hidden"></span></button>
       <div id="tabs"></div>
       <button id="newTab" title="New session in the selected folder (Ctrl+Shift+T)">+</button>
     </div>

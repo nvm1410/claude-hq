@@ -33,78 +33,150 @@ let selected = null;
   setInterval(renderBoard, 30000);
 })();
 
-// ------------------------------------------------------------ layout + splitters
-// Four columns: Folders | Notes | Claude sessions | Board. LAY is the renderer's own copy of the saved layout (widths
-// the manager dragged to, and which columns they hid with 📁 / 📝, Ctrl+B / Ctrl+Alt+B); state pushes from main
-// never overwrite it, so a push in the middle of a drag cannot make a column jump.
-// On a smaller window the widths are squeezed for display only (never saved): Notes shrinks first, then the folder
-// tree, then the board; when even that leaves the terminal too narrow, Notes and then the tree fold away behind
-// their toggle buttons and open over the terminal when clicked.
-const MIN_SIDE = 160, MIN_NOTES = 260, MIN_BOARD = 260;
+// ------------------------------------------------------------ layout: activity bar, one side panel, splitters
+// Like VS Code: an icon column on the far left (Folders, Notes, Playbook, Running); the chosen section opens in ONE
+// side panel next to it, so the screen has at most three parts: side panel | Claude sessions | Board. Clicking the
+// active icon (or Ctrl+B) collapses the panel. LAY is the renderer's own copy of the saved layout (the section, whether
+// the panel is collapsed, a width per section, the board width); state pushes from main never overwrite it, so a
+// push in the middle of a drag cannot make a column jump.
+// On a smaller window the widths are squeezed for display only (never saved): the panel shrinks first, then the
+// board; when even that leaves the terminal too narrow, the panel folds away and opens over the terminal from the
+// activity bar, closing again on a click outside it.
+const SECTIONS = ['folders', 'notes', 'playbook', 'running'];
+const SEC_LABEL = { folders: 'Folders', notes: 'Notes', playbook: 'Playbook', running: 'Running' };
+const SEC_KEYS = { folders: 'Ctrl+Shift+1 or Ctrl+Shift+E', notes: 'Ctrl+Shift+2', playbook: 'Ctrl+Shift+3', running: 'Ctrl+Shift+4' };
+const SEC_MIN = { folders: 160, notes: 260, playbook: 260, running: 260 };
+const SEC_MAX = { folders: 600, notes: 1400, playbook: 1400, running: 1400 };
+const SEC_DEF = { folders: 270, notes: 380, playbook: 380, running: 380 };
+const MIN_BOARD = 260, ACTBAR_W = 48;
 let LAY = null;
-const open = { side: false, notes: false };    // a folded column shown over the terminal
-const folded = { side: false, notes: false };  // folded because the window is too narrow (display only)
-function applyLayout() {
-  if (!LAY) LAY = Object.assign({ sidebar: 270, notes: 380, board: 380, sideHidden: false, notesHidden: false }, S.layout || {});
-  const W = innerWidth;
-  const MIN_CENTER = Math.max(420, Math.round(W * 0.3)); // the terminal keeps at least ~55 columns
-  let sw = LAY.sideHidden ? 0 : LAY.sidebar, nw = LAY.notesHidden ? 0 : LAY.notes, bw = LAY.board;
-  let over = sw + nw + bw + 4 + (sw ? 4 : 0) + (nw ? 4 : 0) + MIN_CENTER - W;
-  const shrink = (v, min) => { const d = Math.max(0, Math.min(over, v - min)); over -= d; return v - d; };
-  if (over > 0 && nw) nw = shrink(nw, MIN_NOTES);
-  if (over > 0 && sw) sw = shrink(sw, MIN_SIDE);
-  if (over > 0) bw = shrink(bw, MIN_BOARD);
-  folded.notes = over > 0 && nw > 0; if (folded.notes) { over -= nw + 4; nw = 0; }
-  folded.side = over > 0 && sw > 0; if (folded.side) { over -= sw + 4; sw = 0; }
-  if (over > 0) bw = Math.max(220, bw - over);
-  for (const k of ['side', 'notes']) if (!folded[k]) open[k] = false;
-  const b = document.body.classList;
-  b.toggle('side-hidden', !!LAY.sideHidden); b.toggle('notes-hidden', !!LAY.notesHidden);
-  b.toggle('side-collapsed', folded.side); b.toggle('side-open', folded.side && open.side);
-  b.toggle('notes-collapsed', folded.notes); b.toggle('notes-open', folded.notes && open.notes);
-  const st = document.documentElement.style;
-  st.setProperty('--sw', sw + 'px'); st.setProperty('--s1', sw ? '4px' : '0px');
-  st.setProperty('--nw', nw + 'px'); st.setProperty('--s2', nw ? '4px' : '0px');
-  st.setProperty('--bw', bw + 'px');
-  $('#sideToggle').classList.toggle('on', colVisible('side'));
-  $('#notesToggle').classList.toggle('on', colVisible('notes'));
-  if (window.Notes) Notes.show(colVisible('notes'));
-  notesBadge();
+let folded = false;        // the window is too narrow for the panel beside the terminal (display only)
+let overlay = false;       // the folded panel is open over the terminal
+let shownSec = null;       // the section on screen right now (null: none)
+const sectionViews = {};   // sections that draw themselves (Playbook, Running): { render(box), box }
+
+// The saved layout, cleaned up. 0.4.0 saved { sidebar, notes, board, sideHidden, notesHidden } (Folders and Notes were
+// two columns): the folder width becomes the Folders width, the notes width the Notes / Playbook / Running width, the
+// open column becomes the section (Folders if both were open), and the panel starts collapsed only if both were hidden.
+function migrateLayout(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  const num = (v, d, lo, hi) => (v != null && Number.isFinite(+v) && +v > 0 ? Math.round(Math.max(lo, Math.min(hi, +v))) : d);
+  const L = { section: 'folders', collapsed: false, widths: {}, board: num(o.board, 380, 240, 760) };
+  if (SECTIONS.includes(o.section)) { L.section = o.section; L.collapsed = !!o.collapsed; }
+  else if ('sideHidden' in o || 'notesHidden' in o) {
+    L.collapsed = !!o.sideHidden && !!o.notesHidden;
+    L.section = o.sideHidden && !o.notesHidden ? 'notes' : 'folders';
+  }
+  const w = o.widths && typeof o.widths === 'object' ? o.widths : {};
+  for (const k of SECTIONS) L.widths[k] = num(w[k] != null ? w[k] : (k === 'folders' ? o.sidebar : o.notes), SEC_DEF[k], SEC_MIN[k], SEC_MAX[k]);
+  return L;
 }
-const colVisible = (k) => !LAY[k === 'side' ? 'sideHidden' : 'notesHidden'] && (!folded[k] || open[k]);
+function applyLayout() {
+  if (!LAY) { LAY = migrateLayout(S.layout); if (JSON.stringify(LAY) !== JSON.stringify(S.layout)) saveLayout(); }
+  const W = innerWidth - ACTBAR_W;
+  const MIN_CENTER = Math.max(420, Math.round(innerWidth * 0.3)); // the terminal keeps at least ~55 columns
+  const want = LAY.widths[LAY.section];
+  let pw = LAY.collapsed ? 0 : want, bw = LAY.board;
+  let over = pw + (pw ? 4 : 0) + bw + 4 + MIN_CENTER - W;
+  const shrink = (v, min) => { const d = Math.max(0, Math.min(over, v - min)); over -= d; return v - d; };
+  if (over > 0 && pw) pw = shrink(pw, SEC_MIN[LAY.section]);
+  if (over > 0) bw = shrink(bw, MIN_BOARD);
+  folded = over > 0 && pw > 0; if (folded) { over -= pw + 4; pw = 0; }
+  if (over > 0) bw = Math.max(220, bw - over);
+  if (!folded) overlay = false;
+  const b = document.body.classList;
+  b.toggle('panel-hidden', !!LAY.collapsed);
+  b.toggle('panel-folded', folded); b.toggle('panel-open', folded && overlay);
+  const st = document.documentElement.style;
+  st.setProperty('--abw', ACTBAR_W + 'px');
+  st.setProperty('--pw', pw + 'px'); st.setProperty('--s1', pw ? '4px' : '0px');
+  st.setProperty('--ow', want + 'px');
+  st.setProperty('--bw', bw + 'px');
+  for (const s of document.querySelectorAll('#panel > .sec')) s.classList.toggle('on', s.dataset.sec === LAY.section);
+  for (const a of document.querySelectorAll('#actbar .act')) a.classList.toggle('on', panelShows(a.dataset.sec));
+  if (window.Notes) Notes.show(panelShows('notes'));
+  // a section that draws itself is drawn when it comes on screen (and on every state push while it is there)
+  const vis = panelVisible() ? LAY.section : null;
+  if (vis !== shownSec) { shownSec = vis; renderSection(); }
+  actBadges();
+}
+const panelVisible = () => !!LAY && !LAY.collapsed && (!folded || overlay);
+const panelShows = (k) => panelVisible() && LAY.section === k;
 function saveLayout() { hq.setUi({ layout: LAY }); }
-// 📁 / 📝 and Ctrl+B / Ctrl+Alt+B: hide or show a column (remembered). A column folded by a narrow window opens
-// over the terminal instead.
-function toggleCol(k, want) {
-  const key = k === 'side' ? 'sideHidden' : 'notesHidden';
-  const show = want == null ? !colVisible(k) : want;
-  const col = k === 'side' ? $('#side') : $('#notesCol');
-  const hadFocus = col.contains(document.activeElement);
-  if (show) { if (LAY[key]) { LAY[key] = false; saveLayout(); } applyLayout(); if (folded[k]) { open[k] = true; applyLayout(); } }
-  else if (folded[k]) { open[k] = false; applyLayout(); }
-  else { LAY[key] = true; saveLayout(); applyLayout(); }
-  if (!show && hadFocus) focusTerm(S.activeTabId);
+function renderSection() {
+  const v = shownSec && sectionViews[shownSec];
+  if (v) { try { v.render(v.box); } catch (e) { (window.__errs = window.__errs || []).push(String(e.stack)); } }
+}
+// Playbook and Running register here; they redraw only while their section is on screen
+function registerSection(k, def) { sectionViews[k] = def; if (shownSec === k) renderSection(); }
+// open a section in the side panel (board links, shortcuts, an icon that is not the active one)
+function showSection(k, noFocus) {
+  if (!SECTIONS.includes(k)) k = LAY.section;
+  if (LAY.section !== k || LAY.collapsed) { LAY.section = k; LAY.collapsed = false; saveLayout(); }
+  applyLayout();
+  if (folded && !overlay) { overlay = true; applyLayout(); }
+  fitActive();
+  if (!noFocus) focusSection(k);
+}
+// collapse the side panel (narrow window: just close it over the terminal; it stays docked when there is room again)
+function hidePanel() {
+  const hadFocus = $('#panel').contains(document.activeElement);
+  if (folded) { if (overlay) { overlay = false; applyLayout(); } }
+  else if (!LAY.collapsed) { LAY.collapsed = true; saveLayout(); applyLayout(); }
+  if (hadFocus) focusTerm(S.activeTabId);
   fitActive();
 }
-function closeOverlays() { if (open.side || open.notes) { open.side = open.notes = false; applyLayout(); } }
-// open Notes (and optionally one of its views, e.g. the Playbook), un-hiding the column if needed
-function showNotes(viewKey) { toggleCol('notes', true); if (viewKey && window.Notes) Notes.setView(viewKey); }
-$('#sideToggle').onclick = (e) => { e.stopPropagation(); toggleCol('side'); };
-$('#notesToggle').onclick = (e) => { e.stopPropagation(); toggleCol('notes'); if (colVisible('notes') && window.Notes) Notes.focus(); };
-$('#sideHide').onclick = () => toggleCol('side', false);
+// Ctrl+B: the panel with the last section used
+function togglePanel() { if (panelVisible()) hidePanel(); else showSection(LAY.section); }
+// an icon: open its section, or collapse the panel if that section is already open (VS Code)
+function clickSection(k) { if (panelShows(k)) hidePanel(); else showSection(k); }
+// Ctrl+Shift+1..4 / E: go to a section; pressed again from inside it, it collapses the panel
+function jumpSection(k) { if (panelShows(k) && $('#panel').contains(document.activeElement)) hidePanel(); else showSection(k); }
+function focusSection(k) {
+  setTimeout(() => {
+    if (!panelShows(k)) return;
+    if (k === 'notes') { if (window.Notes) Notes.focus(); }
+    else if (k === 'folders') $('#tree').focus({ preventScroll: true });
+    else if (sectionViews[k]) sectionViews[k].box.focus({ preventScroll: true });
+  }, 0);
+}
+function closeOverlays() { if (overlay) { overlay = false; applyLayout(); } }
+// badges on the icons, all meaning "something needs a look": Folders = sessions that need you (approval or input),
+// Playbook = lessons flagged for you (orange) or else waiting for a decision, Running = pieces nobody has checked
+// (Unknown); the tooltip has the details
+function actBadges() {
+  if (!S) return;
+  const set = (k, n, cls, tip) => {
+    const a = $(`#actbar .act[data-sec="${k}"]`); if (!a) return;
+    const s = a.querySelector('.abadge');
+    s.textContent = n > 99 ? '99+' : n ? String(n) : '';
+    s.className = 'abadge' + (cls ? ' ' + cls : '') + (n ? '' : ' hidden');
+    a.title = `${SEC_LABEL[k]} (${SEC_KEYS[k]})` + (tip ? '\n' + tip : '');
+  };
+  const need = (S.tabs || []).filter((t) => bucket(t, (S.board || {})[t.id] || {}) === 0).length;
+  set('folders', need, '', need ? `${need} session${need > 1 ? 's' : ''} need${need > 1 ? '' : 's'} you (approval or input)` : '');
+  set('notes', 0, '', 'Ctrl+Shift+N: quick note to Inbox from anywhere');
+  const lp = (S.lessons || []).filter((l) => l.status === 'proposed'), lf = lp.filter((l) => l.flagged).length;
+  set('playbook', lf || lp.length, lf ? 'flag' : '', lf ? `${lf} lesson${lf > 1 ? 's' : ''} flagged for you · ${lp.length} waiting in all` : lp.length ? `${lp.length} lesson${lp.length > 1 ? 's' : ''} waiting for a decision (the Team Lead decides most)` : '');
+  const run = S.running || [], rn = run.filter((p) => p.status === 'running').length, un = run.filter((p) => p.status === 'unknown').length;
+  set('running', un, 'info', `${rn} running` + (un ? ` · badge: ${un} not checked (Unknown)` : ''));
+}
+for (const a of document.querySelectorAll('#actbar .act')) {
+  a.onmousedown = (e) => e.preventDefault(); // keep the focus where it was (a note, a terminal)
+  a.onclick = (e) => { e.stopPropagation(); clickSection(a.dataset.sec); };
+}
+for (const b of document.querySelectorAll('.panel-hide')) b.onclick = () => hidePanel();
 addEventListener('mousedown', (e) => {
-  if (open.side && !e.target.closest('#side, #sideToggle, #menu')) { open.side = false; applyLayout(); }
-  if (open.notes && !e.target.closest('#notesCol, #notesToggle, #menu, #toast, #capture, .modal-back')) { open.notes = false; applyLayout(); }
+  if (overlay && !e.target.closest('#panel, #actbar, #menu, #toast, #capture, .modal-back')) { overlay = false; applyLayout(); }
 });
 document.querySelectorAll('.split').forEach((sp) => {
   sp.addEventListener('mousedown', (e) => {
     e.preventDefault(); sp.classList.add('drag');
-    const which = sp.dataset.split, x0 = e.clientX;
-    const w0 = ({ sidebar: $('#side'), notes: $('#notesCol'), board: $('#board') })[which].getBoundingClientRect().width;
+    const which = sp.dataset.split, x0 = e.clientX, sec = LAY.section;
+    const w0 = (which === 'panel' ? $('#panel') : $('#board')).getBoundingClientRect().width;
     const move = (ev) => {
       const d = ev.clientX - x0;
-      if (which === 'sidebar') LAY.sidebar = Math.round(Math.max(MIN_SIDE, Math.min(600, w0 + d)));
-      else if (which === 'notes') LAY.notes = Math.round(Math.max(MIN_NOTES, Math.min(1400, w0 + d)));
+      if (which === 'panel') LAY.widths[sec] = Math.round(Math.max(SEC_MIN[sec], Math.min(SEC_MAX[sec], w0 + d)));
       else LAY.board = Math.round(Math.max(240, Math.min(760, w0 - d)));
       applyLayout(); fitActive();
     };
@@ -113,7 +185,8 @@ document.querySelectorAll('.split').forEach((sp) => {
   });
 });
 addEventListener('resize', () => { if (S) applyLayout(); fitActive(); });
-// any change to the terminal area's size (window, splitters, panels folding) refits xterm and resizes the pty to match
+// any change to the terminal area's size (window, splitters, the panel opening or closing) refits xterm and
+// resizes the pty to match
 new ResizeObserver(() => fitActive()).observe($('#terms'));
 
 // ------------------------------------------------------------ tree
@@ -360,9 +433,15 @@ function fitActive() {
 function focusTerm(id) { const x = terms.get(id); if (x) x.term.focus(); }
 
 function appShortcut(e) {
-  // Ctrl+B shows / hides the folders, like VS Code (in a note, Ctrl+B is still bold: the editor handles it first)
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') { toggleCol('side'); return true; }
-  if (e.ctrlKey && !e.shiftKey && e.altKey && e.code === 'KeyB') { toggleCol('notes'); if (colVisible('notes') && window.Notes) Notes.focus(); return true; }
+  // Ctrl+B shows / hides the side panel with its last section, like VS Code (in a note, Ctrl+B is still bold: the
+  // editor handles it first)
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') { togglePanel(); return true; }
+  // Ctrl+Shift+1..4 go to Folders, Notes, Playbook, Running (the icons top to bottom); Ctrl+Shift+E is Folders too,
+  // as VS Code's Explorer. Claude Code binds none of these, and the note editor only uses Ctrl+Shift+8/9/Z.
+  if (e.ctrlKey && e.shiftKey && !e.altKey) {
+    const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', KeyE: 'folders' }[e.code];
+    if (sec) { jumpSection(sec); return true; }
+  }
   if (e.ctrlKey && e.key === 'Tab') { cycle(e.shiftKey ? -1 : 1); return true; }
   // Ctrl+Shift so Claude keeps its own Ctrl+W / Ctrl+T in the prompt
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { newSession(selected); return true; }
@@ -389,16 +468,17 @@ function closeTab(id) {
 
 // ------------------------------------------------------------ render
 let lastActive = null;
-let notesTouched = 0; // when the manager last typed or clicked in Notes
-for (const ev of ['keydown', 'mousedown']) $('#notesCol').addEventListener(ev, () => { notesTouched = Date.now(); }, true);
+let notesTouched = 0; // when the manager last typed or clicked in the side panel (a note, a lesson, a Running form)
+for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () => { notesTouched = Date.now(); }, true);
 function render() {
   applyLayout();
   renderTabs();
-  notesBadge();
+  actBadges();
   for (const t of S.tabs) ensureTerm(t.id);
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
   if (window.Notes) Notes.refresh();
+  renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
   else if (empty) empty.remove();
@@ -410,9 +490,9 @@ function render() {
       requestAnimationFrame(() => {
         fitTerm(ax);
         hq.ensure(ax.id, ax.term.cols, ax.term.rows); // start (or resume) claude when its tab is first shown
-        // Notes sits beside the terminal: never pull the focus out of a note the manager is typing in
-        // (clicking a tab or a card focuses its terminal by itself)
-        const inNotes = document.activeElement && document.activeElement.closest('#notesCol');
+        // the side panel sits beside the terminal: never pull the focus out of a note, a lesson or a Running form
+        // the manager is typing in (clicking a tab or a card focuses its terminal by itself)
+        const inNotes = document.activeElement && document.activeElement.closest('#panel');
         if (!(inNotes && Date.now() - notesTouched < 3000)) ax.term.focus();
       });
     }
@@ -492,14 +572,6 @@ ${p} worker report(s) are waiting for it.` : '');
   el.onclick = () => hq.restoreLead();
   return el;
 }
-// proposed lessons waiting in the Playbook show as a badge on the 📝 toggle while Notes is hidden
-function notesBadge() {
-  const lp = (S.lessons || []).filter((l) => l.status === 'proposed').length;
-  const b = $('#notesBadge');
-  b.textContent = lp || '';
-  b.classList.toggle('hidden', !lp || colVisible('notes'));
-  $('#notesToggle').title = 'Show / hide notes (Ctrl+Alt+B) · Ctrl+Shift+N quick capture from anywhere' + (lp ? `\n${lp} lesson(s) waiting in the Playbook` : '');
-}
 function renameTab(el, t) {
   const nm = el.querySelector('.nm');
   const inp = h('input'); inp.value = t.name;
@@ -545,11 +617,11 @@ function feedbackBox(t, c) {
     if (!r.ok) { toast(r.error); return; }
     hq.boardFeedback(t.id, fbOpen.kind);
     close();
-    toast(r.duplicate ? 'That lesson is already in the Playbook.' : 'Added to the Playbook for your review.', 'Open Playbook', () => showNotes('playbook'));
+    toast(r.duplicate ? 'That lesson is already in the Playbook.' : 'Added to the Playbook for your review.', 'Open Playbook', () => showSection('playbook'));
   };
   ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) send.click(); if (e.key === 'Escape') cancel.click(); };
   const row = h('div', 'fbrow'); row.append(sc, h('span', 'grow'), cancel, send);
-  box.append(ta, row, h('div', 'fbhint', 'It becomes a proposed lesson in Notes → 📘 Playbook. Nothing applies until you keep it there.'));
+  box.append(ta, row, h('div', 'fbhint', 'It becomes a proposed lesson in the Playbook (the book icon on the far left). Nothing applies until it is approved there.'));
   setTimeout(() => { if (!ta.isConnected) return; if (document.activeElement === document.body || !document.activeElement || document.activeElement.closest('.card')) ta.focus(); }, 0);
   return box;
 }
@@ -566,11 +638,11 @@ function renderBoard() {
   const pl = $('#pbLink');
   pl.textContent = lf ? `⚑ ${lf} lesson${lf > 1 ? 's' : ''} flagged for you` : lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} pending` : '';
   pl.classList.toggle('flagged', !!lf);
-  pl.onclick = () => showNotes('playbook');
-  // Running opens from here too, so it is reachable while the Notes column is hidden or folded
+  pl.onclick = () => showSection('playbook');
+  // Running opens from here too, in the side panel
   const rl = $('#runLink'), rn = (S.running || []).filter((p) => p.status === 'running').length;
   rl.textContent = `⏱ ${rn} running`;
-  rl.onclick = () => showNotes('running');
+  rl.onclick = () => showSection('running');
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));

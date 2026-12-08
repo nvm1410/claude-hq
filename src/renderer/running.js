@@ -1,4 +1,4 @@
-/* Running: a pinned view in the Notes column (next to the Playbook) listing everything that keeps running on its
+/* Running: its own section in the side panel (the stopwatch icon) listing everything that keeps running on its
    own outside a chat, with its status. Sessions keep it current with running_upsert; the manager edits it by hand
    here. Every change arrives with the normal state push, so the list updates live. */
 (() => {
@@ -150,7 +150,7 @@
     const keep = box.scrollTop;
     const wrap = el('div', 'pbook running');
     const top = el('div', 'rtop');
-    top.append(el('h2', null, '⏱ Running'), el('span', 'grow'));
+    top.append(el('span', 'grow'));
     const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; statusFor = null; rerender(true); };
     const askAll = el('button', null, 'Ask Team Lead to check all');
     askAll.title = 'The Team Lead checks every piece read-only and updates the list';
@@ -177,7 +177,7 @@
     box.scrollTop = keep;
   }
   function rerender(force) {
-    if (!lastBox || Notes.view !== 'running') return;
+    if (!lastBox || !panelShows('running')) return;
     if (force) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); dirty = false; }
     renderNow();
   }
@@ -190,17 +190,12 @@
   }
   // a change that arrived while the manager was typing shows once they leave the field
   document.addEventListener('focusout', () => setTimeout(() => {
-    if (!dirty || !lastBox || Notes.view !== 'running') return;
+    if (!dirty || !lastBox || !panelShows('running')) return;
     const ae = document.activeElement;
     if (ae && lastBox.contains(ae)) return;
     if (!editing && !statusFor) render(lastBox);
   }, 0));
 
-  Notes.register('running', {
-    label: '⏱ Running',
-    title: 'Everything that keeps running on its own (routines, schedulers, servers, bots, wallets) and its status',
-    badge: () => runningCount() || '',
-    render,
-  });
+  registerSection('running', { render, box: document.querySelector('#runView') });
   window.Running = { count: runningCount };
 })();

@@ -1,4 +1,4 @@
-/* Playbook: a pinned view in the Notes tab where proposed lessons wait for the manager.
+/* Playbook: its own section in the side panel (the book icon), where proposed lessons wait for a decision.
    Keep / edit / reject proposals; edit, retire or promote approved lessons. Only approved ones reach sessions. */
 (() => {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -89,7 +89,6 @@
     const ae = document.activeElement;
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) return;
     const wrap = el('div', 'pbook');
-    wrap.append(el('h2', null, '📘 Playbook'));
     wrap.append(el('p', 'pintro', 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and undo the lead\'s (Retire, or Bring back for review). Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.'));
 
     // flagged ones first: the Team Lead left these to the manager (they change the system)
@@ -138,12 +137,7 @@
     wrap.append(foot);
     box.replaceChildren(wrap);
   }
-  function rerender() { if (lastBox && Notes.view === 'playbook') { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); render(lastBox); } }
+  function rerender() { if (lastBox && panelShows('playbook')) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); render(lastBox); } }
 
-  Notes.register('playbook', {
-    label: '📘 Playbook',
-    title: 'Lessons waiting for your approval, and the approved ones',
-    badge: () => pending().length || '',
-    render,
-  });
+  registerSection('playbook', { render, box: document.querySelector('#pbView') });
 })();

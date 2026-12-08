@@ -1,8 +1,9 @@
 # Claude HQ
 
-A desktop home for a team of Claude Code sessions. Four columns, left to right: **Folders | Notes | Claude sessions |
-Board**. The folder tree, your notes, the Claude sessions as tabs (real terminals, like VS Code's) and a manager's
-board sit side by side. Every session is the real `claude`
+A desktop home for a team of Claude Code sessions, laid out like VS Code: an **activity bar** of icons on the far
+left (Folders, Notes, Playbook, Running), **one side panel** showing the section you picked, the **Claude sessions**
+as tabs (real terminals, like VS Code's) and the manager's **Board**. At most three parts are on screen:
+side panel | Claude sessions | Board. Every session is the real `claude`
 CLI on this PC, so it runs on your Claude subscription (no API key: `ANTHROPIC_API_KEY` is stripped from the
 sessions' environment).
 
@@ -24,12 +25,28 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 
 ## Using it
 
-- **Layout**: drag the thin bar between two columns to resize them; the widths are remembered. The two buttons at the
-  left of the tab bar hide and show columns, like VS Code's sidebar: **📁 Folders (Ctrl+B)** and **📝 Notes
-  (Ctrl+Alt+B)**. The « button in each column's header hides it too. A hidden column comes back at its previous width, and
-  hidden or shown is remembered across restarts. Ctrl+B works everywhere except inside a note, where it stays **bold**.
-  In a terminal Ctrl+B goes to Claude HQ, as in VS Code, so Claude Code's own Ctrl+B ("move a running command to the
-  background") is not available there.
+- **Activity bar and side panel** (since 0.5.0): click an icon to open that section in the side panel next to the
+  bar; only one section shows at a time. Click the active icon again (or the « in the panel's header) to collapse the
+  panel, leaving just the sessions and the board. The active icon is brighter with an orange bar on its left edge.
+
+  | Icon | Section | Shortcut | Badge (all mean "needs a look") |
+  |---|---|---|---|
+  | folder | **Folders** | Ctrl+Shift+1 or Ctrl+Shift+E (as VS Code's Explorer) | sessions that need you (approval or input), as *n need you* on the board |
+  | page | **Notes** | Ctrl+Shift+2 | none |
+  | book | **Playbook** | Ctrl+Shift+3 | lessons flagged for you (orange), or else lessons waiting for a decision |
+  | stopwatch | **Running** | Ctrl+Shift+4 | pieces nobody has checked (*Unknown*, blue); the board header shows how many are running |
+
+  **Ctrl+B** shows or hides the side panel with the last section used. A section shortcut opens that section and puts
+  the cursor in it; pressed again from inside the section, it collapses the panel. Hover an icon for its name,
+  shortcut and what the badge counts. None of these keys is used by Claude Code (checked against its default key
+  list) or by the note editor. Ctrl+B works everywhere except inside a note, where it stays **bold**. In a terminal
+  Ctrl+B goes to Claude HQ, as in VS Code, so Claude Code's own Ctrl+B ("move a running command to the background") is
+  not available there. Ctrl+Alt+B (the old Notes column toggle) is gone.
+- **Resizing**: drag the thin bar at the side panel's right edge, or the one left of the board. Each section keeps its
+  own width (Folders is usually narrower than Notes). The section, the widths and whether the panel is collapsed are
+  remembered across restarts. A 0.4.0 layout is taken over on the first start: the folder width becomes the Folders
+  width, the notes width the Notes / Playbook / Running width, the open column becomes the section (Folders if both
+  were open) and the panel starts collapsed only if both columns were hidden.
 - **Folder tree**: click a folder to select or expand it. Double-click it, or right-click > *New Claude session here*, or press
   Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (scripts and programs are only revealed, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
@@ -41,9 +58,9 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   sends Claude Code's own image-paste key, Alt+V, which you can also press yourself.
   `/clear` in a tab starts a fresh conversation there: its board card resets to idle (the old card stays in its
   history). For the Team Lead, the cleared conversation can be brought back with *Switch back to the previous conversation*.
-- **Small windows**: Notes, then the folder tree, then the board, shrink first so the terminal keeps ~55 columns; when
-  the window is too narrow for that, Notes and then the folder tree fold behind their 📝 / 📁 buttons (click one to open
-  that column over the terminal, click outside to close it). This squeezing is for display only: your chosen widths
+- **Small windows**: the side panel, then the board, shrink first so the terminal keeps ~55 columns; when the window
+  is too narrow for that, the panel folds away: click an icon (or a board link, or a shortcut) to open it over the
+  terminal, click outside it to close it. This squeezing is for display only: your chosen widths
   come back when the window is bigger. The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
   Smallest window: 640 x 420.
 - **Board**: one card per session, grouped *Needs you / Working / Waiting / Done*. Sessions write their own cards
@@ -74,11 +91,11 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   lead's context is the surprising outcome. Making close always safe, with a fresh start as an explicit choice, means
   no click ever throws work away.
 
-- **Notes** (📝, its own column between the folders and the terminals; hide it with 📝 or Ctrl+Alt+B): Notepad-style note tabs. **+** adds a note, double-click renames,
+- **Notes** (the page icon, Ctrl+Shift+2): Notepad-style note tabs. **+** adds a note, double-click renames,
   drag reorders, ✕ archives (the note is kept; *Archived ▾* restores it). **Deleting for good** is only for archived
   notes: in *Archived ▾*, the small ✕ next to a note deletes that one, and *Clear all archived* deletes them all. Both ask
   first in an in-app box that says how many notes go; the `.md` files are removed from `notes\archive` and cannot be
-  restored. Open notes and the Playbook are never deleted this way. When there are more note tabs than fit, the tab row
+  restored. Open notes are never deleted this way. When there are more note tabs than fit, the tab row
   scrolls with the mouse wheel (no scrollbar, so the row never changes height) and a soft fade shows there are more. Each note saves itself as you type, and the
   open note and cursor come back after a restart. Formatting shows as you type: `#` headings, `**bold**`, `*italic*`,
   `- ` bullets, `- [ ]` checkboxes (click to tick), `` `code` ``, `[links](https://…)` (Ctrl+click). Toolbar and keys:
@@ -92,11 +109,11 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
     waits while a session sits at an approval prompt. A task line then shows **→ Session** (click it to open the
     session), and its box ticks itself when that session's board card turns *done*. That tick is the only change Claude
     HQ ever makes to a note on its own; sessions can read notes but never write them.
-- **Playbook** (📘, pinned first in the Notes column): the team learns from your feedback and from its own mistakes.
+- **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes.
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
   worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result
   against the request. Each lesson is tagged *All sessions* or *Only project <folder>*. **Nothing applies on its own:**
-  proposals wait under *Waiting for a decision* (the Playbook tab, the 📝 button while Notes is hidden, and the board header show how many).
+  proposals wait under *Waiting for a decision* (the Playbook icon's badge and the board header show how many).
   **The Team Lead decides most of them itself** (`lessons_pending`, `lessons_decide`; its automatic "worker finished"
   note names the lessons still waiting): it approves lessons about how to do work well (checks, testing, tool gotchas,
   project facts), rejects duplicates or wrong ones with a reason, and **flags** any lesson that changes the system
@@ -115,13 +132,13 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
   lessons). When the list passes 15, *Ask the Team Lead to merge duplicates* has it propose merged lessons, which replace
   the old ones once you keep them. **Promote to CLAUDE.md** appends a lesson to `D:\Code\CLAUDE.md` (your first code
   root), only when you click it and confirm.
-- **Running** (⏱, pinned next to the Playbook; also *⏱ n running* in the board header, which opens it even while Notes
-  is hidden): one list of everything that keeps running on its own outside a chat, so nothing is forgotten: Claude
+- **Running** (the stopwatch icon, Ctrl+Shift+4; also *⏱ n running* in the board header, which opens it in the side
+  panel): one list of everything that keeps running on its own outside a chat, so nothing is forgotten: Claude
   cloud routines, Netlify scheduled functions, cron and Windows scheduled tasks, VPS machines and the bots on them,
   long-running processes, paid monthly services and funded hot wallets. Each piece has its kind, project folder,
   where it runs (provider, URL, trigger / site id, address), schedule, cost, how to check it, how to pause or stop it,
   notes, and a **status**: *Running*, *Paused*, *Unknown* (not checked) and, collapsed at the bottom, *Stopped* /
-  *Cancelled*. The tab's badge counts the running pieces. **+ Add**, **Edit**, **Set status…** (with an optional reason)
+  *Cancelled*. The icon's badge counts the *Unknown* pieces (not checked yet); the board header counts the running ones. **+ Add**, **Edit**, **Set status…** (with an optional reason)
   and **Delete** (asks first; it only deletes the entry, it never stops the piece) work by hand; **History** shows every
   status change with who, when and why. **Ask Team Lead to check** (per piece, or *check all*) types a request into the
   Team Lead to verify the real state **read-only** (it must not pause, stop or change anything) and update the entry.
@@ -140,7 +157,7 @@ not code-signed, so Windows SmartScreen may warn the first time you run it ("Mor
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
-folders, column widths and which columns are hidden, window size, and the board. Each tab is tied to a Claude session id, and reopening a tab runs
+folders, the side panel's section, widths and whether it is collapsed, window size, and the board. Each tab is tied to a Claude session id, and reopening a tab runs
 `claude --resume <id>`, so the conversation is restored. **Running work stops when you close the app.** The
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
@@ -155,7 +172,7 @@ active one start when you first click them.
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
-| UI: tree, the four-column layout, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`) | `src/renderer/` |
+| UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`) | `src/renderer/` |
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards

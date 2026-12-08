@@ -49,7 +49,9 @@ function defaultState() {
     activeTabId: null,
     board: {},
     window: { width: 1500, height: 920 },
-    layout: { sidebar: 270, notes: 380, board: 380, sideHidden: false, notesHidden: false },
+    // the side panel's section (folders / notes / playbook / running), whether it is collapsed, a width per section;
+    // a 0.4.0 layout ({ sidebar, notes, sideHidden, notesHidden }) is migrated by the renderer on its first start
+    layout: { section: 'folders', collapsed: false, widths: { folders: 270, notes: 380, playbook: 380, running: 380 }, board: 380 },
     secret: crypto.randomBytes(18).toString('hex'),
   };
 }
