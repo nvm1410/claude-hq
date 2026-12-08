@@ -23,6 +23,11 @@ app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
 // notes and single-instance lock. HQ_DATA_DIR overrides the folder outright.
 const DEV = process.env.HQ_DEV === '1';
+// a dev instance may take the phone view's address and token from its environment (it has its own, empty Keys);
+// they are taken out of process.env at once, so no terminal session or keys_run command ever inherits them
+const DEV_PHONE = { url: process.env.HQ_PHONE_URL || '', token: process.env.HQ_PHONE_TOKEN || '' };
+delete process.env.HQ_PHONE_URL; delete process.env.HQ_PHONE_TOKEN;
+if (!DEV) { DEV_PHONE.url = ''; DEV_PHONE.token = ''; }
 // --background: start without taking the focus (see createWindow); a dev instance always does
 const BACKGROUND = process.argv.includes('--background');
 const QUIET = DEV || BACKGROUND;
@@ -145,9 +150,9 @@ const phone = createPhone({
   snapshot: phoneSnapshot,
   config: async () => {
     // a dev instance has its own (empty) Keys: it may take the two values from its environment instead
-    const env = DEV && process.env.HQ_PHONE_URL && process.env.HQ_PHONE_TOKEN;
-    const url = env ? process.env.HQ_PHONE_URL : await keys.ownValue('HQ_PHONE_URL', 'phone view address');
-    const token = env ? process.env.HQ_PHONE_TOKEN : url && await keys.ownValue('HQ_PHONE_TOKEN', 'phone view token');
+    const env = DEV_PHONE.url && DEV_PHONE.token;
+    const url = env ? DEV_PHONE.url : await keys.ownValue('HQ_PHONE_URL', 'phone view address');
+    const token = env ? DEV_PHONE.token : url && await keys.ownValue('HQ_PHONE_TOKEN', 'phone view token');
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
 });
