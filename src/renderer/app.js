@@ -776,12 +776,18 @@ function renderBoard() {
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
-  const counts = [0, 0, 0, 0]; items.forEach((o) => counts[o.b]++);
-  $('#boardCounts').textContent = counts[0] ? `${counts[0]} need you` : `${counts[1]} working`;
+  // the Team Lead's card is pinned on top, whatever its state, outside the groups and their counts (the summary
+  // at the top of the Board still counts it)
+  const lead = items.find((o) => o.t.role === 'lead');
+  const rest = items.filter((o) => o !== lead);
+  const all = [0, 0, 0, 0]; items.forEach((o) => all[o.b]++);
+  $('#boardCounts').textContent = all[0] ? `${all[0]} need you` : `${all[1]} working`;
+  const counts = [0, 0, 0, 0]; rest.forEach((o) => counts[o.b]++);
   const frag = document.createDocumentFragment();
   let g = -1;
-  for (const { t, c, b } of items) {
-    if (b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
+  for (const o of lead ? [lead, ...rest] : rest) {
+    const { t, c, b } = o;
+    if (o !== lead && b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
     const st = t.live === 'needs_approval' ? 'needs' : c.status || 'idle';
     // folded (default): dot, name, one-line headline, thin progress bar, and "Needs you" only when there is something;
     // a click unfolds the rest (summary, next steps, folder, history, 👍/👎). The name opens the session's tab.
