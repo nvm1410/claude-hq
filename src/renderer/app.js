@@ -467,6 +467,10 @@ async function termPaste(id, term, e) {
       T.mark('sent');
       const kind = await hq.clipKind({ id: T.id, t0: T.t0, term: true });
       T.mark('answer');
+      if (kind === 'recording') {
+        const f = await hq.clipRecording();
+        if (f) { T.marks.kind = 'recording'; term.paste(quotePath(f) + ' '); T.mark('input'); noteFilePaste('terminal, screen recording', [f], e.timeStamp); return; }
+      }
       if (kind === 'image') {
         T.marks.kind = 'image';
         const r = await hq.saveClipboardImage(pastedName('png'), T.id).catch(() => null);
@@ -477,8 +481,34 @@ async function termPaste(id, term, e) {
     const t = await hq.clipRead(); T.mark('read');
     if (t) { T.marks.kind = 'text'; term.paste(t); T.mark('input'); return; }
     const img = await hq.clipHasImage(); T.mark('hasImage');
-    if (img) altv('altv'); else { T.marks.kind = 'other'; hq.input(id, '\x16'); T.mark('input'); }
+    if (img) { altv('altv'); return; }
+    const paths = await termClipFiles(term);
+    if (paths.length) { T.marks.kind = 'file'; term.paste(paths.map(quotePath).join(' ') + ' '); T.mark('input'); noteFilePaste('terminal', paths, e.timeStamp); return; }
+    T.marks.kind = 'other'; hq.input(id, '\x16'); T.mark('input');
   } catch { /* the paste just does nothing, as a failed clipboard read did before */ } finally { T.finish(); }
+}
+// Copied files (Explorer, a Snipping Tool screen recording) for a terminal: neither text nor an image, and Electron's
+// clipboard API cannot list files, so Chromium's own paste is run on the terminal and its paste event, caught before
+// xterm sees it, has them as Files with real paths. Resolves to the paths, or [] (then Ctrl+V goes to Claude as before).
+function termClipFiles(term) {
+  return new Promise((resolve) => {
+    const el = term.element;
+    let done = false;
+    const finish = (paths, why) => {
+      if (done) return; done = true; el.removeEventListener('paste', on, true);
+      if (!paths.length) hq.pasteNote(`term paste: no files on the clipboard (${why})`);
+      resolve(paths);
+    };
+    const on = (ev) => {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      const cd = ev.clipboardData;
+      finish(clipFilePaths(cd), `paste event with ${cd ? cd.files.length : 0} file(s), types ${cd ? [...cd.types].join(',') || 'none' : 'none'}`);
+    };
+    if (!el.contains(document.activeElement)) { finish([], 'the terminal lost the focus'); return; } // the paste would land elsewhere
+    el.addEventListener('paste', on, true);
+    hq.nativePaste();
+    setTimeout(() => finish([], 'no paste event within 400 ms'), 400);
+  });
 }
 // like pasteTimer (text boxes), but the marks go to main once the paste is finished and the 1.5 s stall watch is over
 function termPasteTimer(e) {
@@ -881,11 +911,23 @@ addEventListener('keydown', (e) => {
   if (!paste || e.repeat || !pasteBox(e.target)) return;
   e.preventDefault();
   const ta = e.target;
+  boxPasteKeyAt = e.timeStamp;
   const T = pasteTimer(e);
   T.marks.sent = T.at();
   hq.clipKind({ id: T.id, t0: T.t0 }).then((kind) => {
     T.marks.answer = T.at();
     if (document.activeElement !== ta) { T.done('inbox'); return; } // the box was left meanwhile: paste nowhere else
+    if (kind === 'recording') {
+      hq.clipRecording().then((f) => {
+        if (document.activeElement !== ta) return;
+        if (!f) { hq.nativePaste(); return; }
+        const before = ta.value.slice(0, ta.selectionStart);
+        ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + quotePath(f) + ' ', ta.selectionStart, ta.selectionEnd, 'end');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        noteFilePaste('text box, screen recording', [f], e.timeStamp);
+      });
+      T.done('inbox'); return;
+    }
     if (kind !== 'image') { hq.nativePaste(); T.done('inbox'); return; }
     const name = pastedName('png');
     pasteImagePath(ta, name, () => hq.saveClipboardImage(name, T.id));
@@ -908,11 +950,32 @@ function pasteTimer(e) {
   } };
   return T;
 }
-// any other paste of an image (the normal way above, a copied image file…)
+// Files on the clipboard (copied in Explorer, a Snipping Tool screen recording): their full paths, from the paste
+// event's Files. A snip or any other plain image has no path, so it goes on to the image paste.
+function clipFilePaths(cd) {
+  return [...((cd && cd.files) || [])].map((f) => hq.pathForFile(f)).filter(Boolean);
+}
+// one hq.log line per file paste: where, how many, the extensions and when (no paths); t0 = the Ctrl+V keydown's
+// event.timeStamp (null: not known, e.g. a paste from the context menu)
+function noteFilePaste(where, paths, t0) {
+  const ext = [...new Set(paths.map((p) => (/\.([A-Za-z0-9]{1,8})$/.exec(p) || [, '?'])[1].toLowerCase()))].join(',.');
+  hq.pasteNote(`file paste (${where}): ${paths.length} file(s), .${ext}` + (t0 != null ? `, paths in ${Math.round(performance.now() - t0)} ms after the keydown` : ''));
+}
+let boxPasteKeyAt = -1e9; // the last Ctrl+V / Shift+Insert keydown in a text box (event.timeStamp)
+// any other paste of an image (the normal way above, a copied image file…), or of copied files
 document.addEventListener('paste', (e) => {
   const ta = e.target;
   if (!pasteBox(ta) || !e.clipboardData) return;
   if (e.clipboardData.getData('text/plain')) return;
+  const paths = clipFilePaths(e.clipboardData);
+  if (paths.length) {
+    e.preventDefault();
+    const before = ta.value.slice(0, ta.selectionStart);
+    ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + paths.map(quotePath).join(' ') + ' ', ta.selectionStart, ta.selectionEnd, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    noteFilePaste('text box', paths, performance.now() - boxPasteKeyAt < 5000 ? boxPasteKeyAt : null);
+    return;
+  }
   const item = [...e.clipboardData.items].find((it) => it.kind === 'file' && /^image\//.test(it.type));
   const g0 = performance.now();
   const file = item && item.getAsFile(); // must be read now: the clipboard data is gone after this handler

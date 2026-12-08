@@ -1161,10 +1161,59 @@ ipcMain.handle('paste:image', async (_e, name, bytes) => {
 // for a noticeable moment. Every paste is timed step by step into hq.log (src/paste.js).
 const ptrace = createPasteTrace(log);
 const clipHelper = createClipHelper(log);
+// A Snipping Tool screen recording (Win+Shift+R) is saved as Videos\Screen Recordings\*.mp4 and put nowhere on the
+// clipboard. So HQ watches that folder: once a new recording is complete it notes the clipboard's sequence number,
+// and until anything else is copied (the number changes) Ctrl+V in a terminal or text box pastes the recording's
+// path, as with an image. After 9 minutes it is forgotten (the clipboard helper that reads the number stays warm
+// for 10). Each step goes to hq.log (file name, size, numbers and times only).
+const RECORDING_MS = 9 * 60 * 1000;
+let recording = null; // { file, at, seq }
+function watchRecordings() {
+  let videos; try { videos = app.getPath('videos'); } catch { return; }
+  if (!videos || !safeIsDir(videos)) { log('screen recordings: no Videos folder, not watched'); return; }
+  const pending = new Map(); // file -> timer
+  const settle = (file, last, tries) => {
+    fs.stat(file, (err, st) => {
+      if (err) { pending.delete(file); return; }
+      if (st.size > 0 && st.size === last) {
+        pending.delete(file);
+        const seen = Date.now();
+        clipHelper.ask({ op: 'seq' }, 5000).then((r) => {
+          if (!Number.isFinite(r.seq)) { log('screen recording noticed, but the clipboard number could not be read:', r.error || '?'); return; }
+          recording = { file, at: Date.now(), seq: r.seq };
+          log('screen recording noticed:', path.basename(file), st.size, 'bytes, clipboard number', r.seq, 'read in', Date.now() - seen, 'ms');
+        }, (e) => log('screen recording noticed, but the clipboard helper failed:', e.message));
+        return;
+      }
+      if (tries > 600) { pending.delete(file); return; } // still growing after 5 minutes: not a finished recording
+      pending.set(file, setTimeout(() => settle(file, st.size, tries + 1), 500));
+    });
+  };
+  try {
+    fs.watch(videos, { recursive: true }, (_ev, name) => {
+      if (!name || !/^Screen Recordings[\\/][^\\/]+\.mp4$/i.test(name)) return;
+      const file = path.join(videos, name);
+      if (pending.has(file) || (recording && recording.file === file)) return;
+      pending.set(file, setTimeout(() => settle(file, -1, 0), 500));
+    });
+    log('screen recordings: watching', path.join(videos, 'Screen Recordings'));
+  } catch (e) { log('screen recordings: not watched:', e.message); }
+}
+// the recording to paste now, or null: noted less than 9 minutes ago and nothing copied since
+async function recordingToPaste(t) {
+  const r = recording;
+  if (!r || Date.now() - r.at > RECORDING_MS || !fs.existsSync(r.file)) return null;
+  const a = Date.now();
+  const q = await clipHelper.ask({ op: 'seq' }, 1500).catch(() => ({}));
+  if (t) t.checks.push(`recording: clipboard number ${r.seq} then, ${Number.isFinite(q.seq) ? q.seq : '?'} now ${Date.now() - a} ms`);
+  return q.seq === r.seq ? r.file : null;
+}
+ipcMain.handle('clip:recording', () => (recording ? recording.file : ''));
 ipcMain.handle('clip:kind', async (_e, info) => {
   const t = ptrace.start(info);
   let kind = 'other';
   try {
+    if (await recordingToPaste(t)) kind = 'recording'; else
     if (await ptrace.check(t, 'has(text/plain)', () => clipboard.has('text/plain'))) kind = 'text';
     else if (await ptrace.check(t, 'has(image/png)', () => clipboard.has('image/png'))) kind = 'image';
   } catch (e) { log('clip:kind failed', e.message); }
@@ -1176,7 +1225,7 @@ ipcMain.on('paste:marks', (_e, id, marks) => {
   const t = ptrace.get(String(id)); if (!t || !marks || typeof marks !== 'object') return;
   const m = {};
   for (const k of ['seen', 'sent', 'answer', 'inbox', 'frame', 'rendererGap', 'read', 'hasImage', 'input']) if (Number.isFinite(marks[k])) m[k] = marks[k];
-  if (['text', 'image', 'other'].includes(marks.kind)) m.kind = marks.kind;
+  if (['text', 'image', 'file', 'recording', 'other'].includes(marks.kind)) m.kind = marks.kind;
   if (['path', 'altv', 'altvFallback'].includes(marks.how)) m.how = marks.how;
   ptrace.part(t, 'renderer', m);
 });
@@ -1496,6 +1545,7 @@ app.whenReady().then(() => {
     saveNow();
     createWindow();
     devControl();
+    watchRecordings();
     phone.start();
     remote.start();
   });

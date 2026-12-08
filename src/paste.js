@@ -68,7 +68,7 @@ function createPasteTrace(log) {
       `seen ${r1(m.seen)}`, `sent ${r1(m.sent)}`, `main got ${r1(t.got)}`,
       t.checks.length ? `[${t.checks.join(', ')}]` : '',
       `answered ${r1(t.answered)}`, `renderer got answer ${r1(m.answer)}`,
-      `${t.kind === 'image' ? 'path in box' : 'normal paste asked'} ${r1(m.inbox)}`, `next frame ${r1(m.frame)}`,
+      `${t.kind === 'image' ? 'path in box' : t.kind === 'recording' ? 'recording path asked for' : 'normal paste asked'} ${r1(m.inbox)}`, `next frame ${r1(m.frame)}`,
       t.kind === 'image' ? `save ${r1(m.saveStart)} -> ${r1(m.saveEnd)} (${m.saveHow || '?'}${m.bytes != null ? ', ' + m.bytes + ' bytes' : ''}${m.saveError ? ', error: ' + m.saveError : ''})` : '',
       `max stall main ${r1(t.mainGap)} / renderer ${r1(m.rendererGap)}`,
       m.owner ? `owner ${m.owner}` : '', m.formats ? `formats ${m.formats}` : '',
@@ -89,7 +89,7 @@ function createPasteTrace(log) {
       t.answered != null ? `answered ${r1(t.answered)}` : '', m.answer != null ? `renderer got answer ${r1(m.answer)}` : '',
       m.read != null ? `text read ${r1(m.read)}` : '', m.hasImage != null ? `image check ${r1(m.hasImage)}` : '',
       m.saveStart != null ? `save ${r1(m.saveStart)} -> ${r1(m.saveEnd)} (${m.saveHow || '?'}${m.bytes != null ? ', ' + m.bytes + ' bytes' : ''}${m.saveError ? ', error: ' + m.saveError : ''})` : '',
-      `${!img ? (t.kind === 'text' ? 'text pasted' : 'Ctrl+V sent') : m.how === 'path' ? 'path pasted' : 'Alt+V sent'} ${r1(m.input)}`,
+      `${!img ? (t.kind === 'text' ? 'text pasted' : t.kind === 'file' ? 'file paths pasted' : t.kind === 'recording' ? 'recording path pasted' : 'Ctrl+V sent') : m.how === 'path' ? 'path pasted' : 'Alt+V sent'} ${r1(m.input)}`,
       img ? (m.claude != null ? `Claude showed [Image #${m.imageN}] ${r1(m.claude)} (${r1(m.claude - m.input)} after we sent it)` : 'Claude showed no new [Image #] within 15 s') : '',
       `max stall main ${r1(t.mainGap)} / renderer ${r1(m.rendererGap)}`,
       m.owner ? `owner ${m.owner}` : '', m.formats ? `formats ${m.formats}` : '',
@@ -120,6 +120,7 @@ public static class HqClip {
   [DllImport("user32.dll")] static extern bool CloseClipboard();
   [DllImport("user32.dll")] static extern uint EnumClipboardFormats(uint f);
   [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClipboardFormatName(uint f, StringBuilder sb, int n);
   [DllImport("user32.dll")] static extern bool EmptyClipboard();
@@ -137,6 +138,8 @@ public static class HqClip {
     uint pid; GetWindowThreadProcessId(o, out pid);
     try { return Process.GetProcessById((int)pid).ProcessName; } catch { return "pid " + pid; }
   }
+  // goes up on every change of the clipboard; reading it opens nothing and makes no owner produce any data
+  public static uint Seq() { return GetClipboardSequenceNumber(); }
   public static string Formats() {
     if (!Open()) return "(clipboard busy)";
     var r = new List<string>();
@@ -183,6 +186,7 @@ while ($true) {
     $r.id = $q.id
     if ($q.op -eq 'secret') { $r.ok = [HqClip]::SetSecret([string]$q.text) }
     elseif ($q.op -eq 'clearIf') { $r.ok = [HqClip]::ClearIf([string]$q.text) }
+    elseif ($q.op -eq 'seq') { $r.seq = [HqClip]::Seq() }
     else { $r.owner = [HqClip]::Owner(); $r.formats = [HqClip]::Formats() }
   } catch { $r.error = 'failed (' + $_.Exception.GetType().Name + ')' }
   $q = $null; $line = $null

@@ -69,8 +69,13 @@ Notifications never take the focus either; only your click on one brings the win
   snip). Before, HQ sent Claude Code's own image-paste key, Alt+V, which took 2.2 to 2.8 s in the packaged build (1.5
   to 1.8 s from source): on Windows Claude Code starts a new PowerShell for it, loads Windows Forms, reads the clipboard and re-encodes the image to PNG. HQ's own checks were
   never the slow part (about 2 ms). The path has to arrive as a paste (bracketed paste): typed in, Claude Code keeps it
-  as text. If the save fails, HQ sends Alt+V as before; you can still press Alt+V yourself. Text (multi-line kept),
-  copied files and dropped files paste exactly as before. `HQ_TERM_PASTE=altv` brings back the old Alt+V way.
+  as text. If the save fails, HQ sends Alt+V as before; you can still press Alt+V yourself. Text (multi-line kept)
+  and dropped files paste exactly as before. `HQ_TERM_PASTE=altv` brings back the old Alt+V way.
+  **Files and screen recordings**: files copied in Explorer paste as their full paths (quoted when they have spaces),
+  in a tab and in the text boxes below. A Snipping Tool screen recording (Win+Shift+R) is saved to
+  `Videos\Screen Recordings`; HQ watches that folder, and until anything else is copied (the clipboard's sequence
+  number changes) or 9 minutes pass, Ctrl+V pastes the newest recording's path, like an image. `hq.log` gets
+  `screen recording noticed: …` and one `file paste (…)` line per paste (count, extension, ms; no paths).
   `/clear` in a tab starts a fresh conversation there: its board card resets to idle (the old card stays in its
   history). For the Team Lead, the cleared conversation can be brought back with *Switch back to the previous conversation*.
 - **Small windows**: the side panel, then the board, shrink first so the terminal keeps ~55 columns; when the window
@@ -104,7 +109,7 @@ Notifications never take the focus either; only your click on one brings the win
   paste event, which froze the box for a moment (about 150 ms for a 3840 x 1600 screenshot, longer if the Snipping Tool
   is slow to answer). So Ctrl+V / Shift+Insert in these boxes first checks only *what kind* of thing is on the
   clipboard: for an image the path goes in at once and the main process fetches and writes the image in the background;
-  text and copied files are pasted the normal way. To measure it, use a clipboard image that is produced on request
+  text is pasted the normal way, copied files as their paths. To measure it, use a clipboard image that is produced on request
   (WinRT `Clipboard.SetContent` with a bitmap, as the Snipping Tool does), not one written ready-made: a ready-made
   image was always fast, which is why 0.3.1's dev measurement looked fixed when it was not.
   **Every paste into a text box is timed in `hq.log`** (since 0.6.0), one line per paste, e.g.
