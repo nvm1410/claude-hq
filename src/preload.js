@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('hq', {
   clearClosed: (id) => ipcRenderer.send('closed:clear', id),
   openPath: (p) => ipcRenderer.send('open:path', p),
   reveal: (p) => ipcRenderer.send('open:reveal', p),
-  openUrl: (u) => ipcRenderer.send('open:url', u),
+  openUrl: (u, from) => ipcRenderer.send('open:url', u, from),
   clipRead: () => ipcRenderer.invoke('clip:read'),
   clipHasImage: () => ipcRenderer.invoke('clip:hasImage'),
   clipWrite: (t) => ipcRenderer.send('clip:write', t),

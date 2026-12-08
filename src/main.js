@@ -17,6 +17,7 @@ const { createLessons } = require('./lessons');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
+const { createPhone } = require('./phone');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -117,6 +118,40 @@ function publicState() {
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
   };
 }
+// The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
+// Never keys or key names, notes, transcripts, terminal output, hq.log, task texts, session ids or file paths
+// beyond a folder's name.
+const folderName = (p) => (p ? path.basename(String(p).replace(/[\\/]+$/, '')) || String(p) : '');
+function phoneSnapshot() {
+  const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
+    next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
+  const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
+    live: R(t.id).live, closed: false, ...card(state.board[t.id] || {}) }));
+  for (const x of state.closedWorkers || []) {
+    if (x.cleared) continue;
+    const c = card(x.card || {});
+    board.push({ id: x.tab.id, name: x.tab.name, role: 'worker', folder: folderName(x.tab.cwd), live: 'closed', closed: true, ...c,
+      headline: x.summary || c.headline, needs: '', closedAt: x.closedAt || null });
+  }
+  const pieces = running.snapshot().map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, short: p.short || '',
+    where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
+  const waiting = lessons.snapshot().filter((l) => l.status === 'proposed').map((l) => ({ id: l.id, title: l.title || '', text: l.text || '',
+    why: l.why || '', scope: l.scope, folder: folderName(l.folder), from: l.from || '', createdAt: l.createdAt || null,
+    flagged: !!l.flagged, flagNote: l.flagNote || '' }));
+  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting };
+}
+const phone = createPhone({
+  log,
+  snapshot: phoneSnapshot,
+  config: async () => {
+    // a dev instance has its own (empty) Keys: it may take the two values from its environment instead
+    const env = DEV && process.env.HQ_PHONE_URL && process.env.HQ_PHONE_TOKEN;
+    const url = env ? process.env.HQ_PHONE_URL : await keys.ownValue('HQ_PHONE_URL', 'phone view address');
+    const token = env ? process.env.HQ_PHONE_TOKEN : url && await keys.ownValue('HQ_PHONE_TOKEN', 'phone view token');
+    return url && token ? { url: url.trim(), token: token.trim() } : null;
+  },
+});
+
 let pushTimer = null;
 function push() {
   clearTimeout(pushTimer);
@@ -1038,7 +1073,15 @@ ipcMain.on('open:path', (_e, p) => {
   if (!safeIsDir(p) && RUNNABLE.test(p)) shell.showItemInFolder(p); else shell.openPath(p);
 });
 ipcMain.on('open:reveal', (_e, p) => { shell.showItemInFolder(p); });
-ipcMain.on('open:url', (_e, u) => { if (/^https?:\/\//i.test(u)) shell.openExternal(u); });
+// a link clicked in a terminal or on a Board card: http(s) only, straight to the default browser.
+// hq.log gets the host only (a URL can carry a login code or token).
+ipcMain.on('open:url', (_e, u, from) => openLink(u, ['terminal', 'terminal link', 'board'].includes(from) ? from : 'click'));
+function openLink(u, from) {
+  let url;
+  try { url = new URL(String(u)); } catch { log('link refused (not a URL), from', from); return; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') { log('link refused (scheme', url.protocol + '), from', from); return; }
+  shell.openExternal(url.href).then(() => log('link opened:', url.host, 'from', from), (e) => log('link open failed:', url.host, e.message));
+}
 ipcMain.handle('clip:read', () => clipboard.readText());
 // Electron 45's clipboard is async and W3C-style (no readImage): ask for an image type, else look at the items' types
 ipcMain.handle('clip:hasImage', async () => {
@@ -1296,7 +1339,7 @@ function createWindow() {
     save();
   };
   win.on('resize', remember); win.on('move', remember);
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) openLink(url, 'window.open'); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
 
@@ -1377,6 +1420,7 @@ app.whenReady().then(() => {
     saveNow();
     createWindow();
     devControl();
+    phone.start();
   });
 });
 
@@ -1391,6 +1435,7 @@ app.on('before-quit', (e) => {
     return;
   }
   for (const id of rt.keys()) killPty(id);
+  phone.stop();
   clipHelper.stop();
   try { saveNow(); } catch {}
   try { notes.flush(); } catch {}

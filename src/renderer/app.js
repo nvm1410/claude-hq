@@ -1,6 +1,23 @@
 /* Claude HQ renderer: folder tree, tabbed xterm terminals, manager board. */
 const $ = (s) => document.querySelector(s);
 const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+// text with its http(s) URLs as links that open in the default browser (main checks the scheme again); a click on a
+// link does not also fold / unfold the card it sits in
+const URL_RX = /https?:\/\/[^\s<>"'`]+/g;
+function withLinks(el, text) {
+  const s = String(text == null ? '' : text);
+  let at = 0;
+  for (const m of s.matchAll(URL_RX)) {
+    const url = m[0].replace(/[.,;:!?)\]}'"]+$/, '');
+    if (m.index > at) el.append(document.createTextNode(s.slice(at, m.index)));
+    const a = h('a', 'cardlink', url); a.title = 'Open in the browser';
+    a.onclick = (e) => { e.stopPropagation(); e.preventDefault(); hq.openUrl(url, 'board'); };
+    el.append(a);
+    at = m.index + url.length;
+  }
+  if (at < s.length) el.append(document.createTextNode(s.slice(at)));
+  return el;
+}
 const base = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 const join = (a, b) => a.replace(/[\\/]+$/, '') + '\\' + b;
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.round(s / 60) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago'; };
@@ -365,10 +382,13 @@ function ensureTerm(id) {
   const term = new Terminal({
     fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', fontSize: 13, lineHeight: 1.15,
     cursorBlink: true, scrollback: 20000, allowProposedApi: true, theme: THEME, macOptionIsMeta: true,
+    // OSC 8 hyperlinks (Claude Code prints its links this way): xterm's default handler asks with confirm() and then
+    // calls window.open(), which the window-open handler denies, so nothing opened. Open them straight in the browser.
+    linkHandler: { activate: (_ev, uri) => hq.openUrl(uri, 'terminal link'), allowNonHttpProtocols: false },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => { if (ev.ctrlKey) hq.openUrl(uri); }));
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((_ev, uri) => hq.openUrl(uri, 'terminal'))); // plain URLs in the output
   term.open(el);
   term.onData((d) => hq.input(id, d));
   term.onResize(({ cols, rows }) => hq.resize(id, cols, rows));
@@ -727,14 +747,14 @@ function renderBoard() {
     top.append(h('span', 'chev', isOpen ? '▾' : '▸'));
     card.append(top);
     if (isOpen) card.append(h('div', 'where', t.cwd));
-    if (c.headline) { const hl = h('div', 'hl' + (isOpen ? '' : ' one'), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
+    if (c.headline) { const hl = withLinks(h('div', 'hl' + (isOpen ? '' : ' one')), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
-    if (c.needs) { const n = h('div', 'needs' + (isOpen ? '' : ' one')); n.append(h('b', null, 'Needs you: '), document.createTextNode(c.needs)); card.append(n); }
+    if (c.needs) { const n = h('div', 'needs' + (isOpen ? '' : ' one')); n.append(h('b', null, 'Needs you: ')); withLinks(n, c.needs); card.append(n); }
     card.onclick = () => { if (String(getSelection())) return; if (openCards.has(t.id)) openCards.delete(t.id); else openCards.add(t.id); renderBoard(); };
     card.ondblclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     if (!isOpen) { frag.append(card); continue; }
-    if (c.summary) card.append(h('div', 'sum', c.summary));
-    if (c.next && c.status !== 'done') card.append(h('div', 'next', 'Next: ' + c.next));
+    if (c.summary) card.append(withLinks(h('div', 'sum'), c.summary));
+    if (c.next && c.status !== 'done') card.append(withLinks(h('div', 'next'), 'Next: ' + c.next));
     const meta = h('div', 'meta');
     meta.append(h('span', null, c.updatedAt ? 'updated ' + ago(c.updatedAt) : ''));
     if (c.history && c.history.length > 1) {

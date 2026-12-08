@@ -1,0 +1,4 @@
+# files run on Linux keep LF line endings
+phone-view/*.sh text eol=lf
+phone-view/*.py text eol=lf
+phone-view/*.service text eol=lf

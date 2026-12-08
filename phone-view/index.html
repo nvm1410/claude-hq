@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Claude HQ</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1f1e1b; --mute:#6b6862; --line:#e3e0d8; --accent:#c4622d;
+    --ok:#2f7d4f; --okbg:#e5f3ea; --warn:#9a5b00; --warnbg:#fff1d6; --bad:#b3261e; --badbg:#fde7e4; --info:#2d5fa8; --infobg:#e6eefb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#191816; --card:#24221f; --ink:#eceae4; --mute:#a29e96; --line:#37342f;
+    --accent:#e08350; --ok:#6cc690; --okbg:#1f3428; --warn:#f0b65a; --warnbg:#3a2e17; --bad:#f28b82; --badbg:#3d1f1c; --info:#8ab4f8; --infobg:#1d2a3d; } }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust:100%; }
+  header { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px 0; padding-top:max(10px, env(safe-area-inset-top)); }
+  #top { display:flex; align-items:baseline; gap:8px; }
+  #top h1 { font-size:17px; margin:0; }
+  #age { margin-left:auto; color:var(--mute); font-size:13px; text-align:right; }
+  #stale { display:none; margin:8px 0 0; padding:8px 10px; border-radius:8px; background:var(--badbg); color:var(--bad); font-size:13px; }
+  nav { display:flex; gap:4px; margin-top:8px; }
+  nav button { flex:1; border:0; background:none; color:var(--mute); font:inherit; font-size:14px; padding:8px 4px 10px; border-bottom:2px solid transparent; }
+  nav button.on { color:var(--ink); border-bottom-color:var(--accent); font-weight:600; }
+  nav .n { display:inline-block; min-width:18px; padding:0 5px; border-radius:9px; background:var(--line); color:var(--ink); font-size:12px; margin-left:4px; }
+  nav .n.hot { background:var(--warn); color:var(--bg); }
+  main { padding:12px 16px 40px; max-width:720px; margin:0 auto; }
+  .empty { color:var(--mute); text-align:center; padding:40px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; overflow-wrap:anywhere; }
+  .card.need { border-color:var(--warn); }
+  .row { display:flex; align-items:center; gap:8px; }
+  .name { font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pill { flex:none; font-size:12px; padding:1px 8px; border-radius:10px; background:var(--line); color:var(--ink); white-space:nowrap; }
+  .pill.working, .pill.running { background:var(--infobg); color:var(--info); }
+  .pill.done { background:var(--okbg); color:var(--ok); }
+  .pill.needs_input, .pill.paused, .pill.unknown { background:var(--warnbg); color:var(--warn); }
+  .pill.blocked, .pill.stopped { background:var(--badbg); color:var(--bad); }
+  .live { flex:none; margin-left:auto; font-size:12px; color:var(--mute); white-space:nowrap; }
+  .live.needs_approval { color:var(--bad); font-weight:600; }
+  .head { margin-top:6px; font-size:15px; }
+  .needs { margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--warnbg); color:var(--warn); font-size:14px; }
+  .bar { height:4px; border-radius:2px; background:var(--line); margin-top:8px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  details { margin-top:6px; }
+  summary { color:var(--mute); font-size:13px; cursor:pointer; list-style:none; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:'▸ '; }
+  details[open] summary::before { content:'▾ '; }
+  .body { margin-top:6px; font-size:14px; white-space:pre-wrap; }
+  .meta { color:var(--mute); font-size:12px; margin-top:6px; }
+  .kv { font-size:13px; margin-top:4px; }
+  .kv b { color:var(--mute); font-weight:500; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); margin:16px 0 8px; }
+  .line { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:6px; padding:9px 12px; overflow-wrap:anywhere; }
+  .line > summary { list-style:none; color:var(--ink); font-size:14px; display:flex; align-items:center; gap:8px; }
+  .line > summary::before, details.line[open] > summary::before { content:none; }
+  .line .name { white-space:normal; flex:1; }
+  .line .short { margin-left:auto; color:var(--mute); font-size:12px; white-space:nowrap; flex:none; max-width:45%; overflow:hidden; text-overflow:ellipsis; }
+  footer { color:var(--mute); font-size:12px; text-align:center; margin-top:24px; }
+</style>
+</head>
+<body>
+<header>
+  <div id="top"><h1>Claude HQ</h1><div id="age">loading…</div></div>
+  <div id="stale"></div>
+  <nav>
+    <button data-tab="board" class="on">Board<span class="n" id="n-board">0</span></button>
+    <button data-tab="running">Running<span class="n" id="n-running">0</span></button>
+    <button data-tab="lessons">Lessons<span class="n" id="n-lessons">0</span></button>
+  </nav>
+</header>
+<main id="main"></main>
+<script src="app.js"></script>
+</body>
+</html>

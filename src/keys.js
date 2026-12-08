@@ -220,6 +220,22 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     return v;
   }
 
+  // Claude HQ's own use of a key (the phone view's URL and token): never shown anywhere, never sent to a session or
+  // the renderer. Decrypted values are cached by updatedAt, so a key added or changed while the app runs is picked up
+  // and the usage log gets one line per value (not one per send). Returns null when the key or its value is missing.
+  const own = new Map(); // name -> { updatedAt, value }
+  async function ownValue(name, what) {
+    const k = byName(name);
+    if (!k || !k.enc) { own.delete(String(name)); return null; }
+    const c = own.get(k.name);
+    if (c && c.updatedAt === k.updatedAt) return c.value;
+    const value = await decrypt(k);
+    own.set(k.name, { updatedAt: k.updatedAt, value });
+    const at = Date.now();
+    note(k, { at, by: 'Claude HQ', what }); k.lastUsed = { at, by: 'Claude HQ' }; save();
+    return value;
+  }
+
   // ------------------------------------------------------------ the sessions' side (hq MCP tools)
   const allowedFor = (k, folder) => !(k.projects && k.projects.length) || k.projects.some((p) => inside(folder, p));
   const when = (t) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never');
@@ -334,7 +350,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     return `${head}\n--- output (stdout and stderr) ---\n${text || '(no output)'}`;
   }
 
-  return { meta, flagged, seen, set, remove, valueFor, listText, run, byName };
+  return { meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, byName };
 }
 
 module.exports = { createKeys, variants, makeRedactor, bareEcho, inside };

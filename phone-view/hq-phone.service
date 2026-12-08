@@ -1,0 +1,30 @@
+[Unit]
+Description=Claude HQ phone view (view-only page, Tailscale address only)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/hq-phone/server.py
+Environment=HQ_PHONE_BIND=tailscale HQ_PHONE_PORT=80
+# the token stays root-only on disk; systemd hands the service a private copy
+LoadCredential=token:/etc/hq-phone/token
+DynamicUser=yes
+StateDirectory=hq-phone
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=64M
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -403,6 +403,10 @@ h3.lflagged { color: #f0aa3c; }
 #cards .card .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #cards .card.folded .bar { margin-top: 5px; height: 2px; }
 #cards .card .needs { margin-top: 5px; padding: 3px 8px; }
+/* long URLs and other unbroken text wrap inside the card instead of running past its right edge */
+#cards .card .hl, #cards .card .sum, #cards .card .needs, #cards .card .next { overflow-wrap: anywhere; min-width: 0; }
+#cards .card a.cardlink { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+#cards .card a.cardlink:hover { color: var(--text); }
 #cards .card.open .bar { margin-top: 6px; }
 
 /* Playbook rows */

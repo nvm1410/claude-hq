@@ -15,3 +15,7 @@ dev-cmd.json
 .env
 .env.*
 *.bundle
+
+# the phone view server (phone-view/) when run locally for a test
+__pycache__/
+phone-view/data/

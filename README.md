@@ -85,6 +85,10 @@ Notifications never take the focus either; only your click on one brings the win
   history, 👍/👎, **open tab**) and click again to fold it. **Click the session's name** (or double-click the card) to
   jump to its tab. Sessions are told to keep the headline to about 10 words and *needs_from_manager* to one short
   sentence; the full text is always stored, and `read_session` returns all of it.
+  Since 0.8.0 long links and other long unbroken text wrap inside an unfolded card, and links on cards are clickable.
+- **Links** (since 0.8.0): a click on an http(s) link in a terminal (Claude Code prints its links as terminal
+  hyperlinks) or on a Board card opens it in your default browser straight away, with no dialog. Other kinds of
+  links are refused. `hq.log` gets one line per click with the site's host name only.
 - **One line per item everywhere** (since 0.7.0): Playbook, Running and Keys work the same way: one short row per
   item, ▸ to unfold the details, the long explanations moved into the ⓘ tooltip at the top of each section. Only the
   screen changed: every stored field and every tool's output (`lessons_read`, `running_list`, `read_session`,
@@ -256,6 +260,31 @@ Notifications never take the focus either; only your click on one brings the win
     DPAPI means a copy of the data folder on another PC or user is useless, but any program running as your Windows
     user could decrypt the values. Keep the usual care: give keys only the access they need, and use the project limit
     for keys one project should own.
+
+## Phone view (optional, since 0.8.0)
+
+A view-only page of the Board, the Running register and the lessons waiting for a decision, for your phone. It runs
+on a small server of your own and is reachable only over [Tailscale](https://tailscale.com) (a private network
+between your devices): no public port, no password page. It is **off until you set it up**.
+
+- **What is sent**: for each Board card the session name, folder name, live state, status, headline, needs, summary,
+  next steps and progress; for the Running register name, kind, status, where, when, cost, notes and project; for
+  waiting lessons their title, text, why and scope. **Never** keys or key names, notes, transcripts, terminal output,
+  task texts, session ids or `hq.log`.
+- **How**: while the app is open it checks every 30 s and sends the snapshot only when something changed, plus a
+  small heartbeat every 2 minutes, so the page can show "updated X min ago" and warn when the PC is off or the app
+  is closed. Requests time out after 8 s and never block the window; a failure is one line in `hq.log` (and one
+  when it works again), without the address or the token.
+- **Server** (folder `phone-view/`, Python standard library only, about 12 MB of memory): `server.py` keeps the
+  latest snapshot on disk and serves the page. It listens only on the machine's Tailscale address and never falls
+  back to all addresses. Setup on a Debian server: install Tailscale and log it in, copy the folder over and run
+  `sh install.sh` as root. It installs a hardened systemd service (`hq-phone`, starts at boot, restarts on failure),
+  makes a random token in `/etc/hq-phone/token` (root only) and allows port 80 on the `tailscale0` interface only.
+- **Connect Claude HQ**: add two keys in Keys: `HQ_PHONE_URL` (the server's Tailscale name, e.g. `http://hq-phone`)
+  and `HQ_PHONE_TOKEN` (the one line in the server's `/etc/hq-phone/token`). Sending starts within 30 s; delete
+  `HQ_PHONE_URL` to stop it. Each key's usage log shows one line when Claude HQ starts using it.
+- **Phone**: install the Tailscale app, sign in with the same account and open the server's Tailscale name in the
+  browser (e.g. `http://hq-phone`). Add `#running` or `#lessons` to the address to open that tab directly.
 
 ## Closing and reopening
 
