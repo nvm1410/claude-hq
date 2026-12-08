@@ -431,7 +431,7 @@ function boardUpdate(tab, a) {
   if (card.status === 'needs_input' || card.status === 'blocked') notify(`${tab.name}: ${card.status === 'blocked' ? 'blocked' : 'needs you'}`, card.needs || card.headline, tab.id);
 }
 
-// A task line sent to this session ("▶ Send to…") ticks itself when the session's card turns done.
+// A task line sent to this session (with a → chip, from a version that had the per-line ▶) ticks itself when the session's card turns done.
 function tickNotes(tab, at) {
   const changedIds = notes.tick(tab.id, at);
   if (changedIds.length) {

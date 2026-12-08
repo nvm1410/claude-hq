@@ -120,14 +120,12 @@ Notifications never take the focus either; only your click on one brings the win
   - **Quick capture**: Ctrl+Shift+N anywhere in the app (even in a terminal) opens a small box; Enter appends the line to
     the *Inbox* note and puts you back where you were. It only works inside Claude HQ: a system-wide Ctrl+Shift+N would
     steal Explorer's "New folder" and Chrome's "Incognito window".
-  - **▶ Send to…**: a small **▶** sits in the left margin of the line under the mouse, or of the line with the cursor
-    (any line with text: a ☐ task, a bullet, plain text or a heading). Click it, select a passage (*▶ Send selection
-    to…*), or use *Send note to…* in the toolbar to send the text to the
-    Team Lead (as a new task) or to any open session. It is typed in through the same queue as everything else, so it
-    waits while a session sits at an approval prompt. The line then shows **→ Session** (click it to open the
-    session); a plain line or a bullet becomes a ☐ task when sent, and its box ticks itself when that session's board
-    card turns *done*. That tick is the only change Claude
-    HQ ever makes to a note on its own; sessions can read notes but never write them.
+  - **▶ Send to…**: select a passage and click *▶ Send selection to…* under it, or use *Send note to…* in the toolbar
+    (or a note tab's right-click menu) to send the text to the Team Lead (as a new task) or to any open session. It is
+    typed in through the same queue as everything else, so it waits while a session sits at an approval prompt. There
+    is no per-line ▶ button any more (removed in 0.6.0). A line sent from an earlier version shows **→ Session** (click
+    it to open the session) and its ☐ still ticks itself when that session's board card turns *done*. That tick is the
+    only change Claude HQ ever makes to a note on its own; sessions can read notes but never write them.
 - **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes.
   Lessons are proposed three ways: **👍 / 👎** on any board card (write what to keep doing or do differently), a
   worker's **self-review** when it finishes (`propose_lesson`), and the **Team Lead's review** of each worker's result

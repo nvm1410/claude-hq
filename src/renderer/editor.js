@@ -94,8 +94,6 @@
       r.addEventListener('drop', (e) => e.preventDefault());
       r.addEventListener('mousedown', (e) => this.onMouseDown(e));
       r.addEventListener('click', (e) => this.onClick(e));
-      r.addEventListener('mousemove', (e) => { const ln = e.target.closest && e.target.closest('.ln'); if (ln && ln.parentNode === r && this.opts.onHover) this.opts.onHover(this.indexOf(ln), ln); });
-      r.addEventListener('mouseleave', () => this.opts.onHover && this.opts.onHover(-1, null));
       r.addEventListener('keyup', () => this.selNotify());
       addEventListener('mouseup', () => {
         if (!this.mouse) return;
