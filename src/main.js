@@ -272,9 +272,9 @@ function advisorSetting(tab) {
 // short label for list_sessions, the lead's notes and the tab's tooltip, e.g. "sonnet, medium effort, advisor off"
 function runTag(tab) {
   const c = runConfig(tab);
-  return `${c.model || 'default model'}, ${c.effort ? c.effort + ' effort' : 'default effort'}, advisor ${c.advisor === null ? 'default' : c.advisor ? 'on' : 'off'}${tab.strictMcp ? ', hq tools only' : ''}`;
+  return `${c.model || 'default model'}, ${c.effort ? c.effort + ' effort' : 'default effort'}, advisor ${c.advisor === null ? 'default' : c.advisor ? 'on' : 'off'}`;
 }
-// spawn_session's optional model / effort / advisor / strict_mcp, checked
+// spawn_session's optional model / effort / advisor, checked
 function spawnOptions(a) {
   const o = { advisor: a.advisor === true || /^(on|true|yes)$/i.test(String(a.advisor ?? '').trim()) };
   if (a.model != null && String(a.model).trim()) {
@@ -287,7 +287,6 @@ function spawnOptions(a) {
     if (!EFFORTS.includes(e)) throw new Error('effort must be one of ' + EFFORTS.join(', ') + '.');
     o.effort = e;
   }
-  if (a.strict_mcp === true) o.strictMcp = true;
   return o;
 }
 // the context size of a tab's conversation, from the last usage in its transcript (tokens; shown on the tab)
@@ -310,7 +309,7 @@ function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null, ru
     createdAt: Date.now(),
     assignedBy,
     initialTask: task,
-    ...(run || {}), // model / effort / advisor / strictMcp chosen by the lead (spawn_session)
+    ...(run || {}), // model / effort / advisor chosen by the lead (spawn_session)
   };
   if (role === 'lead') state.tabs.unshift(tab); else state.tabs.push(tab);
   state.board[tab.id] = {
@@ -376,7 +375,6 @@ function startPty(tab, cols, rows) {
   fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
   args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
-  if (tab.strictMcp) args.push('--strict-mcp-config'); // only the hq server, for workers that need no other MCP tools
   args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
   if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab));
 
@@ -772,7 +770,6 @@ const LEAD_T = {
       model: { type: 'string', description: 'sonnet, opus, haiku, fable, or a full model id. Default: the manager\'s global setting.' },
       effort: { type: 'string', enum: EFFORTS, description: 'Default: the global setting.' },
       advisor: { type: 'boolean', description: 'Turn on the advisor (a stronger model that reviews the work; costly). Default false.' },
-      strict_mcp: { type: 'boolean', description: 'Only the hq tools, no other MCP servers (Gmail, Drive, Chrome, Figma …): a smaller start-up. Default false.' },
       name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
     }, required: ['folder', 'task'] },
   },
@@ -1092,6 +1089,7 @@ function onHook(tab, ev) {
     case 'Stop':
       setLive(tab, 'waiting');
       updateContext(tab, true); // before the report, so the lead's note and list_sessions show the current size
+      setTimeout(() => { if (tabById(tab.id) === tab) updateContext(tab, true); }, 2500); // the last usage can land just after Stop
       reportToLead(tab);
       break;
     case 'SessionEnd':
