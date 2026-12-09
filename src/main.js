@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const pty = require('@lydell/node-pty');
 const prompts = require('./prompts');
 const transcripts = require('./transcripts');
+const worktree = require('./worktree');
 const { createNotes } = require('./notes');
 const { createLessons, COMPACT_EVERY, MERGE_RULE } = require('./lessons');
 const { createRunning } = require('./running');
@@ -372,6 +373,8 @@ function startPty(tab, cols, rows) {
   args.push('--settings', setPath);
   // the system prompt (with every lesson that applies) goes in a file: no limit from the Windows command line
   const spPath = path.join(SESS_DIR, tab.id, 'system-prompt.md');
+  // a git worktree gets its main repo's project lessons too (system prompt, lessons_read); worked out once per tab
+  if (tab.role !== 'lead' && tab.lessonCwd === undefined) { tab.lessonCwd = worktree.mainFolder(tab.cwd); save(); }
   fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
   args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
@@ -901,7 +904,7 @@ async function callTool(tab, name, a = {}) {
       if (title.split(' ').length > 12 || title.length > 80) throw new Error('The title is too long: keep it to about 8 words. Put the detail in lesson.');
       let folder = null;
       if (a.scope === 'project') {
-        folder = a.folder ? resolveFolder(a.folder) : tab.cwd;
+        folder = a.folder ? resolveFolder(a.folder) : (tab.lessonCwd || tab.cwd); // a worktree's lesson is its main repo's
         if (!folder) throw new Error('Folder not found: ' + a.folder);
         if (lead && !a.folder) throw new Error('As team lead, give the folder of the project this lesson is for.');
       }

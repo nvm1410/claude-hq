@@ -219,10 +219,11 @@ function createLessons(dataDir, log = () => {}) {
     return { 'manager-up': 'manager 👍', 'manager-down': 'manager 👎', manager: 'manager', 'self-review': 'worker self-review', 'lead-review': 'lead review' }[l.source] || l.source;
   }
 
-  // the lessons a session should see: for a worker, the ones for its folder; for the lead, all of them
+  // the lessons a session should see: for a worker, the ones for its folder (and, in a git worktree, for the same place
+  // in the main repo: tab.lessonCwd, see worktree.js); for the lead, all of them
   function forSession(tab) {
     const ap = data.lessons.filter(l => l.status === 'approved');
-    return tab.role === 'lead' ? ap : ap.filter(l => appliesTo(l, tab.cwd));
+    return tab.role === 'lead' ? ap : ap.filter(l => appliesTo(l, tab.cwd) || (!!tab.lessonCwd && appliesTo(l, tab.lessonCwd)));
   }
   // Grouped for prompts and lessons_read: project lessons first (one heading per folder), then the ones for all
   // sessions; newest first inside each group, so a cap drops the oldest.
