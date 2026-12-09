@@ -310,6 +310,22 @@ never get it. The switch is remembered across restarts. Its colour shows the sta
 **connecting** (or turning off), green **active**, red **failed**; the tooltip says why (e.g. *Waiting: the Team Lead
 is busy*). `hq.log` gets one `remote control:` line per state change, without the session link.
 
+- **Turning it off takes two clicks** (since 0.10.1): the first click while it is on shows *Click again to turn off*
+  on the switch, and a second click 0.5-4 s later turns it off. Turning it on is one click. So one stray input (a
+  phantom touch or pen tap when the PC wakes, a key, one UI Automation Toggle) can never turn it off; a double click
+  or double tap counts as one, and so does a held key repeating. A click never leaves the keyboard focus on the
+  switch, so a later Space or Enter can't press it. Clicks in the first 3 s after the PC resumes or unlocks (or HQ
+  thaws after being frozen by sleep) are ignored.
+- **Where a press came from**: every press goes to `hq.log` as `remote switch: press …` with the input type
+  (pointer / keyboard / programmatic, `pointerType`, `event.detail`, `isTrusted`, the pointerdown before it, where
+  on the screen), the last power event and how long ago, the system idle time just before and at the press, and
+  whether the session was locked. `power: …` lines log suspend, resume, lock and unlock, a return after 5+ minutes
+  without input, and a `clock-gap` when HQ was frozen (Windows has no event for the display waking from off or
+  standby). A UI Automation Toggle reaches the page as an ordinary trusted mouse click (pointerdown too), so the page
+  can't tell it apart. Real input resets the system idle time and UI Automation should not, so a press while the PC
+  has been idle for 2+ s is marked *no real input just now*. That only helps when nobody is using the PC, and it is
+  not yet tested.
+
 - **How it turns on**: with the switch on, the lead's `claude` is started with Claude Code's own launch flag
   `--remote-control "Claude HQ - <lead name>"` (a dev instance uses `Claude HQ Dev - …`). So every start of the
   lead connects by itself: app start (the lead is started at once, even when another tab is shown), reopening the
@@ -357,6 +373,7 @@ active one start when you first click them.
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
 | Remote switch: Remote Control on the Team Lead, read on a headless copy of its screen (`@xterm/headless`) | `src/remote.js` |
+| Remote switch presses: two clicks to turn off, the wake guard, where each press came from | `src/remote-switch.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
 | UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`), Keys (`keys.js`) | `src/renderer/` |
@@ -382,7 +399,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

@@ -92,6 +92,8 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #rcSwitch[data-state="active"] .trk { background: var(--done); }
 #rcSwitch[data-state="connecting"] .trk, #rcSwitch[data-state="disconnecting"] .trk { background: var(--need); animation: pulse 1.4s infinite; }
 #rcSwitch[data-state="failed"] .trk { background: var(--bad); }
+#rcSwitch.arm, #rcSwitch.arm:hover { color: var(--need); }
+#rcSwitch.arm .trk { background: var(--need); animation: none; }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
 .tab:hover { background: #1e2227; color: var(--text); }
 .tab.active { background: var(--bg); color: var(--text); }

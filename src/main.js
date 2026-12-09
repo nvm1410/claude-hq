@@ -3,7 +3,7 @@
 // (your logged-in subscription), a local MCP server the sessions use to talk to the board and
 // to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, safeStorage, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -19,6 +19,7 @@ const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemote } = require('./remote');
+const { createSwitch } = require('./remote-switch');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -145,7 +146,7 @@ function publicState() {
     lessons: lessons.snapshot(), lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
-    remote: remote.snapshot(),
+    remote: { ...remote.snapshot(), armed: rcSwitch.isArmed() },
   };
 }
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
@@ -190,6 +191,15 @@ const remote = createRemote({
   onChange: () => push(),
   startLead: () => { const t = leadTab(); if (t) startPty(t); },
   flush: (t) => { if (t) flushQueue(t); },
+});
+// presses on that switch: OFF needs a confirming second press, every press is logged with its source (src/remote-switch.js)
+const rcSwitch = createSwitch({
+  log,
+  getOn: () => remote.snapshot().on,
+  setOn: (on) => remote.set(on),
+  onChange: () => push(),
+  lockedNow: () => { try { return powerMonitor.getSystemIdleState(1) === 'locked'; } catch { return false; } },
+  idleNow: () => powerMonitor.getSystemIdleTime(),
 });
 
 let pushTimer = null;
@@ -1083,7 +1093,7 @@ ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} remote.resize(tabId, cols, rows); }
   r.cols = cols; r.rows = rows;
 });
-ipcMain.on('remote:set', (_e, on) => remote.set(!!on));
+ipcMain.on('remote:press', (_e, info) => rcSwitch.press(info && typeof info === 'object' ? info : {}));
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
   state.activeTabId = t.id; changed();
@@ -1496,6 +1506,7 @@ function devControl() {
     }
     if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
     if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
+    if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
@@ -1530,6 +1541,17 @@ function devControl() {
   }, 400);
 }
 
+// power events for hq.log and the Remote switch's guard. Windows has no event for the display waking up from off or
+// standby, so the system idle time is sampled every second too (a return after a long time without input is logged,
+// a tick that comes far too late means HQ was frozen).
+function watchPower() {
+  for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
+    powerMonitor.on(ev, () => rcSwitch.power(ev));
+  }
+  const t = setInterval(() => { try { rcSwitch.sample(powerMonitor.getSystemIdleTime()); } catch {} }, 1000);
+  if (t.unref) t.unref();
+}
+
 // launching Claude HQ again brings the running window up; a dev instance, or a second launch with --background, never does
 app.on('second-instance', (_e, argv) => {
   if (DEV || (argv || []).includes('--background')) return;
@@ -1548,6 +1570,7 @@ app.whenReady().then(() => {
     watchRecordings();
     phone.start();
     remote.start();
+    watchPower();
   });
 });
 

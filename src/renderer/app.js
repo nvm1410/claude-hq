@@ -621,7 +621,7 @@ function updateInfo() {
 const RC_TEXT = {
   off: 'Remote Control: off\nClick to keep the Team Lead reachable from the Claude app (Code tab) and claude.ai/code while Claude HQ is open.',
   connecting: 'Remote Control: connecting…',
-  active: 'Remote Control: active\nChat with the Team Lead from the Claude app (Code tab) or claude.ai/code. Click to turn off.',
+  active: 'Remote Control: active\nChat with the Team Lead from the Claude app (Code tab) or claude.ai/code. Click twice to turn off.',
   disconnecting: 'Remote Control: turning off…',
   failed: 'Remote Control: failed',
 };
@@ -633,9 +633,38 @@ function renderRemote() {
   b.classList.toggle('on', !!rc.on);
   b.setAttribute('aria-pressed', rc.on ? 'true' : 'false');
   const at = rc.since ? new Date(rc.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  b.title = RC_TEXT[st] + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick to turn off.' : '');
+  b.title = RC_TEXT[st] + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick twice to turn off.' : '');
+  // after a first press while on, main waits 4 s for a second one before it turns Remote Control off
+  const armed = !!(rc.on && rc.armed);
+  b.classList.toggle('arm', armed);
+  b.querySelector('.lbl').textContent = armed ? 'Click again to turn off' : 'Remote';
+  if (armed) b.title = 'Click again within 4 s to turn Remote Control off.\n' + b.title;
+  b.setAttribute('aria-label', armed ? 'Remote: click again to turn off' : 'Remote');
 }
-$('#rcSwitch').addEventListener('click', () => { if (S && S.remote) hq.remoteSet(!S.remote.on); });
+// Main decides what a press does (OFF needs a second press) and logs where it came from. A click never leaves the
+// keyboard focus on the switch, so a stray Space or Enter later can't press it; a press by keyboard (Tab to it, then
+// Space or Enter) keeps the focus there. Keyboard and UI Automation presses both arrive as a click with detail 0 and
+// no pointer type: the keydown just before tells them apart.
+{
+  const b = $('#rcSwitch');
+  let key = null; // the last Space / Enter keydown on the switch
+  let down = null; // the last pointerdown / mousedown on it
+  b.addEventListener('pointerdown', (e) => { down = { ev: 'pointerdown', type: e.pointerType, at: Date.now() }; });
+  b.addEventListener('mousedown', (e) => {
+    e.preventDefault(); // a pointer press does not take the focus
+    if (!(down && down.ev === 'pointerdown' && Date.now() - down.at < 1500)) down = { ev: 'mousedown', type: '', at: Date.now() };
+  });
+  b.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') key = { key: e.key === ' ' ? 'Space' : 'Enter', at: Date.now(), repeat: e.repeat }; });
+  b.addEventListener('click', (e) => {
+    const k = key && Date.now() - key.at < 1500 ? key : null; key = null;
+    const d = down && Date.now() - down.at < 1500 ? down : null; down = null;
+    const pointerType = e.pointerType || '';
+    const how = k ? 'keyboard' : (pointerType || e.detail > 0) ? 'pointer' : 'programmatic';
+    hq.remotePress({ how, pointerType, detail: e.detail, isTrusted: e.isTrusted, key: k ? k.key : '', repeat: !!(k && k.repeat), down: d ? (d.ev + (d.type ? ':' + d.type : '')) : 'none',
+      x: Math.round(e.screenX), y: Math.round(e.screenY), px: Math.round(e.clientX), py: Math.round(e.clientY), hasFocus: document.hasFocus(), visible: document.visibilityState });
+    if (how !== 'keyboard') b.blur();
+  });
+}
 
 let dragTab = null, revealedTab = null;
 function renderTabs() {
