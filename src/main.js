@@ -20,6 +20,12 @@ const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemote } = require('./remote');
 const { createSwitch } = require('./remote-switch');
+const { cleanCtl, cleanLine } = require('./safe-text');
+const { atomicWrite, loadJson } = require('./fsutil');
+const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
+const { createTyping } = require('./typing');
+const { openAction } = require('./open-path');
+const { findClaude } = require('./claude-bin');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -93,19 +99,39 @@ function defaultState() {
     secret: crypto.randomBytes(18).toString('hex'),
   };
 }
+// A damaged state.json is kept aside (state.json.bad-<time>), logged and shown to the manager, and a fresh state
+// starts. A state.json that exists but cannot be read (locked) is never written over: HQ says so and does not start.
+const startNotices = [];
 function loadState() {
-  try {
-    const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-    return Object.assign(defaultState(), s);
-  } catch { return defaultState(); }
+  const r = loadJson(STATE_FILE, { log, isValid: (o) => !!o && typeof o === 'object' && !Array.isArray(o) && (o.tabs === undefined || Array.isArray(o.tabs)) });
+  if (r.status === 'ok') return checkState(Object.assign(defaultState(), r.data));
+  if (r.status === 'missing') return defaultState();
+  if (r.status === 'damaged' && r.bad) {
+    startNotices.push(['Claude HQ: its state file was damaged', `It was kept as ${path.basename(r.bad)} in ${DATA}, and Claude HQ started with empty tabs and board. The conversations are still on disk.`]);
+    return defaultState();
+  }
+  dialog.showErrorBox('Claude HQ could not start', `Its state file could not be read (${r.error || 'damaged, and it could not be copied aside'}):\n${STATE_FILE}\n\nNothing was changed. Close whatever is holding the file (a backup or sync tool) and start Claude HQ again.`);
+  app.exit(1); process.exit(1);
+}
+// stored session ids and transcript paths come from hooks: keep only ones that look like Claude Code's own
+function checkState(st) {
+  const fix = (t, where) => {
+    if (!t) return;
+    if (t.transcriptPath && !transcriptOk(t.transcriptPath)) { log('state: dropped a transcript path outside Claude Code\'s projects folder', where); delete t.transcriptPath; }
+    if (t.sessionId && !isUuid(t.sessionId)) { log('state: replaced a session id that is not a UUID', where); t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
+  };
+  for (const t of st.tabs || []) fix(t, t.id);
+  if (st.closedLead) fix(st.closedLead.tab, 'closed lead');
+  for (const c of st.closedWorkers || []) fix(c.tab, 'closed ' + (c.tab && c.tab.id));
+  for (const p of st.prevLeadSessions || []) fix(p, 'previous lead conversation');
+  if (typeof st.secret !== 'string' || st.secret.length < 16) st.secret = crypto.randomBytes(18).toString('hex');
+  return st;
 }
 let state = loadState();
 let saveTimer = null;
 function saveNow() {
   clearTimeout(saveTimer);
-  const tmp = STATE_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, STATE_FILE);
+  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); } catch (e) { log('state save failed', e.code || e.message); }
 }
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
 
@@ -173,6 +199,7 @@ function phoneSnapshot() {
 }
 const phone = createPhone({
   log,
+  allowLoopback: DEV, // a dev instance may test against a server on this PC; the real app sends to the tailnet only
   snapshot: phoneSnapshot,
   config: async () => {
     // a dev instance has its own (empty) Keys: it may take the two values from its environment instead
@@ -215,7 +242,8 @@ function setLive(tab, live) {
   const prev = r.live;
   r.live = live;
   push();
-  if (r.queue.length && (live === 'waiting' || live === 'working')) setTimeout(() => flushQueue(tab), 1200);
+  if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
+  if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
   if (live === 'needs_approval') notify(`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id);
   else if (live === 'waiting' && prev === 'working' && win && !win.isFocused()) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
@@ -233,23 +261,16 @@ function activate(tabId) {
 }
 
 // ---------------------------------------------------------------- claude binary
-function findClaude() {
-  const cands = [
-    path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
-    path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
-    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude', 'claude.exe'),
-  ];
-  for (const c of cands) if (c && fs.existsSync(c)) return { file: c, pre: [] };
-  return { file: process.env.ComSpec || 'cmd.exe', pre: ['/c', 'claude'] }; // whatever is on PATH
-}
+// started directly, never through cmd.exe (src/claude-bin.js)
 const CLAUDE = findClaude();
+log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
 
 // ---------------------------------------------------------------- tabs
 function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null }) {
   const tab = {
     id: crypto.randomBytes(4).toString('hex'),
     role, cwd,
-    name: uniqueName(name || (role === 'lead' ? 'Team Lead' : path.basename(cwd) || cwd)),
+    name: uniqueName(cleanLine(name || '').trim().slice(0, 80) || (role === 'lead' ? 'Team Lead' : path.basename(cwd) || cwd)),
     sessionId: crypto.randomUUID(),
     createdAt: Date.now(),
     assignedBy,
@@ -275,12 +296,14 @@ function firstLine(s) { const l = String(s).split(/\r?\n/).find(x => x.trim()) |
 function writeSessionFiles(tab) {
   const dir = path.join(SESS_DIR, tab.id);
   fs.mkdirSync(dir, { recursive: true });
-  const auth = { Authorization: `Bearer ${state.secret}` };
+  // this tab's own token: the server accepts it only on this tab's own URL (src/hq-auth.js)
+  const token = tabToken(state.secret, tab.id);
+  const auth = { Authorization: `Bearer ${token}` };
   const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
   const settings = {
     hooks: {
-      SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${state.secret}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
+      SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
       UserPromptSubmit: hook(), PostToolUse: hook(),
       PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
     },
@@ -299,6 +322,11 @@ function startPty(tab, cols, rows) {
   r.cols = cols; r.rows = rows;
   if (!fs.existsSync(tab.cwd)) {
     emit(tab.id, `\r\n\x1b[31mFolder not found: ${tab.cwd}\x1b[0m\r\n`);
+    setLive(tab, 'exited');
+    return;
+  }
+  if (!CLAUDE.file) {
+    emit(tab.id, `\r\n\x1b[31m${CLAUDE.error}\x1b[0m\r\n`);
     setLive(tab, 'exited');
     return;
   }
@@ -364,10 +392,21 @@ function startPty(tab, cols, rows) {
     emit(tab.id, `\r\n\x1b[90m[Claude exited (${exitCode}). Press Enter to resume this session.]\x1b[0m\r\n`);
     setLive(tab, 'exited');
   });
-  // fallback in case SessionStart hook never arrives (e.g. sitting at a trust prompt)
-  // no hook / MCP contact after 20s: most likely a trust prompt, which the manager has to answer
-  setTimeout(() => { if (r.proc === proc && !r.ready) setLive(tab, 'needs_approval'); }, 20000);
+  // No hook or MCP contact yet: Claude may be waiting at a question before its prompt (trust this folder, new MCP
+  // servers, an API key), or just be slow to start (many MCP servers connecting). Look at what it printed every 3 s:
+  // "needs approval" (with its notification) only when such a question is on screen, or after 90 s of silence.
+  let looks = 0;
+  const look = () => {
+    if (r.proc !== proc || r.ready) return;
+    looks++;
+    if (START_PROMPT_RX.test(termText(r.startOut || ''))) { log('start: a question is waiting in', tab.name, 'after', looks * 3, 's'); setLive(tab, 'needs_approval'); return; }
+    if (looks * 3 >= 90) { log('start: no contact from', tab.name, 'after 90 s'); setLive(tab, 'needs_approval'); return; }
+    setTimeout(look, 3000);
+  };
+  setTimeout(look, 3000);
 }
+// questions Claude Code asks before its prompt comes up (texts as in Claude Code 2.1.x)
+const START_PROMPT_RX = /Quick\s*safety\s*check|Yes,\s*I\s*trust|trust\s*this\s*folder|MCP\s*servers?\s*found\s*in\s*this\s*project|Do\s*you\s*want\s*to\s*(proceed|use\s*this\s*API\s*key)/i;
 
 function emit(tabId, d) {
   const r = R(tabId);
@@ -382,31 +421,17 @@ function killPty(tabId) {
   if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} }
 }
 
-// type a message into a session as if the manager typed it
+// type a message into a session as if the manager typed it (src/typing.js: only while it is idle, one message at a
+// time and in order, cleaned of control characters, and never an Enter on a prompt that came up after the paste)
+const typing = createTyping({ log });
+const canType = typing.canType;
 function sendText(tab, text) {
   const r = R(tab.id);
-  r.queue.push(text);
+  r.queue.push(cleanCtl(String(text)));
   if (!r.proc) startPty(tab);
   else flushQueue(tab);
 }
-// Typed text ends with Enter, so never type while the session shows an approval or trust prompt:
-// that Enter would accept it. Held messages go out on the next Stop / ready / tool run.
-function canType(r) { return !!r.proc && r.ready && (r.live === 'waiting' || r.live === 'working') && !r.rcTyping; }
-function flushQueue(tab) {
-  const r = R(tab.id);
-  if (!r.queue.length || !canType(r)) return;
-  const msgs = r.queue.splice(0);
-  let delay = 600;
-  for (const m of msgs) {
-    setTimeout(() => {
-      if (!canType(r)) { r.queue.unshift(m); return; }
-      r.proc.write('\x1b[200~' + m.replace(/\r\n/g, '\n') + '\x1b[201~');
-      setTimeout(() => r.proc && r.proc.write('\r'), 250);
-    }, delay);
-    delay += 1200;
-  }
-  r.typingUntil = Date.now() + delay; // the last Enter goes out 250 ms after its paste: nothing else types until then
-}
+function flushQueue(tab) { typing.flush(R(tab.id), tab.name); }
 
 function closeTab(tabId) {
   const closing = tabById(tabId);
@@ -481,7 +506,7 @@ function findSessionStrict(ref) {
   const exact = state.tabs.find(t => t.id === r) || state.tabs.find(t => t.name.toLowerCase() === r);
   if (exact) return exact;
   const some = state.tabs.filter(t => t.id.startsWith(r) || t.name.toLowerCase().includes(r));
-  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} sessions (${some.map(t => t.name).join(', ')}). Use the exact name or id.`);
+  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} sessions (${some.map(t => `${t.name} [id ${t.id}]`).join(', ')}). Use the exact name or id.`);
   return some[0] || null;
 }
 
@@ -537,6 +562,9 @@ function newLeadConversation(swapBack) {
 // ---------------------------------------------------------------- board
 function boardUpdate(tab, a) {
   const prev = state.board[tab.id] || { history: [] };
+  a = { ...a };
+  for (const k of ['summary', 'needs_from_manager', 'next_steps']) if (a[k] != null) a[k] = cleanCtl(String(a[k])).slice(0, 4000);
+  if (a.headline != null) a.headline = cleanLine(String(a.headline)).slice(0, 400);
   const card = {
     ...prev,
     status: a.status || prev.status || 'working',
@@ -809,7 +837,7 @@ async function callTool(tab, name, a = {}) {
         return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
       }).join('\n') || 'No sessions.';
     case 'read_session': {
-      const t = findTab(a.session);
+      const t = findSessionStrict(a.session);
       if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');
       const n = Math.max(1, Math.min(200, a.last_messages || 30));
       const c = state.board[t.id] || {};
@@ -937,8 +965,8 @@ async function callTool(tab, name, a = {}) {
     }
     case 'send_to_session': {
       if (!lead) break;
-      const t = findTab(a.session);
-      if (!t) throw new Error('No session matches "' + a.session + '".');
+      const t = findSessionStrict(a.session);
+      if (!t) throw new Error('No session matches "' + a.session + '". See list_sessions.');
       if (t.id === tab.id) throw new Error('That is you.');
       sendText(t, String(a.message));
       return `Message sent to ${t.name}.`;
@@ -990,14 +1018,22 @@ function onHook(tab, ev) {
   const r = R(tab.id);
   // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
   // not keep showing the old task. The lead's old conversation stays reachable through "Switch back".
-  if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear') {
+  if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear' && isUuid(ev.session_id)) {
     log('cleared', tab.name, tab.sessionId, '->', ev.session_id);
     if (tab.role === 'lead' && ev.session_id && ev.session_id !== tab.sessionId) rememberLeadSession(tab);
     state.board[tab.id] = freshCard(tab, state.board[tab.id], 'Conversation cleared (/clear)');
     changed();
   }
-  if (ev.session_id && ev.session_id !== tab.sessionId) { tab.sessionId = ev.session_id; changed(); }
-  if (ev.transcript_path && ev.transcript_path !== tab.transcriptPath) { tab.transcriptPath = ev.transcript_path; save(); }
+  // only a UUID is taken as a session id (it is later passed to --resume), and only a transcript under Claude Code's
+  // projects folder (it is the file read_session reads)
+  if (ev.session_id && ev.session_id !== tab.sessionId) {
+    if (isUuid(ev.session_id)) { tab.sessionId = ev.session_id; changed(); }
+    else log('hook: ignored a session id that is not a UUID', tab.name);
+  }
+  if (ev.transcript_path && ev.transcript_path !== tab.transcriptPath) {
+    if (transcriptOk(ev.transcript_path)) { tab.transcriptPath = ev.transcript_path; save(); }
+    else log('hook: ignored a transcript path outside Claude Code\'s projects folder', tab.name);
+  }
   switch (ev.hook_event_name) {
     case 'SessionStart':
       setLive(tab, 'waiting');
@@ -1030,9 +1066,10 @@ function readBody(req) {
 }
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.headers.authorization !== `Bearer ${state.secret}`) { res.writeHead(401); return res.end(); }
-    const m = req.url.match(/^\/(mcp|hook)\/([0-9a-f]+)/);
-    const tab = m && tabById(m[2]);
+    // the tab named in the path, and only with that tab's own token; 401 before saying whether the tab exists
+    const m = String(req.url || '').match(/^\/(mcp|hook)\/([0-9a-f]{1,32})(?:[/?#]|$)/);
+    if (!m || !authOk(req.headers.authorization, state.secret, m[2])) { res.writeHead(401); return res.end(); }
+    const tab = tabById(m[2]);
     if (!tab) { res.writeHead(404); return res.end(); }
     if (m[1] === 'hook') {
       const body = await readBody(req);
@@ -1081,6 +1118,7 @@ ipcMain.on('pty:input', (_e, tabId, data) => {
   const t = tabById(tabId); if (!t) return;
   const r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
+  if (!/^\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3})$/.test(data)) r.lastManagerInput = Date.now(); // focus / mouse reports are not typing
   if (remote.hold(tabId, data)) return; // HQ is typing /remote-control into the lead: given back right after
   r.proc.write(data);
   // the manager answering an approval prompt: leave the amber state right away
@@ -1104,7 +1142,7 @@ ipcMain.on('closed:reopen', (_e, id) => reopenWorker(id));
 // the manager's "clear" on a closed card: off the board, still reopenable from the folder tree
 ipcMain.on('closed:clear', (_e, id) => { if (clearClosedCard((state.closedWorkers || []).find(c => c.tab.id === id))) changed(); });
 ipcMain.on('tab:activate', (_e, id) => activate(id));
-ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); if (t && name.trim()) { t.name = name.trim(); changed(); } });
+ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); const n = cleanLine(String(name || '')).trim().slice(0, 80); if (t && n) { t.name = n; changed(); } });
 ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
 ipcMain.on('tab:move', (_e, id, toIndex) => {
   const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
@@ -1126,11 +1164,11 @@ ipcMain.handle('roots:add', async () => {
 });
 ipcMain.on('roots:remove', (_e, p) => { if (state.roots.length > 1) { state.roots = state.roots.filter(x => x !== p); changed(); } });
 ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; changed(); } });
-// opening files never runs a program or script: those are revealed in Explorer instead
-const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|hta|lnk|url|reg|cpl|jar|py|pyw)$/i;
+// opening files never runs a program or script: only folders and harmless kinds open, the rest is revealed in
+// Explorer (src/open-path.js)
 ipcMain.on('open:path', (_e, p) => {
-  if (!fs.existsSync(p)) return;
-  if (!safeIsDir(p) && RUNNABLE.test(p)) shell.showItemInFolder(p); else shell.openPath(p);
+  if (typeof p !== 'string' || !fs.existsSync(p)) return;
+  if (openAction(p, safeIsDir(p)) === 'open') shell.openPath(p); else shell.showItemInFolder(p);
 });
 ipcMain.on('open:reveal', (_e, p) => { shell.showItemInFolder(p); });
 // a link clicked in a terminal or on a Board card: http(s) only, straight to the default browser.
@@ -1314,8 +1352,16 @@ function imageSeen(t, n) {
   ptrace.part(t, 'claude', n == null ? {} : { claude: ptrace.since(t), imageN: n });
   traceOwner(t); // only now, so the helper never competes with Claude Code's own clipboard read (Alt+V)
 }
+// one file that cannot be removed (open in a viewer) never stops the others
 function pruneTemp() {
-  try { for (const n of fs.readdirSync(TEMP)) { const p = path.join(TEMP, n); if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } } catch {}
+  let names = [];
+  try { names = fs.readdirSync(TEMP); } catch { return; }
+  let failed = 0;
+  for (const n of names) {
+    const p = path.join(TEMP, n);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > 30 * 864e5) fs.unlinkSync(p); } catch { failed++; }
+  }
+  if (failed) log('temp: could not remove', failed, 'old file(s)');
 }
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
 
@@ -1335,6 +1381,8 @@ ipcMain.handle('lessons:propose', (_e, p) => {
   } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('lessons:update', (_e, id, patch) => { lessons.update(id, patch || {}); changed(); return true; });
+// the manager's click on a lesson's "check" badge (an all-sessions lesson the Team Lead approved): read, fine as it is
+ipcMain.handle('lessons:checked', (_e, id) => { const l = lessons.checked(String(id || '')); if (l) { log('lesson checked by manager', l.id); changed(); } return !!l; });
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
 ipcMain.handle('lessons:status', (_e, id, status) => {
   try {
@@ -1351,7 +1399,8 @@ ipcMain.handle('lessons:promote', (_e, id) => {
 });
 // Running register, edited by hand in the Running tab
 ipcMain.handle('running:upsert', (_e, p) => {
-  try { const r = running.upsert(p, 'manager'); changed(); return { ok: true, id: r.piece.id }; }
+  // the Add form sends no id: it always adds a new piece (the manager chose Add, not Edit)
+  try { const r = running.upsert(p, 'manager', { create: !(p && p.id) }); changed(); return { ok: true, id: r.piece.id }; }
   catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('running:remove', (_e, id) => { const x = running.remove(id, 'manager', 'deleted in the Running tab'); changed(); return !!x; });
@@ -1473,6 +1522,12 @@ function createWindow() {
     save();
   };
   win.on('resize', remember); win.on('move', remember);
+  // Windows shutdown or logoff: before-quit does not run then, so save here (synchronously, while Windows waits)
+  win.on('session-end', () => {
+    log('windows session ending: saving');
+    try { saveNow(); } catch {}
+    try { notes.flush(); } catch {}
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) openLink(url, 'window.open'); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
@@ -1566,6 +1621,7 @@ app.whenReady().then(() => {
     pruneTemp();
     saveNow();
     createWindow();
+    for (const [title, body] of startNotices) { log(title + ':', body); notify(title, body, null); }
     devControl();
     watchRecordings();
     phone.start();

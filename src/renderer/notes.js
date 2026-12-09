@@ -52,7 +52,7 @@ const Notes = (() => {
     sendBtn.onclick = (e) => { e.stopPropagation(); sendMenu('selection', sendBtn.getBoundingClientRect()); };
     wrap.append(sendBtn);
     ed = new MdEditor(wrap, {
-      onChange: (t) => { const n = cur(); if (!n) return; n.text = t; hq.notesSet(n.id, t); },
+      onChange: (t) => { const n = cur(); if (!n || n.readOnly) return; n.text = t; hq.notesSet(n.id, t); },
       onCursor: (pos) => { const n = cur(); if (!n) return; N.cursors[n.id] = pos; clearTimeout(cursorTimer); cursorTimer = setTimeout(() => hq.notesCursor(n.id, pos), 400); },
       onSelect: (s, e) => selectBtn(s, e),
       onOpenTab: (tabId) => { if (tabId === 'lead') { const l = S.tabs.find((t) => t.role === 'lead'); if (l) tabId = l.id; } if (S.tabs.some((t) => t.id === tabId)) { hq.activate(tabId); setTimeout(() => focusTerm(tabId), 30); } else toast('That session is closed.'); },
@@ -184,6 +184,7 @@ const Notes = (() => {
     hq.notesActive(id);
     const h = ed.setDoc(n.text, N.cursors[id] || 0, hists.get(id));
     hists.set(id, h);
+    ed.root.contentEditable = n.readOnly ? 'false' : 'true'; // a note whose file could not be read (main says why in its text)
     hideSend();
     renderBar();
     if (shown && !initial && !noFocus) setTimeout(() => ed.focus(), 0);
@@ -274,6 +275,7 @@ const Notes = (() => {
     if (!shown) return { ok: false, error: NO_NOTE };
     const n = cur();
     if (!n || n.archived) return { ok: false, error: NO_NOTE };
+    if (n.readOnly) return { ok: false, error: 'The open note could not be read from disk, so it is read-only. Nothing was written.' };
     const add = (lines || []).map((s) => String(s).replace(/[\r\n]+/g, ' ').replace(/\s+$/, '')).map((s) => (s.trim() ? s + LEAD_MARK : ''));
     const count = add.filter(Boolean).length;
     if (!count) return { ok: false, error: 'Nothing to add.' };

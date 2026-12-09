@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('hq', {
   // playbook
   lessonPropose: (p) => ipcRenderer.invoke('lessons:propose', p),
   lessonUpdate: (id, patch) => ipcRenderer.invoke('lessons:update', id, patch),
+  lessonChecked: (id) => ipcRenderer.invoke('lessons:checked', id),
   lessonStatus: (id, status) => ipcRenderer.invoke('lessons:status', id, status),
   lessonPromote: (id) => ipcRenderer.invoke('lessons:promote', id),
   lessonAskMerge: () => ipcRenderer.send('lessons:askMerge'),

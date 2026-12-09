@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { atomicWrite, loadJson } = require('./fsutil');
 
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
 
@@ -16,13 +17,12 @@ function createNotes(dataDir, log = () => {}) {
   let idx = { order: [], notes: {}, active: null, cursors: {} };
   const text = new Map();   // id -> current text
   const dirty = new Set();
-  let timer = null, idxTimer = null;
+  // notes whose file exists but could not be read at start (locked by OneDrive or antivirus, a folder named x.md):
+  // shown read-only with a message and never written, so the real file is not overwritten. id -> reason
+  const unreadable = new Map();
+  let timer = null, idxTimer = null, retryTimer = null;
 
-  function atomic(file, data) {
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, data);
-    fs.renameSync(tmp, file);
-  }
+  const atomic = atomicWrite; // temp file, fsync, rename
   function fileOf(n) { return path.join(n.archived ? ARCH : DIR, n.file); }
   function safeName(title) {
     let s = String(title).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '').replace(/^[. ]+/, '').slice(0, 80);
@@ -49,22 +49,39 @@ function createNotes(dataDir, log = () => {}) {
   }
 
   function load() {
-    try { idx = Object.assign(idx, JSON.parse(fs.readFileSync(INDEX, 'utf8'))); } catch {}
-    idx.order = (idx.order || []).filter(id => idx.notes[id]);
+    // a damaged index.json is kept aside (index.json.bad-<time>); the notes come back from the .md files below
+    const li = loadJson(INDEX, { log });
+    if (li.status === 'ok') idx = Object.assign(idx, li.data);
+    if (!idx.notes || typeof idx.notes !== 'object' || Array.isArray(idx.notes)) idx.notes = {};
+    if (!Array.isArray(idx.order)) idx.order = [];
+    if (!idx.cursors || typeof idx.cursors !== 'object') idx.cursors = {};
+    for (const [id, n] of Object.entries(idx.notes)) {
+      if (!n || typeof n !== 'object' || typeof n.file !== 'string' || !n.file) { log('notes: skipped a bad index entry', id); delete idx.notes[id]; continue; }
+      if (typeof n.title !== 'string' || !n.title.trim()) n.title = n.file.replace(/\.md$/i, '') || 'Untitled';
+    }
+    idx.order = idx.order.filter(id => idx.notes[id]);
     for (const [id, n] of Object.entries(idx.notes)) {
       try { text.set(id, fs.readFileSync(fileOf(n), 'utf8')); }
-      catch { text.set(id, ''); }
+      catch (e) {
+        text.set(id, '');
+        // a missing file is simply an empty note; anything else must not be written over
+        if (e.code !== 'ENOENT') { unreadable.set(id, e.code || e.message); log('notes: could not read', n.file, e.code || e.message, '- read-only until the next start'); }
+      }
       if (!n.archived && !idx.order.includes(id)) idx.order.push(id);
     }
-    // .md files dropped into the folder by hand become notes too
+    // .md files dropped into the folder by hand become notes too; anything that is not a readable file is skipped
     for (const [dir, archived] of [[DIR, false], [ARCH, true]]) {
       let files = [];
-      try { files = fs.readdirSync(dir).filter(f => /\.md$/i.test(f)); } catch {}
-      for (const f of files) {
+      try { files = fs.readdirSync(dir, { withFileTypes: true }).filter(f => /\.md$/i.test(f.name)); } catch (e) { log('notes: could not list', dir, e.code || e.message); }
+      for (const ent of files) {
+        const f = ent.name;
         if (Object.values(idx.notes).some(n => !!n.archived === archived && n.file.toLowerCase() === f.toLowerCase())) continue;
+        if (!ent.isFile()) { log('notes: skipped', f, '(not a file)'); continue; }
+        let body;
+        try { body = fs.readFileSync(path.join(dir, f), 'utf8'); } catch (e) { log('notes: skipped', f, e.code || e.message); continue; }
         const id = crypto.randomBytes(4).toString('hex');
         idx.notes[id] = { title: uniqueTitle(f.replace(/\.md$/i, ''), id), file: f, archived, createdAt: Date.now(), archivedAt: archived ? Date.now() : undefined };
-        text.set(id, fs.readFileSync(path.join(dir, f), 'utf8'));
+        text.set(id, body);
         if (!archived) idx.order.push(id);
       }
     }
@@ -75,14 +92,19 @@ function createNotes(dataDir, log = () => {}) {
 
   function writeIndex() { clearTimeout(idxTimer); try { atomic(INDEX, JSON.stringify(idx, null, 2)); } catch (e) { log('notes index', e.message); } }
   function saveIndex() { clearTimeout(idxTimer); idxTimer = setTimeout(writeIndex, 400); }
+  // a note counts as saved only once its write succeeded; a failed one stays dirty and is tried again in 5 s
   function flush() {
     clearTimeout(timer);
+    let failed = 0;
     for (const id of [...dirty]) {
-      const n = idx.notes[id]; dirty.delete(id);
-      if (!n) continue;
-      try { atomic(fileOf(n), text.get(id) || ''); } catch (e) { log('notes write', n.file, e.message); }
+      const n = idx.notes[id];
+      if (!n || unreadable.has(id)) { dirty.delete(id); continue; }
+      try { atomic(fileOf(n), text.get(id) || ''); dirty.delete(id); }
+      catch (e) { failed++; log('notes write', n.file, e.code || e.message, '- will try again'); }
     }
     writeIndex();
+    clearTimeout(retryTimer);
+    if (failed) { retryTimer = setTimeout(flush, 5000); if (retryTimer.unref) retryTimer.unref(); }
   }
 
   function create(title, body = '') {
@@ -96,7 +118,7 @@ function createNotes(dataDir, log = () => {}) {
     return id;
   }
   function setText(id, t) {
-    if (!idx.notes[id] || typeof t !== 'string') return false;
+    if (!idx.notes[id] || typeof t !== 'string' || unreadable.has(id)) return false;
     if (text.get(id) === t) return true;
     text.set(id, t); dirty.add(id);
     clearTimeout(timer); timer = setTimeout(flush, 500);
@@ -165,7 +187,10 @@ function createNotes(dataDir, log = () => {}) {
     return {
       dir: DIR,
       order: idx.order, active: idx.active, cursors: idx.cursors,
-      notes: Object.entries(idx.notes).map(([id, n]) => ({ id, title: n.title, archived: !!n.archived, archivedAt: n.archivedAt, createdAt: n.createdAt, text: text.get(id) || '' })),
+      notes: Object.entries(idx.notes).map(([id, n]) => unreadable.has(id)
+        ? { id, title: n.title, archived: !!n.archived, archivedAt: n.archivedAt, createdAt: n.createdAt, readOnly: true,
+          text: `(Claude HQ could not read this note's file when it started: ${unreadable.get(id)}. It is read-only until the next start, so the file is not written over. The file is ${fileOf(n)}.)` }
+        : { id, title: n.title, archived: !!n.archived, archivedAt: n.archivedAt, createdAt: n.createdAt, text: text.get(id) || '' }),
     };
   }
 
@@ -209,6 +234,7 @@ function createNotes(dataDir, log = () => {}) {
       if (arch) { restore(arch[0]); id = arch[0]; }
       else id = create('Inbox', '');
     }
+    if (unreadable.has(id)) id = create('Inbox', ''); // never append to (and so write over) a note that could not be read
     const t = text.get(id) || '';
     setText(id, t + (t && !t.endsWith('\n') ? '\n' : '') + line + '\n');
     return id;

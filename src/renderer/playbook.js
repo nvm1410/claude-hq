@@ -65,6 +65,12 @@
     const tt = el('span', 'ltitle', titleOf(l)); if (!isOpen) tt.title = l.text; head.append(tt);
     head.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All' : baseName(l.folder)));
     if (l.status === 'proposed' && l.flagged) { const f = el('span', 'chip flag', '⚑'); f.title = 'Flagged for you by ' + (l.flaggedBy || 'Team Lead'); head.append(f); }
+    // an all-sessions lesson the Team Lead approved: it applies already; one click says the manager has read it
+    if (l.status === 'approved' && l.check) {
+      const k = el('button', 'lcheck', 'check'); k.title = 'The Team Lead approved this lesson for all sessions. Read it (click the row), then click here to clear this mark.';
+      k.onclick = async (ev) => { ev.stopPropagation(); if (!(await hq.lessonChecked(l.id))) toast('That lesson is gone.'); };
+      head.append(k);
+    }
     if (l.status === 'proposed') {
       const ok = el('button', 'lmini ok', '✓'); ok.title = 'Keep (approve)';
       ok.onclick = (ev) => { ev.stopPropagation(); decide(l.id, 'approved', KEPT); };

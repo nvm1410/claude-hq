@@ -57,12 +57,12 @@ Notifications never take the focus either; only your click on one brings the win
   width, the notes width the Notes / Playbook / Running width, the open column becomes the section (Folders if both
   were open) and the panel starts collapsed only if both columns were hidden.
 - **Folder tree**: click a folder to select or expand it. Double-click it, or right-click > *New Claude session here*, or press
-  Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (scripts and programs are only revealed, never run). The number badge counts the sessions in that folder.
+  Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (only folders, text, Markdown, images, PDF, audio and video open; everything else, programs and scripts included, is only revealed in Explorer, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
   Ctrl+Tab to cycle. With more tabs than fit, scroll the tab row with the mouse wheel; the active tab is kept in view. The dot shows live state: blue pulsing = working, green = waiting for you,
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
-  to open it. Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
+  to open it (paths follow the same rule as the tree: harmless kinds open, the rest is only revealed). Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
   **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`. Since
   0.6.1 HQ saves the image as a PNG in `<data folder>\temp` (exactly as the clipboard has it, kept 30 days) and pastes
   that file's path, which Claude Code attaches as `[Image #N]` by reading the file (about 0.25 s for a 3840 x 1600
@@ -249,9 +249,14 @@ Notifications never take the focus either; only your click on one brings the win
     usable from the session's folder; never a value. `keys_run` runs a command (cmd by default, or PowerShell or Git
     Bash) in the session's folder or a folder inside it, with the chosen keys set as environment variables, and returns
     its output with every value **hidden as `[KEY:NAME]`**: as written, URL-encoded, base64 (also url-safe and wrapped,
-    at any position), hex, JSON-escaped, and split over a line break. Long output keeps the start and the end (30,000
+    at any position), hex, JSON-escaped, and split over a line break; for a URL-shaped value (an RPC URL, a database
+    URL) also its password, path segments of 16+ characters and query values of 8+ characters on their own. Output
+    in UTF-16 is decoded and CRLF is read as LF before values are hidden. Values are trimmed when saved. Long output keeps the start and the end (30,000
     characters at most, and it says so);
-    commands stop after 120 seconds by default (600 at most) together with everything they started. A key limited to
+    each command runs inside a Windows job object that stops every process in it when the command ends or times out
+    (after 120 seconds by default, 600 at most), so nothing it started (`start /b`, `Start-Process`, a server) keeps
+    running with the keys. Not covered: something it hands to another program to start (a scheduled task, a
+    service, WMI). A key limited to
     some project folders is refused unless the **session's own folder** is one of them or inside one; a command that
     would only print a value (a bare `echo %KEY%`, `printenv KEY`, `$env:KEY`…) is refused. Every use goes to the key's
     usage log. There is no tool that returns a value or writes one to a file, and the Team Lead has no extra powers.
@@ -295,6 +300,11 @@ between your devices): no public port, no password page. It is **off until you s
   back to all addresses. Setup on a Debian server: install Tailscale and log it in, copy the folder over and run
   `sh install.sh` as root. It installs a hardened systemd service (`hq-phone`, starts at boot, restarts on failure),
   makes a random token in `/etc/hq-phone/token` (root only) and allows port 80 on the `tailscale0` interface only.
+- **Only to the tailnet** (since 0.11.0): Claude HQ sends only when the server's name resolves to a Tailscale
+  address (100.64.0.0/10, or fd7a:115c:a1e0::/48), checked in the same lookup it connects with, so a network that
+  answers for `hq-phone` while Tailscale is down gets nothing; an `https://…ts.net` address is accepted as it is.
+  `server.py` answers only requests whose Host is its own address, a `*.ts.net` name or a name in `HQ_PHONE_HOSTS`
+  (default `hq-phone`); anything else gets 421 (DNS rebinding). Update the server to get this check.
 - **Connect Claude HQ**: add two keys in Keys: `HQ_PHONE_URL` (the server's Tailscale name, e.g. `http://hq-phone`)
   and `HQ_PHONE_TOKEN` (the one line in the server's `/etc/hq-phone/token`). Sending starts within 30 s; delete
   `HQ_PHONE_URL` to stop it. Each key's usage log shows one line when Claude HQ starts using it.
@@ -380,7 +390,11 @@ active one start when you first click them.
 
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
-- `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port, bearer token).
+- `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port). Since 0.11.0 each tab has
+  its own bearer token (an HMAC of the app's secret and the tab id) that works only on that tab's own URL, for MCP
+  and hooks alike, so a session cannot speak as another tab. Hooks may only set a session id that is a UUID and a
+  transcript path under `~/.claude/projects`. Text HQ types into a session is cleaned of control characters and is
+  typed only while the session is idle; the Enter after it is withheld if a prompt came up meanwhile.
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
