@@ -8,13 +8,46 @@
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
 
 const TICK_MS = 30_000;
 const HEARTBEAT_MS = 120_000;
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 1_500_000; // the server takes 2 MB at most
 
-function createPhone({ log, snapshot, config }) {
+// The snapshot and the token go out only to the manager's tailnet: the server's name must resolve to a Tailscale
+// address (100.64.0.0/10, or fd7a:115c:a1e0::/48), checked inside the request's own DNS lookup so the address that
+// is checked is the one connected to. If Tailscale's DNS is down, a short name like "hq-phone" could otherwise be
+// answered by whatever network the PC is on. An https:// *.ts.net address is accepted as it is (TLS checks the
+// server). Loopback only for a dev instance (allowLoopback).
+function tailnetIp(ip) {
+  ip = String(ip || '').replace(/^::ffff:/i, '');
+  if (net.isIPv4(ip)) { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; }
+  return net.isIPv6(ip) && /^fd7a:115c:a1e0:/i.test(ip);
+}
+function loopbackIp(ip) { ip = String(ip || '').replace(/^::ffff:/i, ''); return ip === '::1' || /^127\./.test(ip); }
+const NOT_TAILNET = 'HQ_PHONE_URL does not lead to a Tailscale address, so nothing was sent (is Tailscale on?)';
+function destinationOk(u, ip, allowLoopback) {
+  if (u.protocol === 'https:' && /\.ts\.net$/i.test(u.hostname.replace(/\.$/, ''))) return true;
+  return tailnetIp(ip) || (!!allowLoopback && loopbackIp(ip));
+}
+// a dns.lookup for http.request that only hands over allowed addresses
+function guardedLookup(u, allowLoopback) {
+  return (host, opts, cb) => {
+    if (typeof opts === 'function') { cb = opts; opts = {}; }
+    dns.lookup(host, opts, (err, address, family) => {
+      if (err) return cb(err);
+      if (Array.isArray(address)) {
+        const ok = address.filter((a) => destinationOk(u, a.address, allowLoopback));
+        return ok.length ? cb(null, ok) : cb(new Error(NOT_TAILNET));
+      }
+      return destinationOk(u, address, allowLoopback) ? cb(null, address, family) : cb(new Error(NOT_TAILNET));
+    });
+  };
+}
+
+function createPhone({ log, snapshot, config, allowLoopback = false }) {
   let timer = null, busy = false, lastHash = null, lastOk = 0, failing = null, offLogged = false, connected = false;
 
   function post(url, token, path, body) {
@@ -23,9 +56,11 @@ function createPhone({ log, snapshot, config }) {
       try { u = new URL(path, url.endsWith('/') ? url : url + '/'); } catch { return reject(new Error('HQ_PHONE_URL is not a valid URL')); }
       if (!/^https?:$/.test(u.protocol)) return reject(new Error('HQ_PHONE_URL must start with http:// or https://'));
       const lib = u.protocol === 'https:' ? https : http;
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      if (net.isIP(host) && !destinationOk(u, host, allowLoopback)) return reject(new Error(NOT_TAILNET)); // no lookup for a literal address
       const buf = Buffer.from(body || '');
       const req = lib.request(u, {
-        method: 'POST', timeout: TIMEOUT_MS,
+        method: 'POST', timeout: TIMEOUT_MS, lookup: guardedLookup(u, allowLoopback),
         headers: { 'Content-Type': 'application/json', 'Content-Length': buf.length, Authorization: 'Bearer ' + token },
       }, (res) => {
         let out = '';
@@ -82,4 +117,4 @@ function createPhone({ log, snapshot, config }) {
   return { start, stop, tick };
 }
 
-module.exports = { createPhone };
+module.exports = { createPhone, tailnetIp, destinationOk };
