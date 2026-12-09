@@ -43,6 +43,8 @@ function urlParts(value) {
   const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
   const out = [];
   if (u.password && dec(u.password).length >= MIN_VALUE) out.push(u.password, dec(u.password));
+  // a token as the user part (https://<token>@github.com/...): git prints it alone ("auth failed for user ...")
+  if (u.username && dec(u.username).length >= 16) out.push(u.username, dec(u.username));
   for (const seg of u.pathname.split('/')) if (dec(seg).length >= 16) out.push(seg, dec(seg));
   for (const kv of u.search.replace(/^\?/, '').split('&')) {
     const v = kv.split('=').slice(1).join('=');

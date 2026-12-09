@@ -190,7 +190,11 @@ Notifications never take the focus either; only your click on one brings the win
   rules, or overriding an earlier instruction of yours). A flagged lesson stays pending and shows at the top under
   *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. A
   lesson from your own 👍/👎 the lead may approve or flag but never reject. Every approval records who made it and
-  when (*Approved by Team Lead · Dec 8 — note*); you can **Edit** or **Retire** any approved lesson. You can still
+  when (*Approved by Team Lead · Dec 8 — note*); you can **Edit** or **Retire** any approved lesson. Since 0.11.0 a
+  lesson the Team Lead approved for all sessions shows a **check** badge until you click it (**Mark all as read**
+  clears them all); so does a project lesson for a folder that holds other projects. Sessions cannot propose a
+  project lesson for a code root, a drive, your home folder or a folder of projects: they must name one project or use
+  *All sessions*. You can still
   **Keep**, **Edit** or **Reject** any pending lesson yourself, or write one. **Reject and Retire delete a lesson**:
   the Playbook keeps only pending and approved lessons (on the first start after this change the old rejected,
   retired and merged ones were deleted, after a copy of the file was saved as `lessons.before-purge.json`). (A Team
@@ -391,10 +395,15 @@ active one start when you first click them.
 Each session is launched with:
 - `--session-id <uuid>` the first time, `--resume <uuid>` afterwards
 - `--mcp-config` pointing to the app's local MCP server (`hq`, 127.0.0.1, random port). Since 0.11.0 each tab has
-  its own bearer token (an HMAC of the app's secret and the tab id) that works only on that tab's own URL, for MCP
-  and hooks alike, so a session cannot speak as another tab. Hooks may only set a session id that is a UUID and a
-  transcript path under `~/.claude/projects`. Text HQ types into a session is cleaned of control characters and is
-  typed only while the session is idle; the Enter after it is withheld if a prompt came up meanwhile.
+  its own bearer token (an HMAC of a secret the app makes at every start and keeps only in memory, and the tab id)
+  that works only on that tab's own URL, for MCP and hooks alike. A session using its own token cannot speak as
+  another tab. This raises the bar, it does not close it: the token sits in the tab's `mcp.json` and `settings.json`,
+  which any program running as the same Windows user can read, including a session allowed to read files outside
+  its folder. Hooks may only set a session id that is a UUID and a transcript path under `~/.claude/projects`.
+  Text HQ types into a session is cleaned of control characters and is typed only while the session is idle; the
+  Enter after it is withheld if a prompt came up meanwhile. A session that went quiet without a Stop hook (Esc
+  mid-turn) counts as idle only when its screen shows the empty input box, and never right after the manager
+  answered an approval with a key until Claude moves on (a question with several steps stays open).
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.

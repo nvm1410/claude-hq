@@ -24,6 +24,8 @@ const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
 const { createTyping, quietIdle } = require('./typing');
+const { createScreen, atEmptyPrompt, promptHoldsText } = require('./screen');
+const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
 
@@ -73,7 +75,10 @@ const TAB_ENV_DROP = ['NO_COLOR', ...(FROM_CLAUDE_SHELL ? CLAUDE_SHELL_ENV : [])
   if (gone.length || kept.length) log('started from a Claude Code shell?', FROM_CLAUDE_SHELL ? 'yes' : 'no', '- removed:', gone.join(' ') || 'none', '- not passed to tabs:', kept.join(' ') || 'none');
 }
 const notes = createNotes(DATA, log);
-const lessons = createLessons(DATA, log);
+// a project lesson for a folder of projects counts like an all-sessions one for the "check" badge (src/wide-folder.js)
+let stateLoaded = false;
+const lessonRoots = () => (stateLoaded ? state.roots : [defaultRoot()]);
+const lessons = createLessons(DATA, log, { isWide: (f) => wideFolder(f, lessonRoots(), os.homedir()) });
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
 // Keys: encrypted secrets that sessions can use (keys_run) but never read; safeStorage is only called after ready
@@ -96,14 +101,21 @@ function defaultState() {
     // the side panel's section (folders / notes / playbook / running), whether it is collapsed, a width per section;
     // a 0.4.0 layout ({ sidebar, notes, sideHidden, notesHidden }) is migrated by the renderer on its first start
     layout: { section: 'folders', collapsed: false, widths: { folders: 270, notes: 380, playbook: 380, running: 380, keys: 380 }, board: 380 },
-    secret: crypto.randomBytes(18).toString('hex'),
   };
 }
 // A damaged state.json is kept aside (state.json.bad-<time>), logged and shown to the manager, and a fresh state
 // starts. A state.json that exists but cannot be read (locked) is never written over: HQ says so and does not start.
 const startNotices = [];
 function loadState() {
-  const r = loadJson(STATE_FILE, { log, isValid: (o) => !!o && typeof o === 'object' && !Array.isArray(o) && (o.tabs === undefined || Array.isArray(o.tabs)) });
+  const load = () => loadJson(STATE_FILE, { log, isValid: (o) => !!o && typeof o === 'object' && !Array.isArray(o) && (o.tabs === undefined || Array.isArray(o.tabs)) });
+  let r = load();
+  // a backup, antivirus or sync tool may hold the file for a moment: wait 1.5 s and try once more before giving up
+  if (r.status === 'unreadable' || (r.status === 'damaged' && !r.bad)) {
+    log('state.json could not be read (' + (r.error || 'damaged, not copied aside') + '): trying again in 1.5 s');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    r = load();
+    log('state.json second try:', r.status);
+  }
   if (r.status === 'ok') return checkState(Object.assign(defaultState(), r.data));
   if (r.status === 'missing') return defaultState();
   if (r.status === 'damaged' && r.bad) {
@@ -124,10 +136,15 @@ function checkState(st) {
   if (st.closedLead) fix(st.closedLead.tab, 'closed lead');
   for (const c of st.closedWorkers || []) fix(c.tab, 'closed ' + (c.tab && c.tab.id));
   for (const p of st.prevLeadSessions || []) fix(p, 'previous lead conversation');
-  if (typeof st.secret !== 'string' || st.secret.length < 16) st.secret = crypto.randomBytes(18).toString('hex');
+  // up to 0.10.x the app's secret was kept here (and copied into every session's settings): dropped, see SECRET
+  if ('secret' in st) { delete st.secret; log('state: dropped the stored secret (a new one is made at every start)'); }
   return st;
 }
 let state = loadState();
+stateLoaded = true;
+// The secret behind every tab's token (src/hq-auth.js): new at every start and only in memory, so a token read from
+// a session's files stops working when HQ restarts. The session files are rewritten at every start anyway.
+const SECRET = crypto.randomBytes(32).toString('hex');
 let saveTimer = null;
 function saveNow() {
   clearTimeout(saveTimer);
@@ -241,6 +258,7 @@ function setLive(tab, live) {
   if (r.live === live) return;
   const prev = r.live;
   r.live = live;
+  r.quietIdle = false; // set again by the quiet check right after, when that is what made it "waiting\"
   push();
   if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
   if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
@@ -297,7 +315,7 @@ function writeSessionFiles(tab) {
   const dir = path.join(SESS_DIR, tab.id);
   fs.mkdirSync(dir, { recursive: true });
   // this tab's own token: the server accepts it only on this tab's own URL (src/hq-auth.js)
-  const token = tabToken(state.secret, tab.id);
+  const token = tabToken(SECRET, tab.id);
   const auth = { Authorization: `Bearer ${token}` };
   const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
@@ -360,6 +378,9 @@ function startPty(tab, cols, rows) {
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)));
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false;
+  if (r.screen) r.screen.dispose();
+  r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remote.spawned(tab, proc, cols, rows);
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
@@ -367,6 +388,7 @@ function startPty(tab, cols, rows) {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
     r.lastOut = Date.now();
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
+    if (r.screen) r.screen.write(d);
     remote.data(tab.id, proc, d);
     emit(tab.id, d);
   });
@@ -421,10 +443,21 @@ function killPty(tabId) {
   const r = rt.get(tabId);
   if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} }
 }
+function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.screen.dispose(); r.screen = null; } }
 
 // type a message into a session as if the manager typed it (src/typing.js: only while it is idle, one message at a
 // time and in order, cleaned of control characters, and never an Enter on a prompt that came up after the paste)
-const typing = createTyping({ log });
+// A session that is "waiting" only because it went quiet gets a look at its screen before each paste and Enter.
+async function screenAllows(r, phase) {
+  if (!r.screen) return false;
+  await r.screen.settle();
+  return phase === 'paste' ? atEmptyPrompt(r.screen.rows()) : promptHoldsText(r.screen.rows());
+}
+const typing = createTyping({
+  log,
+  screenOk: screenAllows,
+  onNotIdle: (r) => { const t = state.tabs.find(x => rt.get(x.id) === r); if (t && r.live === 'waiting') setLive(t, 'working'); },
+});
 const canType = typing.canType;
 function sendText(tab, text) {
   const r = R(tab.id);
@@ -435,11 +468,30 @@ function sendText(tab, text) {
 function flushQueue(tab) { typing.flush(R(tab.id), tab.name); }
 // a "working" session with a message waiting that has gone quiet (no output, no hook for 10 s) is idle: e.g. after
 // the manager pressed Esc mid-turn, which sends no Stop hook (src/typing.js, quietIdle)
-setInterval(() => {
-  for (const t of state.tabs) {
-    const r = rt.get(t.id);
-    if (r && quietIdle(r)) { log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting: taken as idle'); setLive(t, 'waiting'); }
-  }
+// It must also show the empty input box on screen: a question or dialog that sends no hook replaces it.
+// A held Enter left to the manager: the next message waits until their input box is empty (sent or cleared).
+let quietBusy = false;
+setInterval(async () => {
+  if (quietBusy) return;
+  quietBusy = true;
+  try {
+    for (const t of state.tabs) {
+      const r = rt.get(t.id);
+      if (!r || !r.screen) continue;
+      const quiet = quietIdle(r);
+      if (!quiet && !r.leftToManager) continue;
+      await r.screen.settle();
+      if (rt.get(t.id) !== r || !r.screen) continue;
+      const empty = atEmptyPrompt(r.screen.rows());
+      if (quiet && quietIdle(r)) {
+        if (!empty) { if (!r.quietLogged) { r.quietLogged = true; log('typing:', t.name, 'quiet for 10 s but no empty input box on screen: still not idle'); } continue; }
+        r.quietLogged = false;
+        log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting, empty input box on screen: taken as idle');
+        setLive(t, 'waiting'); r.quietIdle = true;
+      }
+      if (r.leftToManager && empty) { r.leftToManager = false; log('typing:', t.name, 'input box empty again: queued messages go on'); flushQueue(t); }
+    }
+  } finally { quietBusy = false; }
 }, 2000).unref();
 
 function closeTab(tabId) {
@@ -451,6 +503,7 @@ function closeTab(tabId) {
     log('lead closed', closing.sessionId);
   }
   killPty(tabId);
+  disposeScreen(tabId);
   rt.delete(tabId);
   state.tabs = state.tabs.filter(t => t.id !== tabId);
   delete state.board[tabId];
@@ -871,6 +924,9 @@ async function callTool(tab, name, a = {}) {
         folder = a.folder ? resolveFolder(a.folder) : tab.cwd;
         if (!folder) throw new Error('Folder not found: ' + a.folder);
         if (lead && !a.folder) throw new Error('As team lead, give the folder of the project this lesson is for.');
+        // a project lesson applies to every folder under its own: a folder of projects would reach them all
+        const wide = wideFolder(folder, state.roots, os.homedir());
+        if (wide) throw new Error(`${folder} is ${wide}, not one project. Give one project's folder, or use scope "all" if every session should follow it.`);
       }
       const r = lessons.propose({ title, text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, source: lead ? 'lead-review' : 'self-review', from: tab.name });
       changed();
@@ -1030,6 +1086,11 @@ function onHook(tab, ev) {
   log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   const r = R(tab.id);
   r.lastHookAt = Date.now();
+  const evn = ev.hook_event_name;
+  // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
+  if (evn === 'PostToolUse' || evn === 'UserPromptSubmit' || evn === 'Stop') r.approvalAnswered = false;
+  if (evn === 'UserPromptSubmit') r.leftToManager = false; // the manager sent what was in their input box
+  if (evn === 'Stop' || (evn === 'Notification' && ev.notification_type === 'idle_prompt')) r.quietIdle = false; // really idle
   // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
   // not keep showing the old task. The lead's old conversation stays reachable through "Switch back".
   if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear' && isUuid(ev.session_id)) {
@@ -1082,7 +1143,7 @@ const server = http.createServer(async (req, res) => {
   try {
     // the tab named in the path, and only with that tab's own token; 401 before saying whether the tab exists
     const m = String(req.url || '').match(/^\/(mcp|hook)\/([0-9a-f]{1,32})(?:[/?#]|$)/);
-    if (!m || !authOk(req.headers.authorization, state.secret, m[2])) { res.writeHead(401); return res.end(); }
+    if (!m || !authOk(req.headers.authorization, SECRET, m[2])) { res.writeHead(401); return res.end(); }
     const tab = tabById(m[2]);
     if (!tab) { res.writeHead(404); return res.end(); }
     if (m[1] === 'hook') {
@@ -1128,7 +1189,9 @@ ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
   startPty(t, cols, rows);
   remote.kick(); // Remote switch on (or a disconnect still owed): the lead runs even when another tab is shown
 });
-ipcMain.on('pty:input', (_e, tabId, data) => {
+ipcMain.on('pty:input', (_e, tabId, data) => managerInput(tabId, data));
+// what the manager types into a terminal (also the dev control file's "input", which goes the same way)
+function managerInput(tabId, data) {
   const t = tabById(tabId); if (!t) return;
   const r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
@@ -1136,13 +1199,15 @@ ipcMain.on('pty:input', (_e, tabId, data) => {
   if (remote.hold(tabId, data)) return; // HQ is typing /remote-control into the lead: given back right after
   r.proc.write(data);
   // the manager answering an approval prompt: leave the amber state right away
-  if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; setLive(t, 'working'); }
-});
+  // A dialog can stay open after that key (the next step of a question, a multi-select, a "tell Claude" field) and
+  // send no hook: keep the tab out of the quiet rule until Claude really moves on (src/typing.js, quietIdle).
+  if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; r.approvalAnswered = true; setLive(t, 'working'); }
+}
 ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (!(cols > 10 && rows > 3) || !tabById(tabId)) return; // a hidden or collapsed terminal reports nonsense: ignore it
   lastSize = { cols, rows };
   const r = R(tabId);
-  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} remote.resize(tabId, cols, rows); }
+  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} remote.resize(tabId, cols, rows); if (r.screen) r.screen.resize(cols, rows); }
   r.cols = cols; r.rows = rows;
 });
 ipcMain.on('remote:press', (_e, info) => rcSwitch.press(info && typeof info === 'object' ? info : {}));
@@ -1394,9 +1459,24 @@ ipcMain.handle('lessons:propose', (_e, p) => {
     return { ok: true, id: r.lesson.id, duplicate: r.duplicate };
   } catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('lessons:update', (_e, id, patch) => { lessons.update(id, patch || {}); changed(); return true; });
+// A change the manager made that could not be saved (the Playbook or Running file was locked at start): say so,
+// never throw out of a handler.
+function notSaved(e) {
+  log('not saved:', e.message);
+  if (DEV || !win || win.isDestroyed()) return;
+  dialog.showMessageBox(win, { type: 'warning', title: 'Claude HQ', message: 'This change was not saved', detail: e.message }).catch(() => {});
+}
+ipcMain.handle('lessons:update', (_e, id, patch) => { try { lessons.update(id, patch || {}); changed(); } catch (e) { notSaved(e); } return true; });
 // the manager's click on a lesson's "check" badge (an all-sessions lesson the Team Lead approved): read, fine as it is
-ipcMain.handle('lessons:checked', (_e, id) => { const l = lessons.checked(String(id || '')); if (l) { log('lesson checked by manager', l.id); changed(); } return !!l; });
+ipcMain.handle('lessons:checked', (_e, id) => {
+  try { const l = lessons.checked(String(id || '')); if (l) { log('lesson checked by manager', l.id); changed(); } return !!l; }
+  catch (e) { notSaved(e); return true; }
+});
+// "Mark all as read" on the Playbook's check badges
+ipcMain.handle('lessons:checkedAll', () => {
+  try { const n = lessons.checkedAll(); if (n) { log('lessons checked by manager (all)', n); changed(); } return n; }
+  catch (e) { notSaved(e); return 0; }
+});
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
 ipcMain.handle('lessons:status', (_e, id, status) => {
   try {
@@ -1417,7 +1497,7 @@ ipcMain.handle('running:upsert', (_e, p) => {
   try { const r = running.upsert(p, 'manager', { create: !(p && p.id) }); changed(); return { ok: true, id: r.piece.id }; }
   catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('running:remove', (_e, id) => { const x = running.remove(id, 'manager', 'deleted in the Running tab'); changed(); return !!x; });
+ipcMain.handle('running:remove', (_e, id) => { try { const x = running.remove(id, 'manager', 'deleted in the Running tab'); changed(); return !!x; } catch (e) { notSaved(e); return false; } });
 // "Ask Team Lead to check": one piece (id) or all of them (no id). Read-only: the lead only verifies and updates the register.
 ipcMain.on('running:ask', (_e, id) => {
   ensureLead();
@@ -1564,6 +1644,8 @@ function devControl() {
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
     if (c.type === 'raw') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.proc) r.proc.write(c.text); }
+    if (c.type === 'input') { const t = findTab(c.tab); if (t) managerInput(t.id, String(c.text)); } // as if the manager typed it
+    if (c.type === 'screen') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.screen) { await r.screen.settle(); fs.writeFileSync(path.join(DATA, 'screen.txt'), r.screen.rows().join('\n')); } }
     if (c.type === 'osdrop' && win) { // a real file drop through Chromium's input pipeline, like Explorer
       const dbg = win.webContents.debugger;
       try { if (!dbg.isAttached()) dbg.attach('1.3'); } catch (e) { log('dbg', e.message); }

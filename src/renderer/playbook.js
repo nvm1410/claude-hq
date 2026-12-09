@@ -155,6 +155,15 @@
 
     const ap = all().filter((l) => l.status === 'approved');
     wrap.append(el('h3', null, `Approved (${ap.length})`));
+    const checks = ap.filter((l) => l.check).length;
+    if (checks > 1) {
+      // the "check" badges: lessons the Team Lead approved for every session, waiting for the manager's look
+      const c = el('div', 'lchecks');
+      c.append(el('span', null, `${checks} lessons the Team Lead approved for every session wait for your look (check badge).`));
+      const all = el('button', null, 'Mark all as read');
+      all.onclick = async () => { const n = await hq.lessonsCheckedAll(); toast(n ? `Marked ${n} as read.` : 'Nothing marked.'); };
+      c.append(all); wrap.append(c);
+    }
     if (ap.length > 1) {
       // the Team Lead also does this by itself after every compactEvery approvals; this asks it now
       const b = el('div', 'lbanner');

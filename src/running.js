@@ -62,6 +62,8 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
   // what tells the two apart. Throws when the call is ambiguous.
   const ENDED = ['stopped', 'cancelled'];
   const ref = (x) => `[${x.id}] "${x.name}" (${x.status})`;
+  // a file that could not be read at start is never written: every change is refused before it is made
+  function writable() { if (locked) throw new Error('The Running register file (running.json) could not be read when Claude HQ started, so changes are not saved. Restart Claude HQ once the file can be read again.'); }
   function match(p) {
     if (p.id) return byId(String(p.id).trim()) || null;
     const n = low(p.name), w = low(p.where);
@@ -84,6 +86,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
   // add or update a piece. Only the fields given change (an omitted field never blanks one). A status change
   // is recorded in the history with who, when and why.
   function upsert(p, by, opts = {}) {
+    writable();
     if (!p || typeof p !== 'object') throw new Error('Nothing to save.');
     if (p.status != null && !STATUSES.includes(p.status)) throw new Error('status must be one of ' + STATUSES.join(', '));
     if (p.kind != null && p.kind !== '' && !KINDS.includes(p.kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
@@ -111,6 +114,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     return { piece: x, created: false, changedStatus };
   }
   function remove(id, by, why) {
+    writable();
     const x = byId(id); if (!x) return null;
     data.pieces = data.pieces.filter(p => p.id !== id);
     save();

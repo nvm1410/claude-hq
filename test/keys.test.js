@@ -75,6 +75,15 @@ test('URL-shaped values: the password, long path segments and query values are h
   assert.deepStrictEqual(urlParts('just-a-plain-token-value'), []);
 });
 
+test('URL-shaped values: a token in the user part is hidden on its own; a short user name is not', () => {
+  const git = 'https://fakeGhToken0123456789abcdefXYZ@github.example.invalid/org/repo.git';
+  assert.ok(urlParts(git).includes('fakeGhToken0123456789abcdefXYZ'));
+  const r = hide(git, "remote: Invalid username or password.\nfatal: Authentication failed for user 'fakeGhToken0123456789abcdefXYZ'");
+  assert.ok(!r.text.includes('fakeGhToken0123456789abcdefXYZ'), r.text);
+  assert.ok(r.text.includes('Authentication failed for user'));
+  assert.ok(!urlParts('postgres://admin:fakePassw0rd!@db.example.invalid/app').includes('admin'), 'a short user name stays visible');
+});
+
 test('a value cut at the edge of kept output does not show its start or end', () => {
   const R = makeRedactor([{ name: 'K', value: FAKE }]);
   assert.strictEqual(R.cutEdge('output ends with ' + FAKE.slice(0, 10), true).text, 'output ends with [KEY:K?]');

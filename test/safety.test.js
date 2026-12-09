@@ -96,6 +96,85 @@ test('typing: a quiet "working" session with a message waiting counts as idle (E
   assert.ok(!quietIdle({ ...r, lastHookAt: now - 2000 }, now), 'a recent hook: wait');
   assert.ok(!quietIdle({ ...r, queue: [] }, now), 'nothing waiting: leave the state alone');
   assert.ok(!quietIdle({ ...r, live: 'needs_approval' }, now), 'a prompt is never taken as idle');
+  assert.ok(!quietIdle({ ...r, approvalAnswered: true }, now), 'after the manager answered an approval with a key: wait for a hook');
+});
+
+// what Claude Code draws: the input box between two rules, or a dialog in its place (texts as in Claude Code 2.1.x)
+const RULE = '─'.repeat(60);
+const IDLE_SCREEN = ['● Done.', '', RULE.slice(0, 46) + ' Team Lead ───', '❯ ', RULE, '  ? for shortcuts'];
+const QUESTION_SCREEN = ['● I have a few questions.', '', RULE, ' ☐ Scope  ☐ Tests  ✔ Submit', '', 'Which folder?', '',
+  '❯ 1. src', '  2. test', '  3. Type something.', RULE, '  4. Chat about this', '', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
+const TELL_SCREEN = [RULE, ' Bash command', '', '   rm -rf build', '', ' Do you want to proceed?', '   1. Yes',
+  '   2. Yes, and don\'t ask again for rm commands', ' ❯ 3. No, and tell Claude what to do differently (esc)', '      ', RULE];
+const WORKING_SCREEN = ['✽ Burrowing… (17s · ↓ 102 tokens · esc to interrupt)', '', RULE, '❯ ', RULE, '  ? for shortcuts'];
+
+test('screen: the empty input box is told apart from questions, dialogs and work in progress', async () => {
+  const S = require('../src/screen');
+  assert.strictEqual(S.inputText(IDLE_SCREEN), '');
+  assert.ok(S.atEmptyPrompt(IDLE_SCREEN));
+  assert.ok(!S.atEmptyPrompt(QUESTION_SCREEN), 'AskUserQuestion: no input box');
+  assert.ok(!S.atEmptyPrompt(TELL_SCREEN), 'the "tell Claude" field of an approval is not the input box');
+  assert.ok(!S.atEmptyPrompt(WORKING_SCREEN), 'still working');
+  const pasted = IDLE_SCREEN.map((l) => (l === '❯ ' ? '❯ [Pasted text #1 +3 lines]' : l));
+  assert.ok(!S.atEmptyPrompt(pasted) && S.promptHoldsText(pasted), 'after a paste: Enter allowed, a second paste not');
+  assert.ok(!S.promptHoldsText(QUESTION_SCREEN));
+  // through a real headless terminal, drawn the way Claude Code draws (cursor moves, spaces as ESC[1C)
+  const sc = S.createScreen(70, 12);
+  sc.write('\x1b[2J\x1b[H' + QUESTION_SCREEN.join('\r\n'));
+  await sc.settle();
+  assert.ok(!S.atEmptyPrompt(sc.rows()));
+  sc.write('\x1b[2J\x1b[H● Done.\r\n\r\n' + RULE + '\r\n❯\x1b[1C\r\n' + RULE + '\r\n\x1b[2C?\x1b[1Cfor\x1b[1Cshortcuts');
+  await sc.settle();
+  assert.ok(S.atEmptyPrompt(sc.rows()), sc.rows().join('\n'));
+  sc.dispose();
+});
+
+test('typing: a session idle only by the quiet rule is typed into only when its screen shows the input box', async () => {
+  const T = fakeTimers();
+  const { createTyping } = require('../src/typing');
+  const S = require('../src/screen');
+  let screen = QUESTION_SCREEN;
+  const notIdle = [];
+  const ty = createTyping({ timers: T, screenOk: (r, phase) => (phase === 'paste' ? S.atEmptyPrompt(screen) : S.promptHoldsText(screen)), onNotIdle: (r) => notIdle.push(r) });
+  const tick = () => new Promise((res) => setImmediate(res));
+  const proc = fakeProc();
+  // a dialog is open (no hook came): nothing is typed, the message keeps its place, main hears it is not idle
+  const r = { proc, ready: true, live: 'waiting', quietIdle: true, queue: ['report'] };
+  ty.flush(r); T.step(); await tick();
+  assert.deepStrictEqual(proc.out, []);
+  assert.deepStrictEqual(r.queue, ['report']);
+  assert.strictEqual(notIdle.length, 1);
+  // the input box is back: pasted; but a dialog opens before the Enter -> the Enter is held, never pressed on it
+  screen = IDLE_SCREEN;
+  ty.flush(r); T.step(); await tick();
+  assert.strictEqual(proc.out.length, 1);
+  screen = TELL_SCREEN;
+  T.step(); await tick();
+  assert.deepStrictEqual(proc.out.filter((s) => s === '\r'), []);
+  assert.ok(r.enterOwed);
+  // a session made idle by a real Stop hook (quietIdle not set) is not held up by the screen
+  const p2 = fakeProc();
+  const r2 = { proc: p2, ready: true, live: 'waiting', queue: ['m'] };
+  ty.flush(r2); T.run(); await tick();
+  assert.deepStrictEqual(p2.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['m', '\r']);
+});
+
+test('typing: after a held Enter is left to the manager, the next message is not joined to their text', () => {
+  const T = fakeTimers();
+  const { createTyping } = require('../src/typing');
+  const ty = createTyping({ timers: T });
+  const proc = fakeProc();
+  const r = { proc, ready: true, live: 'waiting', queue: ['first', 'second'] };
+  ty.flush(r); T.step(); r.live = 'working'; T.step(); // paste first; Enter held
+  assert.ok(r.enterOwed);
+  r.lastManagerInput = Date.now() + 1; r.live = 'waiting';
+  ty.flush(r); T.run();
+  assert.ok(r.leftToManager);
+  assert.deepStrictEqual(proc.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['first'], 'second is not pasted into their box');
+  assert.strictEqual(ty.canType(r), false);
+  r.leftToManager = false; // main: their input box is empty again (or they sent it)
+  ty.flush(r); T.run();
+  assert.deepStrictEqual(proc.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['first', 'second', '\r']);
 });
 
 // ---------------------------------------------------------------- per-tab tokens and hook values
@@ -210,6 +289,53 @@ test('an unreadable lessons.json is never written over', { skip: process.platfor
   const L = createLessons(dir, () => {});
   assert.throws(() => L.propose({ title: 'T', text: 'Do the thing.', scope: 'all' }), /could not be read/);
   assert.ok(fs.statSync(path.join(dir, 'lessons.json')).isDirectory());
+  // refused before anything changes, so nothing looks saved in the app that is not
+  assert.strictEqual(L.snapshot().length, 0);
+  assert.throws(() => L.checkedAll(), /could not be read/);
+  assert.doesNotThrow(() => L.compactSent(), 'the Playbook\'s merge button never throws');
+});
+
+test('an unreadable running.json refuses changes before making them', { skip: process.platform !== 'win32' }, () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'running.json'));
+  const { createRunning } = require('../src/running');
+  const Rn = createRunning(dir, () => {});
+  assert.throws(() => Rn.upsert({ name: 'Made-up job', kind: 'cron', status: 'running', reason: 'test' }, 'manager', { create: true }), /could not be read/);
+  assert.strictEqual(Rn.snapshot().length, 0);
+});
+
+test('a folder of projects is told apart from one project (project lessons for it count as "all")', () => {
+  const { wideFolder } = require('../src/wide-folder');
+  const root = tmp('hq-wide-');
+  const mk = (rel, file) => { fs.mkdirSync(path.join(root, rel), { recursive: true }); if (file) fs.writeFileSync(path.join(root, rel, file), '{}'); };
+  mk('code/shop', 'package.json'); mk('code/blog/.git'); mk('code/blog', 'README.md');
+  mk('code/mono', 'package.json'); mk('code/mono/web', 'package.json'); mk('code/mono/api', 'package.json');
+  mk('code/two-repos/a/.git'); mk('code/two-repos/b/.git'); mk('code/two-repos', 'package.json');
+  mk('code/plain/notes');
+  const C = path.join(root, 'code');
+  assert.strictEqual(wideFolder(C, [C]), 'a code root');
+  assert.strictEqual(wideFolder(root, [C]), 'a folder holding a code root');
+  assert.match(wideFolder(C, []), /holding other projects/, 'found from its contents too');
+  assert.strictEqual(wideFolder(path.join(C, 'shop'), [C]), '');
+  assert.strictEqual(wideFolder(path.join(C, 'mono'), [C]), '', 'a repo with web/ and api/ inside is one project');
+  assert.match(wideFolder(path.join(C, 'two-repos'), [C]), /holding other projects/, 'two repos of their own');
+  assert.strictEqual(wideFolder(path.join(C, 'plain'), [C]), '');
+  assert.strictEqual(wideFolder(path.parse(root).root, []), 'a drive root');
+  assert.strictEqual(wideFolder(os.homedir(), [], os.homedir()), 'your home folder');
+  // a project lesson for the code root, approved by the Team Lead, gets the check badge; one project's lesson does not
+  const dir = tmp();
+  const L = createLessons(dir, () => {}, { isWide: (f) => wideFolder(f, [C]) });
+  const wide = L.propose({ title: 'W', text: 'Wide rule.', scope: 'project', folder: C, source: 'self-review' }).lesson;
+  const one = L.propose({ title: 'O', text: 'One project rule.', scope: 'project', folder: path.join(C, 'shop'), source: 'self-review' }).lesson;
+  L.decide(wide.id, 'approve', 'Team Lead'); L.decide(one.id, 'approve', 'Team Lead');
+  assert.strictEqual(L.snapshot().find((l) => l.id === wide.id).check, true);
+  assert.ok(!L.snapshot().find((l) => l.id === one.id).check);
+  // "Mark all as read"
+  const all = L.propose({ title: 'A', text: 'All rule.', scope: 'all', source: 'self-review' }).lesson;
+  L.decide(all.id, 'approve', 'Team Lead');
+  assert.strictEqual(L.checkedAll(), 2);
+  assert.ok(L.snapshot().every((l) => !l.check));
+  assert.strictEqual(L.checkedAll(), 0);
 });
 
 test('lessons: control characters are stripped; an all-sessions lesson the lead approves gets "check"', () => {

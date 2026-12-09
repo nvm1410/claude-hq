@@ -439,6 +439,9 @@ h3.lflagged { color: #f0aa3c; }
 #pbView .lmini.no:hover { color: var(--bad); }
 #pbView .lhead .lcheck { flex: none; padding: 0 7px; font-size: 10.5px; line-height: 1.5; color: #f0aa3c; border-color: rgba(240,170,60,.45); background: rgba(240,170,60,.10); }
 #pbView .lhead .lcheck:hover { background: rgba(240,170,60,.22); }
+#pbView .lchecks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; padding: 6px 9px; border: 1px solid rgba(240,170,60,.35); border-radius: 6px; color: #f0aa3c; font-size: 12px; overflow-wrap: anywhere; }
+#pbView .lchecks span { flex: 1 1 180px; min-width: 0; }
+#pbView .lchecks button { flex: none; }
 #pbView .lesson.open .ltext { margin-top: 6px; font-size: 13px; }
 #pbView .ltitlein { width: 100%; box-sizing: border-box; margin-bottom: 6px; background: #111317; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font: inherit; }
 
