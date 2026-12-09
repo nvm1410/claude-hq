@@ -419,7 +419,9 @@ Each session is launched with:
   Text HQ types into a session is cleaned of control characters and is typed only while the session is idle; the
   Enter after it is withheld if a prompt came up meanwhile. A session that went quiet without a Stop hook (Esc
   mid-turn) counts as idle only when its screen shows the empty input box, and never right after the manager
-  answered an approval with a key until Claude moves on (a question with several steps stays open).
+  answered an approval with a key until Claude moves on (a question with several steps stays open). There, Claude's
+  grey example text and suggestions do not count as text in the box, and the Enter goes only when the box shows HQ's
+  own message (also when it wraps over several rows) (since 0.11.1).
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.

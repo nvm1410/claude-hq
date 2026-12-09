@@ -12,7 +12,7 @@
 //   bracketed paste early and type keys of its own.
 // - A session that is "waiting" only because it went quiet (quietIdle below, r.quietIdle set by main) gets one more
 //   check: its screen (src/screen.js) must show the empty input box before the paste, and the input box with the
-//   paste in it before the Enter. Any question or dialog replaces the input box, and some of them send no hook.
+//   paste in it (that very text; grey example text and suggestions do not count) before the Enter. Any question or dialog replaces the input box, and some of them send no hook.
 // - When the manager typed into a session after HQ's paste, the Enter is left to them and nothing more is typed there
 //   until their input box is empty again (main clears r.leftToManager), so the next message is not joined to theirs.
 // r is the tab's runtime record: { proc, ready, live, rcTyping, queue[], typingUntil, permSeq, lastManagerInput,
@@ -40,13 +40,14 @@ function quietIdle(r, now = Date.now()) {
 function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager; }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
-// screenOk(r, phase): for a session idle only by quietIdle, does its screen allow the 'paste' / the 'enter'?
-// (may return a promise). onNotIdle(r, label): the screen says it is not idle after all.
+// screenOk(r, phase, message): for a session idle only by quietIdle, does its screen allow the 'paste' / the 'enter'
+// (for the Enter: does the input box show this message, HQ's own paste)? May return a promise.
+// onNotIdle(r, label): the screen says it is not idle after all.
 function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, screenOk = null, onNotIdle = () => {} } = {}) {
   // runs cb(true) when the session needs no screen check, else cb(the screen's answer)
-  function screenCheck(r, phase, cb) {
+  function screenCheck(r, phase, cb, message) {
     if (!r.quietIdle || !screenOk) return cb(true);
-    Promise.resolve().then(() => screenOk(r, phase)).then((ok) => cb(!!ok), () => cb(false));
+    Promise.resolve().then(() => screenOk(r, phase, message)).then((ok) => cb(!!ok), () => cb(false));
   }
   // start (or keep going): returns true if a typing run was started now
   function flush(r, label = '') {
@@ -87,11 +88,11 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
         return;
       }
       // something came up between the paste and the Enter: never press Enter on it
-      r.enterOwed = { at, proc };
+      r.enterOwed = { at, proc, text: m };
       r.flushing = false; r.typingUntil = 0;
       log('typing: Enter held, the session is', r.live, (r.permSeq || 0) !== perm ? '(permission prompt since the paste)' : '', !screenOk ? '(no input box with the paste on screen)' : '', label);
       if (!screenOk) onNotIdle(r, label);
-    }), ENTER_MS);
+    }, m), ENTER_MS);
   }
   // an Enter held after a paste: sent once the session is idle again (same process, manager has not typed since)
   function settleEnter(r, label) {
@@ -113,7 +114,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
       r.enterOwed = null;
       if (ok) { o.proc.write('\r'); log('typing: held Enter sent', label); }
       if (r.queue.length) timers.setTimeout(() => flush(r, label), NEXT_MS);
-    }), FIRST_MS);
+    }, o.text), FIRST_MS);
     return true;
   }
   return { flush, canType };

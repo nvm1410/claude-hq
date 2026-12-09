@@ -537,10 +537,11 @@ function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.
 // type a message into a session as if the manager typed it (src/typing.js: only while it is idle, one message at a
 // time and in order, cleaned of control characters, and never an Enter on a prompt that came up after the paste)
 // A session that is "waiting" only because it went quiet gets a look at its screen before each paste and Enter.
-async function screenAllows(r, phase) {
+async function screenAllows(r, phase, message) {
   if (!r.screen) return false;
   await r.screen.settle();
-  return phase === 'paste' ? atEmptyPrompt(r.screen.rows()) : promptHoldsText(r.screen.rows());
+  const snap = r.screen.snap();
+  return phase === 'paste' ? atEmptyPrompt(snap) : promptHoldsText(snap, message);
 }
 const typing = createTyping({
   log,
@@ -571,10 +572,11 @@ setInterval(async () => {
       if (!quiet && !r.leftToManager) continue;
       await r.screen.settle();
       if (rt.get(t.id) !== r || !r.screen) continue;
-      const empty = atEmptyPrompt(r.screen.rows());
+      const snap = r.screen.snap();
+      const empty = atEmptyPrompt(snap);
       if (quiet && quietIdle(r)) {
         // a held Enter: the box holds HQ's paste, so that is what must be on screen
-        const ready = r.enterOwed ? promptHoldsText(r.screen.rows()) : empty;
+        const ready = r.enterOwed ? promptHoldsText(snap, r.enterOwed.text) : empty;
         if (!ready) { if (!r.quietLogged) { r.quietLogged = true; log('typing:', t.name, 'quiet for 10 s but no empty input box on screen: still not idle'); } continue; }
         r.quietLogged = false;
         log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting, empty input box on screen: taken as idle');
