@@ -662,7 +662,7 @@ const T = {
     } },
   },
   running_upsert: {
-    description: 'Record a piece in the Running register, in the same step as you act on it: whenever you set up anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one. Without id it adds a piece (or updates the one with the same name or the same place); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in the piece\'s history. The manager sees it at once in the Running tab.',
+    description: 'Record a piece in the Running register, in the same step as you act on it: whenever you set up anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one. Without id it adds a piece (or updates the one with the same name, or at the same place when no other name is given; a stopped or cancelled one only when you give a status); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in the piece\'s history. The manager sees it at once in the Running tab.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from running_list, to update that piece. Leave out to add a new one.' },
       name: { type: 'string', description: 'Short plain name, e.g. "Price report morning run".' },
