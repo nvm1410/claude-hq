@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { atomicWrite } = require('./fsutil');
 
 const NAME_RX = /^[A-Z][A-Z0-9_]{1,63}$/;
 // names Windows or the tools themselves rely on: a key may not replace them
@@ -32,10 +33,29 @@ function inside(child, parent) {
 // ---------------------------------------------------------------- redaction
 // every form a value might take in output; base64 at all three byte alignments, so a value inside a longer encoded
 // string ("Basic base64(user:token)") is found too, without the edge characters that depend on its neighbours
+// For a URL-shaped value (an RPC URL with its API key in the path or the query, a database URL with a password), the
+// parts that are secret on their own: an error message often prints just one of them. The password, path segments
+// of 16+ characters and query values of 8+ characters (shorter ones, like ?chain=base, would hide ordinary words).
+function urlParts(value) {
+  let u;
+  try { u = new URL(String(value).trim()); } catch { return []; }
+  if (!u.host || !/^[a-z][a-z0-9+.-]*:$/i.test(u.protocol)) return [];
+  const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+  const out = [];
+  if (u.password && dec(u.password).length >= MIN_VALUE) out.push(u.password, dec(u.password));
+  for (const seg of u.pathname.split('/')) if (dec(seg).length >= 16) out.push(seg, dec(seg));
+  for (const kv of u.search.replace(/^\?/, '').split('&')) {
+    const v = kv.split('=').slice(1).join('=');
+    if (dec(v.replace(/\+/g, ' ')).length >= 8) out.push(v, dec(v.replace(/\+/g, ' ')));
+  }
+  return [...new Set(out)].filter((x) => x && x !== value);
+}
 function variants(value) {
+  value = String(value).replace(/\r\n/g, '\n');
   const out = new Map(); // text -> { ci: case-insensitive?, pre / post: base64 characters that mix value bits with others }
   const add = (s, ci, pre = 0, post = 0) => { if (s && s.length >= 4 && !out.has(s)) out.set(s, { ci: !!ci, pre, post }); };
   add(value);
+  for (const part of urlParts(value)) { add(part); add(encodeURIComponent(part), true); }
   const uc = encodeURIComponent(value); add(uc, true); add(uc.replace(/%20/g, '+'), true); add(encodeURI(value), true);
   add(JSON.stringify(value).slice(1, -1));
   add(value.replace(/\\/g, '\\\\'));
@@ -58,6 +78,23 @@ function rx(v) {
   // base64: also hide the edge characters and padding that hold the value's first / last bits
   const B = '[A-Za-z0-9+/_-]';
   return new RegExp((v.pre ? B + '?' : '') + body + (v.post ? B + '?={0,2}' : ''), 'g' + (v.ci ? 'i' : ''));
+}
+// What a command printed, as text: UTF-16 (PowerShell's Out-File, some Windows tools) is decoded as such; anything
+// else as UTF-8. NUL characters are dropped and CRLF becomes LF before redaction, so a value printed as UTF-16 next
+// to UTF-8 output (stdout and stderr share one buffer), or a multi-line value printed with CRLF, is still found.
+function decodeOutput(buf) {
+  if (!buf || !buf.length) return '';
+  let text;
+  const bom16 = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe;
+  if (bom16) text = buf.subarray(2).toString('utf16le');
+  else {
+    const n = Math.min(buf.length, 4096) & ~1;
+    let zOdd = 0, zEven = 0;
+    for (let i = 0; i < n; i += 2) { if (buf[i] === 0) zEven++; if (buf[i + 1] === 0) zOdd++; }
+    const half = n / 2;
+    text = half >= 4 && zOdd / half > 0.4 && zEven / half < 0.05 ? buf.toString('utf16le') : buf.toString('utf8');
+  }
+  return text.replace(/\u0000/g, '').replace(/\r\n/g, '\n');
 }
 function makeRedactor(secrets) { // secrets: [{ name, value }]
   const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
@@ -117,6 +154,71 @@ function gitBash() {
   return c.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
 }
 
+// Quote one argument for a Windows command line exactly as Node (libuv) does for spawn(), so Git Bash gets the command
+// as one argument, the same as before the job wrapper.
+function quoteArg(a) {
+  a = String(a);
+  if (!a.length) return '""';
+  if (!/[ \t"]/.test(a)) return a;
+  if (!/["\\]/.test(a)) return '"' + a + '"';
+  const rev = [];
+  let quoteHit = true;
+  for (let i = a.length; i > 0; --i) {
+    const c = a[i - 1];
+    rev.push(c);
+    if (quoteHit && c === '\\') rev.push('\\');
+    else if (c === '"') { quoteHit = true; rev.push('\\'); }
+    else quoteHit = false;
+  }
+  return '"' + rev.reverse().join('') + '"';
+}
+
+// The job wrapper: a small PowerShell script that puts itself in a new job object with "kill on job close", then
+// starts HQ_RUN_FILE with the command line HQ_RUN_ARGS (taken from its environment, so no extra quoting layer) and
+// exits with its exit code. Every process started from there on is in the job; when the wrapper exits or is killed,
+// Windows closes the job and stops whatever is still running in it. Exit code 125 + JOB_FAILED: no job, nothing run.
+const JOB_FAILED = 125;
+const JOB_WRAP = String.raw`
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class HqJob {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+  [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int cls, IntPtr info, uint len);
+  [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [StructLayout(LayoutKind.Sequential)] struct BASIC { public long a; public long b; public uint LimitFlags; public UIntPtr c; public UIntPtr d; public uint e; public UIntPtr f; public uint g; public uint h; }
+  [StructLayout(LayoutKind.Sequential)] struct IO { public ulong a, b, c, d, e, f; }
+  [StructLayout(LayoutKind.Sequential)] struct EXT { public BASIC Basic; public IO Io; public UIntPtr a; public UIntPtr b; public UIntPtr c; public UIntPtr d; }
+  public static IntPtr Job;
+  public static bool Enter() {
+    Job = CreateJobObject(IntPtr.Zero, null); if (Job == IntPtr.Zero) return false;
+    EXT e = new EXT(); e.Basic.LimitFlags = 0x2000;
+    int len = Marshal.SizeOf(typeof(EXT)); IntPtr p = Marshal.AllocHGlobal(len);
+    try { Marshal.StructureToPtr(e, p, false); if (!SetInformationJobObject(Job, 9, p, (uint)len)) return false; } finally { Marshal.FreeHGlobal(p); }
+    return AssignProcessToJobObject(Job, GetCurrentProcess());
+  }
+}
+'@
+$ok = $false; try { $ok = [HqJob]::Enter() } catch {}
+if (-not $ok) { exit 125 }
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $env:HQ_RUN_FILE; $psi.Arguments = $env:HQ_RUN_ARGS; $psi.UseShellExecute = $false
+Remove-Item env:HQ_RUN_FILE, env:HQ_RUN_ARGS
+$p = [System.Diagnostics.Process]::Start($psi)
+$p.WaitForExit()
+exit $p.ExitCode
+`;
+const JOB_WRAP_B64 = Buffer.from(JOB_WRAP, 'utf16le').toString('base64');
+function spawnJob(cwd, env) {
+  return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', JOB_WRAP_B64],
+    { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+function killTree(pid) {
+  if (!pid) return;
+  try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+}
+
 function createKeys(dataDir, log = () => {}, safeStorage) {
   const FILE = path.join(dataDir, 'keys.json');
   let data = { version: 1, keys: [], seenAt: 0 };
@@ -131,7 +233,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     }
   }
   function save() {
-    try { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(data, null, 2)); fs.renameSync(tmp, FILE); }
+    try { atomicWrite(FILE, JSON.stringify(data, null, 2)); }
     catch (e) { log('keys save', e.message); }
   }
   const byName = (n) => data.keys.find((k) => k.name === String(n || '').trim().toUpperCase());
@@ -169,7 +271,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     const arr = Array.isArray(list) ? list : String(list || '').split(/[\r\n;]+/);
     const out = [];
     for (const p of arr.map((x) => String(x).trim()).filter(Boolean)) {
-      if (!path.isAbsolute(p)) throw new Error(`"${p}" is not a full folder path (e.g. D:\\Code\\liquidity).`);
+      if (!path.isAbsolute(p)) throw new Error(`"${p}" is not a full folder path (e.g. D:\\Code\\my-project).`);
       const r = path.resolve(p).replace(/[\\/]+$/, '');
       if (!out.some((o) => o.toLowerCase() === r.toLowerCase())) out.push(r);
     }
@@ -184,7 +286,8 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     if (p.oldName && !old) throw new Error('That key no longer exists.');
     const clash = byName(name);
     if (clash && clash !== old) throw new Error(`A key named ${name} already exists.`);
-    let value = p.value == null ? '' : String(p.value).replace(/\r\n/g, '\n').replace(/[\r\n]+$/, '');
+    // trimmed: a space or line break pasted around a value would otherwise be part of it (and of what is hidden)
+    let value = p.value == null ? '' : String(p.value).replace(/\r\n?/g, '\n').trim();
     if (!old && !value) throw new Error('Enter the value.');
     if (value && value.trim().length < MIN_VALUE) throw new Error(`The value is too short (at least ${MIN_VALUE} characters): a short value would be hidden all over ordinary output.`);
     if (value.length > MAX_VALUE) throw new Error('The value is too long (32 KB at most).');
@@ -297,10 +400,14 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     env.CLAUDE_HQ_TAB = tab.id;
     for (const s of secrets) env[s.name] = s.value;
 
-    let file, args, opts = { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
-    if (shell === 'cmd') { file = process.env.ComSpec || 'cmd.exe'; args = ['/d', '/s', '/c', `"${command}"`]; opts.windowsVerbatimArguments = true; }
-    else if (shell === 'powershell') { file = 'powershell.exe'; args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')]; }
-    else { file = gitBash(); if (!file) throw new Error('Git Bash was not found on this PC; use shell "cmd" or "powershell".'); args = ['-c', command]; }
+    // The command runs inside a Windows job object that kills every process in it when the command ends or is
+    // stopped (JOB_WRAP below): nothing it started (start /b, Start-Process, a server it launched) keeps running with
+    // the keys in its environment.
+    let file, cmdline;
+    if (shell === 'cmd') { file = process.env.ComSpec || 'cmd.exe'; cmdline = `/d /s /c "${command}"`; }
+    else if (shell === 'powershell') { file = 'powershell.exe'; cmdline = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + Buffer.from(command, 'utf16le').toString('base64'); }
+    else { file = gitBash(); if (!file) throw new Error('Git Bash was not found on this PC; use shell "cmd" or "powershell".'); cmdline = '-c ' + quoteArg(command); }
+    env.HQ_RUN_FILE = file; env.HQ_RUN_ARGS = cmdline;
 
     const res = await new Promise((resolve) => {
       const head = [], tail = []; let headLen = 0, tailLen = 0, total = 0;
@@ -311,14 +418,14 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
         if (d.length) { tail.push(d); tailLen += d.length; while (tail.length > 1 && tailLen - tail[0].length >= RAW_HALF) tailLen -= tail.shift().length; }
       };
       const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
-      try { p = spawn(file, args, opts); } catch (e) { finish(null, e.message); return; }
+      try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
       p.stdout.on('data', take); p.stderr.on('data', take);
       p.on('error', (e) => finish(null, e.message));
-      p.on('close', (code) => finish(code));
-      // a timed-out command is stopped with everything it started (a grandchild holding the pipe would hang the call)
+      p.on('close', (code) => finish(code === JOB_FAILED ? null : code, code === JOB_FAILED ? 'the command could not be put in a job object, so it was not run' : undefined));
+      // a timed-out command: the wrapper is stopped with its tree, and closing its job stops everything else
       const timer = setTimeout(() => {
         timedOut = true;
-        try { spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+        killTree(p.pid);
         setTimeout(() => finish(null), 3000);
       }, timeout);
     });
@@ -327,11 +434,11 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     // hide every value in what comes back, over the whole captured output (a value split across two chunks is found),
     // before anything is cut
     let hidden = 0;
-    const h1 = R.redact(res.head.toString('utf8')); hidden += h1.hidden;
+    const h1 = R.redact(decodeOutput(res.head)); hidden += h1.hidden;
     let text = h1.text;
     if (res.tail.length) {
       const e1 = R.cutEdge(text, true); text = e1.text; hidden += e1.hidden;
-      const t1 = R.redact(res.tail.toString('utf8')); hidden += t1.hidden;
+      const t1 = R.redact(decodeOutput(res.tail)); hidden += t1.hidden;
       const e2 = R.cutEdge(t1.text, false); hidden += e2.hidden;
       text += `\n[... ${res.total - res.head.length - res.tail.length} bytes of output not kept ...]\n` + e2.text;
     }
@@ -353,4 +460,4 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
   return { meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, byName };
 }
 
-module.exports = { createKeys, variants, makeRedactor, bareEcho, inside };
+module.exports = { createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };
