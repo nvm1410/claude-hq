@@ -84,6 +84,12 @@ test('context size: the last main-thread usage, ignoring subagents', () => {
     { type: 'user', message: { content: 'ok' } },
   ]);
   assert.strictEqual(transcripts.lastContext('ctx', p), 62502);
+  // a step with an advisor call: the top level sums all passes; the context is the last main-model pass
+  const q = writeTranscript(dir, 'adv', [
+    { type: 'assistant', message: { id: 'd', usage: { ...u(4, 18044, 92806, 39), iterations: [
+      { type: 'message', ...u(2, 17786, 37510, 26) }, { type: 'advisor_message', ...u(56881, 0, 0, 501) }, { type: 'message', ...u(2, 258, 55296, 13) }] } } },
+  ]);
+  assert.strictEqual(transcripts.lastContext('adv', q), 2 + 258 + 55296 + 13);
   assert.strictEqual(transcripts.lastContext('none-such-id', path.join(dir, 'missing.jsonl')), null);
 });
 

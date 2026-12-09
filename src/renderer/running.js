@@ -50,6 +50,8 @@
   let focusForm = null;        // the form to focus once, right after it was opened
   function keepDraft(box) {
     const f = box && box.querySelector('.rform, .rwhy'); if (!f) return;
+    // only a form that is still open: Save / Cancel re-render with the old form still on screen
+    if (f.dataset.form !== String(editing) && !(statusFor && f.dataset.form === 'why:' + statusFor.id)) return;
     const values = {}; for (const i of f.querySelectorAll('[data-k]')) values[i.dataset.k] = i.value;
     draft = { key: f.dataset.form, values };
   }
@@ -151,9 +153,9 @@
     const st = el('select', 'rsel'); st.title = 'Change the status';
     st.append(new Option('Set status…', ''));
     for (const s of STATUSES) if (s !== p.status) st.append(new Option(LABEL[s], s));
-    st.onchange = () => { if (st.value) { statusFor = { id: p.id, to: st.value }; focusForm = 'why:' + p.id; editing = null; rerender(true); } };
+    st.onchange = () => { if (st.value) { statusFor = { id: p.id, to: st.value }; focusForm = 'why:' + p.id; draft = null; editing = null; rerender(true); } };
     act.append(st);
-    B('Edit', () => { editing = p.id; focusForm = p.id; statusFor = null; rerender(true); });
+    B('Edit', () => { editing = p.id; focusForm = p.id; draft = null; statusFor = null; rerender(true); });
     B(`History (${(p.history || []).length})`, () => { if (hist.has(p.id)) hist.delete(p.id); else hist.add(p.id); rerender(true); });
     B('Ask Team Lead to check', () => { hq.runningAsk(p.id); toast('Asked the Team Lead to check it (read-only) and update the entry.'); }, null, 'The Team Lead checks the real state without changing anything, and updates this entry');
     act.append(el('span', 'grow'));
@@ -196,7 +198,7 @@
     const info = el('span', 'linfo', 'ⓘ');
     info.title = 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.\n\nStored in running.json next to the app\'s state. Deleting an entry never stops the piece itself.\n\nClick a piece to see where it runs, how to check it and how to stop it.';
     top.append(info, el('span', 'grow'));
-    const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; focusForm = 'new'; statusFor = null; rerender(true); };
+    const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; focusForm = 'new'; draft = null; statusFor = null; rerender(true); };
     const askAll = el('button', null, 'Ask Team Lead to check all');
     askAll.title = 'The Team Lead checks every piece read-only and updates the list';
     askAll.onclick = () => { hq.runningAsk(null); toast('Asked the Team Lead to check every piece (read-only) and update the list.'); };

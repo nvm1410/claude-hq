@@ -11,6 +11,8 @@
   let focusForm = null;     // the form to focus once, right after it was opened
   function keepDrafts(box) {
     for (const f of box.querySelectorAll('[data-form]')) {
+      // only a form that is still open: Save / Cancel re-render with the old form still on screen
+      if (f.dataset.form !== 'edit:' + editing && !(f.dataset.form === 'add' && adding)) continue;
       const g = (sel) => { const x = f.querySelector(sel); return x ? x.value : undefined; };
       drafts.set(f.dataset.form, { title: g('.ltitlein'), text: g('textarea'), scope: g('select.lscope') });
     }
@@ -39,7 +41,7 @@
     if (r && r.ok === false) toast(r.error || 'That did not work.');
     else if (done) toast(done);
   }
-  const KEPT = 'Approved. New sessions and briefs will include it.';
+  const KEPT = 'Approved. New sessions will have it in their instructions.';
 
   function folders(l) {
     const set = new Map();
@@ -124,10 +126,10 @@
     const B = (label, fn, cls) => { const b = el('button', cls || null, label); b.onclick = fn; act.append(b); return b; };
     if (l.status === 'proposed') {
       B('✓ Keep', () => decide(l.id, 'approved', KEPT), 'primary');
-      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; rerender(); });
+      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; drafts.delete(focusForm); rerender(); });
       B('Reject', () => confirmDelete(l, 'rejected')).title = 'Deletes it';
     } else if (l.status === 'approved') {
-      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; rerender(); });
+      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; drafts.delete(focusForm); rerender(); });
       if (!l.promotedAt) {
         if (confirmId === l.id) {
           act.append(el('span', 'lconfirm', `Append to ${S.promoteFile}?`));
@@ -151,9 +153,9 @@
     // the long explanation lives in a tooltip (ⓘ); the section itself stays one line per lesson
     const top = el('div', 'ltop');
     const info = el('span', 'linfo', 'ⓘ');
-    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and edit or retire any approved lesson. Reject and Retire delete a lesson.\n\nEvery ' + ((S && S.compactEvery) || 10) + ' approvals the Team Lead compacts the Playbook by itself: it merges overlapping lessons of the same scope and folder into one, keeping every instruction, and approves the merge; the lessons it replaces are deleted. Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
+    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and edit or retire any approved lesson. Reject and Retire delete a lesson.\n\nEvery ' + ((S && S.compactEvery) || 10) + ' approvals the Team Lead compacts the Playbook by itself: it merges overlapping lessons of the same scope and folder into one, keeping every instruction, and approves the merge; the lessons it replaces are deleted. Approved lessons go into new sessions\' instructions (for a worker, the ones for its folder); running sessions read newer ones with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
     const addB = el('button', adding ? null : 'primary', adding ? 'Cancel' : '+ Add lesson');
-    addB.onclick = () => { adding = !adding; if (adding) focusForm = 'add'; else drafts.delete('add'); rerender(); };
+    addB.onclick = () => { adding = !adding; drafts.delete('add'); if (adding) focusForm = 'add'; rerender(); };
     top.append(info, el('span', 'grow'), addB);
     wrap.append(top);
 

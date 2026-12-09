@@ -585,7 +585,7 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 // what the tab strip, the folder tree and the board show: a state push that changes none of it (most hook events)
 // rebuilds nothing, so a click or double-click never lands on a replaced element
 let tabsKey = '', treeKey = '', boardKey = '';
-const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd]), S.activeTabId, S.closedLead, S.prevLeads]);
+const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd, t.sessionId]), S.activeTabId, S.closedLead, S.prevLeads]);
 const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
 const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.cwd]), S.board, S.activeTabId, S.closedWorkers,
   (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
@@ -911,6 +911,7 @@ function renderBoard() {
       if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum', 'Last card: ' + c.headline));
       const meta = h('div', 'meta');
       meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
+      if (x.run) meta.append(h('span', null, `ran on ${x.run}${typeof x.ctx === 'number' ? ` · ${Math.round(x.ctx / 1000)}k context` : ''}`));
       const ro = h('a', null, 'reopen'); ro.title = 'Open the tab again and resume its conversation';
       ro.onclick = (e) => { e.stopPropagation(); hq.reopenClosed(x.id); };
       const cl = h('a', null, 'clear'); cl.title = 'Remove this card from the board (the conversation is kept: right-click its folder > Reopen closed session)';

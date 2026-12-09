@@ -298,6 +298,12 @@ function updateContext(tab, force) {
   const n = transcripts.lastContext(tab.sessionId, tab.transcriptPath);
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
+// the last few closed workers, so the lead can see which model did which task
+function recentlyClosed() {
+  const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, 5);
+  if (!list.length) return '';
+  return '\n\nRecently closed workers:\n' + list.map(c => `- ${c.tab.name} (${path.basename(c.tab.cwd)}): ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}${c.summary ? ' — ' + c.summary.slice(0, 120) : ''}`).join('\n');
+}
 function ctxLabel(n) { return typeof n === 'number' ? `${Math.round(n / 1000)}k tokens` : 'unknown'; }
 
 // ---------------------------------------------------------------- tabs
@@ -880,7 +886,7 @@ async function callTool(tab, name, a = {}) {
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
         return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
-      }).join('\n') || 'No sessions.';
+      }).join('\n') + recentlyClosed() || 'No sessions.';
     case 'read_session': {
       const t = findTab(a.session);
       if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');

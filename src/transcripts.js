@@ -99,9 +99,12 @@ function lastContext(sessionId, hint) {
     if (!lines[i].includes('"usage"')) continue;
     let e; try { e = JSON.parse(lines[i]); } catch { continue; }
     if (e.type !== 'assistant' || e.isSidechain) continue;
-    const u = e.message && e.message.usage;
+    let u = e.message && e.message.usage;
     if (!u) continue;
-    const n = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0);
+    // a step with an advisor call sums several model passes at the top level: the last main-model pass is the context
+    const passes = (u.iterations || []).filter(it => it.type === 'message');
+    if (passes.length) u = passes[passes.length - 1];
+    const n =(u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0);
     if (n > 0) return n;
   }
   return null;
