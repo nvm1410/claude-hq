@@ -49,7 +49,7 @@
     vwrap.append(val, show);
     row(isNew ? 'Value' : 'New value (optional)', vwrap, true);
     const desc = row('Description (optional)', el('input'), true); desc.value = k ? k.desc : ''; desc.placeholder = 'what it is for, e.g. Base mainnet RPC (Alchemy)';
-    const proj = el('textarea'); proj.rows = 2; proj.value = k ? k.projects.join('\n') : ''; proj.placeholder = 'empty = every project may use it; or one folder per line, e.g. D:\\Code\\liquidity';
+    const proj = el('textarea'); proj.rows = 2; proj.value = k ? k.projects.join('\n') : ''; proj.placeholder = 'empty = every project may use it; or one folder per line, e.g. D:\\Code\\my-project';
     const pick = el('select', 'kpick'); pick.append(new Option('Add a folder…', ''));
     folders().then((list) => { for (const x of list) pick.append(new Option(x, x)); });
     pick.onchange = () => { if (pick.value) { proj.value = (proj.value.trim() ? proj.value.trim() + '\n' : '') + pick.value; pick.value = ''; } };

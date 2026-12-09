@@ -665,14 +665,14 @@ const T = {
     description: 'Record a piece in the Running register, in the same step as you act on it: whenever you set up anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one. Without id it adds a piece (or updates the one with the same name or the same place); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in the piece\'s history. The manager sees it at once in the Running tab.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from running_list, to update that piece. Leave out to add a new one.' },
-      name: { type: 'string', description: 'Short plain name, e.g. "Seer X morning run".' },
+      name: { type: 'string', description: 'Short plain name, e.g. "Price report morning run".' },
       kind: { type: 'string', enum: RUN_KINDS },
       status: { type: 'string', enum: RUN_STATUSES, description: 'running, paused, stopped, cancelled (ended for good) or unknown (could not check).' },
       reason: { type: 'string', description: 'Why: what you set up, or why the status changed (who asked, what happened). Required for a status change.' },
       project: { type: 'string', description: 'Project folder it belongs to (default: your folder, for a new piece).' },
       where: { type: 'string', description: 'Where it runs: machine / provider / URL, and its id (routine trigger id, site id, task name, wallet address).' },
       schedule: { type: 'string', description: 'When it runs, e.g. "daily 01:30 UTC", "every 15 min", "always on".' },
-      short: { type: 'string', description: 'Optional: when / where in a few words (max ~5), shown on the piece\'s one-line row in the manager\'s Running tab, e.g. "daily 01:30 UTC" or "Vultr VPS, always on". Left out, it is derived from schedule.' },
+      short: { type: 'string', description: 'Optional: when / where in a few words (max ~5), shown on the piece\'s one-line row in the manager\'s Running tab, e.g. "daily 01:30 UTC" or "cloud VPS, always on". Left out, it is derived from schedule.' },
       cost: { type: 'string', description: 'What it costs, if known (e.g. "~$0.40/day API", "EUR 1/month").' },
       check: { type: 'string', description: 'How to check that it is alive (a read-only command, a dashboard URL, a log).' },
       stop: { type: 'string', description: 'How to pause or stop it.' },
@@ -728,7 +728,7 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: {
       folder: { type: 'string', description: 'Absolute path, or a folder name under a code root.' },
       task: { type: 'string', description: 'The full, self-contained brief.' },
-      name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
+      name: { type: 'string', description: 'Short tab name, e.g. "Shop app - fix login".' },
     }, required: ['folder', 'task'] },
   },
   close_session: {
