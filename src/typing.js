@@ -17,6 +17,16 @@ const FIRST_MS = 600;   // before the first paste
 const ENTER_MS = 250;   // paste -> Enter
 const NEXT_MS = 1200;   // Enter -> next paste
 
+// A session still marked "working" with a message waiting, that has printed nothing and sent no hook for QUIET_MS,
+// is idle in fact: while Claude Code works its spinner and timer redraw all the time, and a permission prompt always
+// sends a hook (which marks it "needs approval"). This is what happens after the manager presses Esc mid-turn: Claude
+// Code stops without a Stop hook, and nothing else would say the session is idle again.
+const QUIET_MS = 10000;
+function quietIdle(r, now = Date.now()) {
+  return !!r.proc && !!r.ready && r.live === 'working' && !r.rcTyping && (r.queue.length > 0 || !!r.enterOwed) &&
+    now - (r.lastOut || 0) >= QUIET_MS && now - (r.lastHookAt || 0) >= QUIET_MS;
+}
+
 function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed; }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
@@ -76,4 +86,4 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout } } 
   return { flush, canType };
 }
 
-module.exports = { createTyping, canType, pasteOf };
+module.exports = { createTyping, canType, pasteOf, quietIdle, QUIET_MS };

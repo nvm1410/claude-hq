@@ -23,7 +23,7 @@ const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
-const { createTyping } = require('./typing');
+const { createTyping, quietIdle } = require('./typing');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
 
@@ -365,6 +365,7 @@ function startPty(tab, cols, rows) {
   if (tab.initialTask) { delete tab.initialTask; save(); }
   proc.onData(d => {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
+    r.lastOut = Date.now();
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
     remote.data(tab.id, proc, d);
     emit(tab.id, d);
@@ -432,6 +433,14 @@ function sendText(tab, text) {
   else flushQueue(tab);
 }
 function flushQueue(tab) { typing.flush(R(tab.id), tab.name); }
+// a "working" session with a message waiting that has gone quiet (no output, no hook for 10 s) is idle: e.g. after
+// the manager pressed Esc mid-turn, which sends no Stop hook (src/typing.js, quietIdle)
+setInterval(() => {
+  for (const t of state.tabs) {
+    const r = rt.get(t.id);
+    if (r && quietIdle(r)) { log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting: taken as idle'); setLive(t, 'waiting'); }
+  }
+}, 2000).unref();
 
 function closeTab(tabId) {
   const closing = tabById(tabId);
@@ -968,8 +977,12 @@ async function callTool(tab, name, a = {}) {
       const t = findSessionStrict(a.session);
       if (!t) throw new Error('No session matches "' + a.session + '". See list_sessions.');
       if (t.id === tab.id) throw new Error('That is you.');
+      const tr = R(t.id);
+      const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
+      const was = liveLabel(tr.live);
       sendText(t, String(a.message));
-      return `Message sent to ${t.name}.`;
+      // HQ types only into an idle session: say so when the message has to wait
+      return queued ? `Queued for ${t.name} (now ${was}): Claude HQ types it in as soon as it is idle at its prompt.` : `Message sent to ${t.name}.`;
     }
   }
   throw new Error('Unknown tool: ' + name);
@@ -1016,6 +1029,7 @@ async function handleRpc(tab, msg) {
 function onHook(tab, ev) {
   log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   const r = R(tab.id);
+  r.lastHookAt = Date.now();
   // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
   // not keep showing the old task. The lead's old conversation stays reachable through "Switch back".
   if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear' && isUuid(ev.session_id)) {

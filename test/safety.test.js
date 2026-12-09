@@ -87,6 +87,17 @@ test('typing: a held Enter is left to the manager if they typed meanwhile; a res
   assert.deepStrictEqual(r2.queue, ['m1', 'm2']);
 });
 
+test('typing: a quiet "working" session with a message waiting counts as idle (Esc sends no Stop)', () => {
+  const { quietIdle, QUIET_MS } = require('../src/typing');
+  const now = 1_000_000;
+  const r = { proc: {}, ready: true, live: 'working', queue: ['m'], lastOut: now - QUIET_MS, lastHookAt: now - QUIET_MS };
+  assert.ok(quietIdle(r, now));
+  assert.ok(!quietIdle({ ...r, lastOut: now - 2000 }, now), 'still printing: working');
+  assert.ok(!quietIdle({ ...r, lastHookAt: now - 2000 }, now), 'a recent hook: wait');
+  assert.ok(!quietIdle({ ...r, queue: [] }, now), 'nothing waiting: leave the state alone');
+  assert.ok(!quietIdle({ ...r, live: 'needs_approval' }, now), 'a prompt is never taken as idle');
+});
+
 // ---------------------------------------------------------------- per-tab tokens and hook values
 test('each tab has its own token, accepted only on its own URL', () => {
   const secret = 'made-up-secret-0123456789';
