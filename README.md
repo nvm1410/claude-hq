@@ -63,12 +63,16 @@ Notifications never take the focus either; only your click on one brings the win
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it (paths follow the same rule as the tree: harmless kinds open, the rest is only revealed). Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
-  **Deleting a selection** (0.11.2, instant since 0.11.3): select text in Claude's input box with the mouse and press
-  Backspace or Delete to delete exactly that text, as in any text box (wrapped and multi-line text included). Claude
-  never sees a mouse selection, so HQ moves Claude's cursor straight to the selection's end in one write (Home, then one
-  Right per character drawn before it), checks on screen that it is exactly there, and sends all the Backspaces in one
-  more write (`src/inputbox.js`); over several rows it first counts the characters hidden at row breaks. The cursor is
-  hidden and the highlight stays until the text is gone (about 80 ms on one row, 200 ms over two). A selection on the
+  **Deleting a selection** (0.11.2; faster in 0.11.3; looks instant since 0.11.4): select text in Claude's input box
+  with the mouse and press Backspace or Delete to delete exactly that text, as in any text box (wrapped and multi-line
+  text included). The text vanishes the moment the key is pressed: HQ lays a veil over it that already shows the box
+  as it will be (the rest of the row moved left), and Claude's real redraw lands underneath it a few tens of ms later.
+  Claude never sees a mouse selection, so HQ moves Claude's cursor straight to the selection's end in one write (Home,
+  then one Right per character drawn before it; from a row below, the Lefts up to that row go in the same write),
+  checks on screen that it is exactly there, and sends all the Backspaces in one more write (`src/inputbox.js`); over
+  several rows it first counts the characters hidden at row breaks. If a check fails the veil goes at once and the text
+  is back as it was. The cursor is hidden while it moves (the box itself is done in about 50-80 ms on one row, 200 ms
+  over two). A selection on the
   box that HQ can't delete exactly (over grey text, an emoji or a pasted-text/image chip in the box, a failed check)
   does nothing at all; a selection elsewhere (Claude's output) leaves the key as before. Keys typed meanwhile wait and
   land after it; each use writes a `select delete` line with timings to hq.log. Typing or pasting over a selection does

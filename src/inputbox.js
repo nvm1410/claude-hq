@@ -230,23 +230,43 @@
     const look = async () => { const s = await io.read(); if (!unchanged(s)) return null; cur = here(s); return cur; };
     if (!(await look())) return fail('the box changed');
     if (!model.rows[end.y].cells.length) return fail('an empty row at the selection edge');
-    // 1. onto the end's row (the cursor is usually there already: at the end of the text)
-    for (let round = 0; cur.y !== end.y; round++) {
-      if (round >= maxRounds) return fail('the cursor did not get to the row');
+    const k = before(end);
+    let landed = false, way = 'row';
+    // 0. the cursor on a row below the end's (usual: it sits at the end of the text, the selection is higher up): the
+    // Lefts up to the end's row, Home and the Rights all go in one write. Counting a row break as nothing, the Lefts
+    // stop at the end or after it, never before; one more per break (most hide one character: a wrap's space, a line
+    // break) is added only when more characters are drawn before the end on its row, so even if no break hides
+    // anything they stop on the end's row, past its first character. Home then goes to the start of the end's row (also
+    // from a space drawn at the next row's start, which belongs to the end's row) or of a row below it, and Rights from
+    // a row below only move on, away from the end. So a cursor seen exactly on the end can only have come from the end's
+    // row start plus one Right per character drawn before it: the same proof as step 2. Anywhere else: steps 1 and 2.
+    if (cur.y > end.y) {
       let n = pressesTo(model, cur, end);
       if (n == null) return fail('the cursor is not on a character');
-      if (n === 0) n = cur.y < end.y ? 1 : -1;
-      send(arrows(n));
+      if (k > cur.y - end.y) n -= cur.y - end.y;
+      if (n === 0) n = -1; // from the next row's start: one Left, still on the end's row or the space at its end
+      send(arrows(n) + HOME + arrows(k));
       if (!(await look())) return fail('the box changed');
+      landed = same(cur, end); way = 'below';
     }
-    // 2. the end: Home, then one Right per character drawn before it
-    const k = before(end);
-    const lead = cur.x === TEXT_X && cur.y > model.top ? RIGHT : ''; // off a space at the row's start that belongs above
-    if (!same(cur, end)) send(lead + HOME + arrows(k));
-    else if (k) { send(HOME); if (!(await look())) return fail('the box changed'); if (!same(cur, { x: TEXT_X, y: end.y })) return fail(`row start: the cursor is at ${at(cur)}`); send(arrows(k)); }
-    else { send(RIGHT); if (!(await look())) return fail('the box changed'); send(HOME); } // already on the row's first character
-    if (!(await look())) return fail('the box changed');
-    if (!same(cur, end)) return fail(`end: the cursor is at ${at(cur)}, not ${at(end)}`);
+    if (!landed) {
+      // 1. onto the end's row (the cursor is usually there already: at the end of the text)
+      for (let round = 0; cur.y !== end.y; round++) {
+        if (round >= maxRounds) return fail('the cursor did not get to the row');
+        let n = pressesTo(model, cur, end);
+        if (n == null) return fail('the cursor is not on a character');
+        if (n === 0) n = cur.y < end.y ? 1 : -1;
+        send(arrows(n));
+        if (!(await look())) return fail('the box changed');
+      }
+      // 2. the end: Home, then one Right per character drawn before it
+      const lead = cur.x === TEXT_X && cur.y > model.top ? RIGHT : ''; // off a space at the row's start that belongs above
+      if (!same(cur, end)) send(lead + HOME + arrows(k));
+      else if (k) { way = 'at end'; send(HOME); if (!(await look())) return fail('the box changed'); if (!same(cur, { x: TEXT_X, y: end.y })) return fail(`row start: the cursor is at ${at(cur)}`); send(arrows(k)); }
+      else { way = 'at end'; send(RIGHT); if (!(await look())) return fail('the box changed'); send(HOME); } // already on the row's first character
+      if (!(await look())) return fail('the box changed');
+      if (!same(cur, end)) return fail(`end: the cursor is at ${at(cur)}, not ${at(end)}`);
+    }
     let count = stops.cells;
     if (start.y !== end.y) {
       // 3. back to the start, counting the Lefts. Most breaks hide one character (a wrap's space, a line break), so one
@@ -279,7 +299,7 @@
       if (!same(cur, end)) return fail(`end, again: the cursor is at ${at(cur)}, not ${at(end)}`);
     }
     send(BACKSPACE.repeat(count));
-    return { ok: true, deleted: count, writes };
+    return { ok: true, deleted: count, writes, way };
   }
 
   return { snapOf, inputBox, inputText, working, atEmptyPrompt, promptHoldsText, showsMessage,

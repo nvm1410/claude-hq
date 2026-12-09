@@ -473,3 +473,8 @@ h3.lflagged { color: #f0aa3c; }
 #runView .rtog { color: var(--dim); font-size: 12px; text-align: center; }
 /* deleting a mouse selection in Claude's input box: Claude's cursor is hidden while HQ moves it (app.js deleteSelected) */
 #terms .term.hq-sel-busy .xterm-cursor { background-color: transparent !important; color: inherit !important; outline: none !important; box-shadow: none !important; border-color: transparent !important; animation: none !important; }
+/* deleting a mouse selection: the veil that hides the selected text at once (app.js veilSelection), over xterm's rows
+   and selection, under its helpers (z-index 5) */
+#terms .term .hq-veil { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+#terms .term .hq-veil > div { position: absolute; overflow: hidden; background: #14161a; }
+#terms .term.hq-veiled .xterm-selection { visibility: hidden; }

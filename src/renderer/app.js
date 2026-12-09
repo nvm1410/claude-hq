@@ -420,7 +420,7 @@ function ensureTerm(id) {
     if (e.type !== 'keydown') return true;
     if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && term.hasSelection() && !x.held) {
       const plan = selectionDeletePlan(term);
-      if (plan.stops) { e.preventDefault(); deleteSelected(x, plan, performance.now()); return false; }
+      if (plan.stops) { e.preventDefault(); deleteSelected(x, plan, e.timeStamp || performance.now()); return false; }
       // a selection on the input box that HQ can't delete exactly: nothing at all (no Backspace at Claude's cursor)
       if (!plan.outside) { e.preventDefault(); hq.pasteNote(`select delete: left alone, nothing sent (${plan.why})`); return false; }
     }
@@ -458,8 +458,10 @@ document.addEventListener('drop', (e) => e.preventDefault());
 // Backspace or Delete with text selected by mouse in Claude Code's input box deletes that text, as in any text box.
 // The selection is the terminal's own and Claude never sees it, so HQ moves Claude's cursor to the selection's end
 // (Home, then one Right per character drawn before it, in one write), checks on screen that it is exactly there, and
-// sends one Backspace per character in one more write (src/inputbox.js). The cursor is hidden and the highlight stays
-// until Claude has drawn the box without the text, so nothing jumps or flashes. A selection on the box that HQ can't
+// sends one Backspace per character in one more write (src/inputbox.js). The text vanishes at the key press already: a
+// veil (veilSelection) shows the box as it will be until Claude has drawn it so, and the cursor is hidden meanwhile, so
+// nothing jumps or flashes. Measured (Claude Code 2.1.337, hq.log): the veil is up 1-4 ms after the key and drawn in
+// the next frame; Claude's own box follows 50-80 ms later on one row. A selection on the box that HQ can't
 // delete exactly (over grey text, an emoji or a chip in the box, a check that fails) does nothing at all; a selection
 // elsewhere (Claude's output, a dialog) leaves the key as before. Each use writes one `select delete` line to hq.log
 // (counts and timings only, no text).
@@ -481,11 +483,59 @@ function selectionDeletePlan(term) {
   if (stops.why) return { why: stops.why };
   return { model, stops };
 }
+// The selected text vanishes the moment the key is pressed: a "veil" in the terminal's background colour covers it,
+// showing what the box will look like once Claude has deleted it: the rest of the end's row moved left to where the
+// selection starts (a copy of that row as xterm drew it), the selection's other rows blank. Claude's real redraw
+// later lands underneath, and the veil goes in the same frame. Nothing here touches the terminal's content, so a
+// deletion that stops (the safety checks) just removes the veil and the text is back exactly as it was. Returns
+// { remove } or null (no veil: the terminal is not drawn by xterm's DOM renderer, or has no size yet).
+function veilSelection(x, stops) {
+  const { term, el } = x;
+  const screen = el.querySelector('.xterm-screen'), rowsEl = el.querySelector('.xterm-rows');
+  const dims = term._core && term._core._renderService && term._core._renderService.dimensions;
+  const cw = dims && dims.css.cell.width, ch = dims && dims.css.cell.height;
+  if (!screen || !rowsEl || !(cw > 0) || !(ch > 0)) return null;
+  const b = term.buffer.active, off = b.baseY - b.viewportY; // a box row (counted from baseY) -> a row on screen
+  const dpr = window.devicePixelRatio || 1;
+  const { start, end } = stops;
+  const veil = document.createElement('div');
+  veil.className = 'hq-veil';
+  for (let y = start.y; y <= end.y; y++) {
+    const vy = y + off;
+    if (vy < 0 || vy >= term.rows) continue;
+    const x0 = y === start.y ? start.x : 0;
+    // its left edge on a whole device pixel (cells are fractional: a part-covered pixel would show a thin line of the
+    // character underneath); the copy inside is shifted back, so it lines up with the real cells to the sub-pixel
+    const left = Math.floor(x0 * cw * dpr) / dpr;
+    const v = document.createElement('div');
+    v.style.cssText = `left:${left}px;top:${vy * ch}px;width:${term.cols * cw - left}px;height:${ch}px`;
+    const src = y === start.y && rowsEl.children[end.y + off];
+    if (src) { // the end's row from the selection's end on, drawn where the selection starts
+      const wrap = document.createElement('div');
+      wrap.className = 'xterm-rows'; // xterm's own styles for its rows (font, colours, cell spans)
+      wrap.style.cssText = rowsEl.style.cssText;
+      Object.assign(wrap.style, { position: 'absolute', top: '0px', left: `${x0 * cw - left - end.x * cw}px`, width: `${term.cols * cw}px` });
+      wrap.append(src.cloneNode(true));
+      v.append(wrap);
+    }
+    veil.append(v);
+  }
+  screen.append(veil);
+  el.classList.add('hq-veiled'); // the highlight is hidden too: at a fractional cell width a sliver of it shows at the veil's edge
+  const subs = [term.onResize(() => remove()), term.onScroll(() => remove())]; // rows moved: show the real screen
+  let gone = false;
+  function remove() { if (gone) return; gone = true; subs.forEach((s) => s.dispose()); veil.remove(); el.classList.remove('hq-veiled'); }
+  return { remove };
+}
+
 async function deleteSelected(x, plan, keyAt) {
   const { term, id, el } = x;
   const t0 = performance.now();
   x.held = []; // keys typed meanwhile wait, so they land after the deletion
   el.classList.add('hq-sel-busy'); // the cursor is hidden while it moves (style.css)
+  let veil = null, veilAt = -1, frameAt = -1;
+  try { veil = veilSelection(x, plan.stops); } catch (err) { hq.pasteNote(`select delete: no veil (${err.message})`); }
+  if (veil) { veilAt = performance.now(); requestAnimationFrame(() => { frameAt = performance.now(); }); } // and the frame that first draws it
   let sentAt = -1, lastWrite = 0;
   const sub = term.onWriteParsed(() => { lastWrite = performance.now(); });
   // Claude's screen once it has handled the last write: Claude redraws once per write and every write moves the
@@ -505,12 +555,15 @@ async function deleteSelected(x, plan, keyAt) {
   let r;
   try { r = await InputBox.deleteSelection({ send, read }, plan.model, plan.stops, { cols: term.cols }); } catch (err) { r = { ok: false, why: 'error: ' + err.message, sent: true }; }
   const sentBs = performance.now();
-  // the highlight and the hidden cursor stay until Claude has drawn the box without the text (in the same frame)
-  const done = () => { sub.dispose(); el.classList.remove('hq-sel-busy'); if (r.ok) term.clearSelection(); };
+  // the veil, the highlight under it and the hidden cursor stay until Claude has drawn the box without the text: the
+  // first redraw after the Backspaces that changes the box's text (removed in the same frame, so nothing flashes)
+  const done = () => { sub.dispose(); if (veil) veil.remove(); el.classList.remove('hq-sel-busy'); if (r.ok) term.clearSelection(); };
+  let redrawn = false;
   if (r.ok) {
+    const boxNow = () => { const s = InputBox.snapOf(term); const bx = InputBox.inputBox(s); return bx ? s.typed.slice(bx.top, bx.end + 1).join('\n') : null; };
     await new Promise((res) => {
-      const t = setTimeout(() => { s2.dispose(); res(); }, 300);
-      const s2 = term.onWriteParsed(() => { clearTimeout(t); s2.dispose(); res(); });
+      const t = setTimeout(() => { s2.dispose(); res(); }, 400);
+      const s2 = term.onWriteParsed(() => { if (boxNow() === plan.model.sig) return; redrawn = true; clearTimeout(t); s2.dispose(); res(); });
     });
   }
   done();
@@ -518,8 +571,9 @@ async function deleteSelected(x, plan, keyAt) {
   const held = x.held; x.held = null;
   for (const d of held) hq.input(id, d);
   const ms = (a, b) => Math.round(b - a);
-  hq.pasteNote(r.ok ? `select delete: ${r.deleted} character(s) over ${plan.stops.rowsCrossed + 1} row(s), ${r.writes} writes (reads after ${waits.join('/')} ms); Backspaces sent ${ms(keyAt, sentBs)} ms after the key, text gone at ${ms(keyAt, gone)} ms`
-    : `select delete: stopped, nothing deleted (${r.why})${r.sent ? ', the cursor was moved' : ''}, ${ms(t0, gone)} ms`);
+  const shown = veilAt < 0 ? 'no veil' : `veil up ${ms(keyAt, veilAt)} ms after the key, ${frameAt >= 0 ? `text hidden in the frame at ${ms(keyAt, frameAt)} ms` : 'no frame drawn meanwhile'}`;
+  hq.pasteNote(r.ok ? `select delete: ${r.deleted} character(s) over ${plan.stops.rowsCrossed + 1} row(s), ${r.writes} writes (${r.way}; reads after ${waits.join('/')} ms); ${shown}, Backspaces sent ${ms(keyAt, sentBs)} ms after the key, box redrawn without it at ${ms(keyAt, gone)} ms${redrawn ? '' : ' (no redraw seen)'}`
+    : `select delete: stopped, nothing deleted (${r.why})${r.sent ? ', the cursor was moved' : ''}, ${shown}, text back at ${ms(keyAt, gone)} ms`);
 }
 
 // Ctrl+V in a Claude terminal.

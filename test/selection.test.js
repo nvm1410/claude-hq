@@ -91,6 +91,66 @@ for (const k of FX.cases) {
   });
 }
 
+test('the cursor on a row below the selection: one write of moves (Lefts, Home, Rights), one read, one of Backspaces', async () => {
+  const k = FX.cases.find((c) => c.name === 'three-rows'); // the cursor sits at the end of the text, on the third row
+  const snap = await screenAt(k);
+  const model = IB.boxModel(snap);
+  const y = k.sel.start.y;
+  assert.ok(snap.cursorY > y);
+  const idx = (x) => k.walk.findIndex((p) => p[0] === x && p[1] === y);
+  for (const [sx, ex] of [[4, 10], [2, 9], [30, 59]]) {
+    const stops = IB.selectionStops(model, { start: { x: sx, y }, end: { x: ex, y } });
+    const st = fakeClaude(k, snap);
+    const r = await IB.deleteSelection(st.io, model, stops, { cols: FX.cols });
+    assert.ok(r.ok, r.why);
+    assert.strictEqual(r.way, 'below');
+    assert.strictEqual(r.writes, 2, `${sx}-${ex}: moves, then Backspaces`);
+    assert.strictEqual(st.reads, 2, 'the screen as it was, then once after the moves');
+    const text = chars(k.text);
+    const a = idx(stops.start.x), b = idx(stops.end.x);
+    assert.strictEqual(st.text.join(''), [...text.slice(0, a), ...text.slice(b)].join(''), `${sx}-${ex}`);
+    assert.strictEqual(st.unmoved, 0);
+  }
+  // a cut word: the break hides nothing, so the Lefts guessed for it go one too far, still on the end's row
+  const lw = FX.cases.find((c) => c.name === 'long-word-row-start');
+  const lsnap = await screenAt(lw);
+  const lmodel = IB.boxModel(lsnap);
+  const ly = lw.sel.start.y - 1;
+  assert.ok(lsnap.cursorY > ly);
+  const lst = fakeClaude(lw, lsnap);
+  const lr = await IB.deleteSelection(lst.io, lmodel, IB.selectionStops(lmodel, { start: { x: 10, y: ly }, end: { x: 20, y: ly } }), { cols: FX.cols });
+  assert.ok(lr.ok, lr.why);
+  assert.strictEqual(lr.way, 'below');
+  assert.strictEqual(lr.writes, 2);
+  const lt = chars(lw.text);
+  assert.strictEqual(lst.text.join(''), [...lt.slice(0, 8), ...lt.slice(18)].join(''));
+  // over two rows, the end on the second: the same single write of moves, then the count back to the start
+  const two = IB.selectionStops(model, { start: { x: 20, y }, end: { x: 12, y: y + 1 } });
+  const st2 = fakeClaude(k, snap);
+  const r2 = await IB.deleteSelection(st2.io, model, two, { cols: FX.cols });
+  assert.ok(r2.ok, r2.why);
+  assert.strictEqual(r2.way, 'below');
+  const t = chars(k.text);
+  const a2 = idx(20), b2 = k.walk.findIndex((p) => p[0] === 12 && p[1] === y + 1);
+  assert.strictEqual(st2.text.join(''), [...t.slice(0, a2), ...t.slice(b2)].join(''));
+});
+
+test('the cursor on a row below, a cursor drawn a column off on the end row: stopped before any Backspace', async () => {
+  const k = FX.cases.find((c) => c.name === 'three-rows');
+  const snap = await screenAt(k);
+  const model = IB.boxModel(snap);
+  const y = k.sel.start.y;
+  const from = k.walk.findIndex((p) => p[0] === 6 && p[1] === y);
+  for (const cursor of [shiftedAfter(from, y), shiftedAfter(from)]) {
+    const stops = IB.selectionStops(model, { start: { x: 8, y }, end: { x: 14, y } });
+    const st = fakeClaude(k, snap, { cursor });
+    const r = await IB.deleteSelection(st.io, model, stops, { cols: FX.cols });
+    assert.ok(!r.ok, 'stopped');
+    assert.strictEqual(st.backspaces.length, 0, r.why);
+    assert.strictEqual(st.text.join(''), k.text);
+  }
+});
+
 test('a selection made right to left is the same selection', async () => {
   const k = FX.cases.find((c) => c.name === 'wrapped-hidden-space');
   const model = IB.boxModel(await screenAt(k));
