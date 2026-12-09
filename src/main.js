@@ -288,8 +288,10 @@ log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
 // The Team Lead always runs on Opus at high effort with the advisor on, whatever the global settings say. A worker
 // from spawn_session runs on what the lead chose (advisor off unless asked for). Any other tab (opened by the manager,
 // or from before 0.11.0) follows the global ~/.claude/settings.json: nothing is passed for it.
-// Advisor on/off goes in the tab's own --settings file: "advisorModel": "" switches it off, a model name switches it
-// on; Claude Code reads it at every start, so a resumed session keeps the choice. HQ never writes the global file.
+// Advisor on goes in the tab's own --settings file ("advisorModel": a model name); Claude Code reads it at every start,
+// so a resumed session keeps the choice. Advisor off: "advisorModel": "" alone does NOT switch it off (Claude Code
+// 2.1.337 then falls back to a default advisor, Opus; tested), so the tab also gets CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1
+// in its environment (startPty). HQ never writes the global file.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const MODEL_RE = /^[a-z][a-z0-9.-]{1,60}(\[1m\])?$/i; // an alias or a full model id; it reaches argv, so nothing else
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -445,6 +447,10 @@ function startPty(tab, cols, rows) {
   delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ATTACH_CONSOLE;
   for (const k of TAB_ENV_DROP) delete env[k]; // NO_COLOR and, if HQ was started from a Claude Code shell, its other variables
   env.CLAUDE_HQ_TAB = tab.id;
+  // advisor off for this tab: Claude Code's own switch (see advisorSetting); on: an inherited switch must not stop it
+  const adv = runConfig(tab).advisor;
+  if (adv === false) env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
+  else if (adv === true) delete env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL;
   env.COLORTERM = 'truecolor';
 
   let proc;

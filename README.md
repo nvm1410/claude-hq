@@ -97,7 +97,9 @@ Notifications never take the focus either; only your click on one brings the win
   high effort with the advisor on, whatever your global Claude Code settings say. Sessions you open yourself follow
   your global settings. The choice is kept across a restart, a close and a reopen; each tab's tooltip,
   `list_sessions` and the lead's "worker finished" note show it. The advisor is switched per tab through the tab's own
-  `--settings` file (`"advisorModel": ""` is off); your global `~/.claude/settings.json` is never changed.
+  `--settings` file (`"advisorModel"`), and switched off with Claude Code's `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` in
+  that tab's environment (an empty `advisorModel` alone falls back to a default advisor); your global
+  `~/.claude/settings.json` is never changed.
 - **Context size on every tab** (since 0.11.0): a small number after the tab's name (e.g. *54k*) is the size of the
   session's conversation, from the last step in its transcript. Above 150k it turns orange: every step re-reads the
   whole conversation, so a `/compact` or a fresh session makes the next steps cheaper. Nothing is typed for you.

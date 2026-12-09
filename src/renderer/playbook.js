@@ -181,7 +181,7 @@
     if (checks > 1) {
       // the "check" badges: lessons the Team Lead approved for every session, waiting for the manager's look
       const c = el('div', 'lchecks');
-      c.append(el('span', null, `${checks} lessons the Team Lead approved for every session wait for your look (check badge).`));
+      c.append(el('span', null, `${checks} lessons the Team Lead approved wait for your look (check badge).`));
       const all = el('button', null, 'Mark all as read');
       all.onclick = async () => { const n = await hq.lessonsCheckedAll(); toast(n ? `Marked ${n} as read.` : 'Nothing marked.'); };
       c.append(all); wrap.append(c);
