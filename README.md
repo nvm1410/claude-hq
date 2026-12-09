@@ -210,7 +210,9 @@ Notifications never take the focus either; only your click on one brings the win
   the ones for its project first, under one heading per folder, then the ones for all sessions, newest first. The
   brief no longer repeats them. A session in a git worktree also gets its main repo's project lessons. Any session
   can read the current list with `lessons_read` (a long-running session uses it to see lessons approved since it
-  started).
+  started). **After installing 0.11.0, start a new Team Lead conversation** (right-click its tab > *Start a new Team
+  Lead conversation*): a resumed conversation keeps the system prompt it began with (Claude Code replays it until
+  the conversation is compacted), so the old one lacks the model guidance and the new lesson layout.
   **The Team Lead compacts the Playbook itself:** after every 10 approvals (merges do not count; the count is kept in
   `lessons.json`), Claude HQ types one request into the Team Lead (starting it if needed). The lead groups lessons that
   overlap and have the same scope and folder, proposes one merged lesson per group with `propose_lesson`
@@ -237,7 +239,7 @@ Notifications never take the focus either; only your click on one brings the win
     this rule: *when you set up anything that keeps running on its own (schedule, routine, cron, scheduled function,
     VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with
     `running_upsert` in the same step.* A status change needs a reason and lands in the history; the tab updates live.
-    The rule is in every new session's system prompt, in every brief the Team Lead writes, in the `hq` tool
+    The rule is in every new session's system prompt (since 0.11.0 no longer repeated in briefs), in the `hq` tool
     descriptions, and in the automatic "worker finished" note (the Team Lead checks the register when it reviews a
     worker). A **resumed** session keeps the system prompt it started with, so only new sessions have the rule in
     their prompt; resumed ones still see it in the tool descriptions.
@@ -267,7 +269,7 @@ Notifications never take the focus either; only your click on one brings the win
     some project folders is refused unless the **session's own folder** is one of them or inside one; a command that
     would only print a value (a bare `echo %KEY%`, `printenv KEY`, `$env:KEY`…) is refused. Every use goes to the key's
     usage log. There is no tool that returns a value or writes one to a file, and the Team Lead has no extra powers.
-  - Every session's system prompt (and every brief the Team Lead writes for a task that needs a secret) has this rule:
+  - Every session's system prompt has this rule (since 0.11.0 a brief only names the keys a task should use):
     *Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask
     for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the
     name you need).* Resumed sessions keep the prompt they started with, but see the tools and their descriptions.

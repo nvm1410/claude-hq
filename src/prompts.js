@@ -33,9 +33,9 @@ const LEAD_MODELS = 'Choose model, effort and advisor for every worker with spaw
 const LEAD_CLOSE = 'When a worker finishes and you have checked its work, decide whether to close its session with close_session. Close it when its task is fully done and nothing is pending from the manager. Keep it open when the manager still has a decision to make on its work, or follow-ups are likely soon. Closing also clears its card from the board (the conversation is kept and the manager can reopen it from the folder tree); pass keep_card: true only in the rare case the manager should still see that card. Closed cards still on the board (kept, or from before) can be cleared with clear_card (one session, or all: true). Then give the manager the summary in your own session.';
 
 function lessonsBlock(lessons, who) {
-  const later = 'In a long session, call hq lessons_read before a new task to see lessons approved since this session started.';
-  if (!lessons) return 'Playbook: no approved lessons yet. ' + later;
-  return `Playbook: every approved lesson from past work that applied when this session started (no need to call lessons_read now). ${who} ${later}\n${lessons}`;
+  const later = 'A resumed conversation keeps this list as it was when the conversation began, so call hq lessons_read at the start of each new task to see lessons approved since.';
+  if (!lessons) return 'Playbook: no approved lessons when this conversation began. ' + later;
+  return `Playbook: the approved lessons from past work as of when this conversation began. ${who} ${later}\n${lessons}`;
 }
 
 function system(tab, state, lessons = '') {

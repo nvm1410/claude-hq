@@ -304,6 +304,12 @@ function recentlyClosed() {
   if (!list.length) return '';
   return '\n\nRecently closed workers:\n' + list.map(c => `- ${c.tab.name} (${path.basename(c.tab.cwd)}): ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}${c.summary ? ' — ' + c.summary.slice(0, 120) : ''}`).join('\n');
 }
+// a worktree's main repo, for its lessons (worktree.js): looked up in the background, once per folder; spawn_session
+// waits for it, other starts use it as soon as it is known
+function resolveLessonFolder(tab) {
+  if (tab.role === 'lead' || tab.lessonCwd !== undefined) return Promise.resolve();
+  return worktree.mainFolder(tab.cwd).then((v) => { if (tab.lessonCwd === undefined) { tab.lessonCwd = v; save(); } });
+}
 function ctxLabel(n) { return typeof n === 'number' ? `${Math.round(n / 1000)}k tokens` : 'unknown'; }
 
 // ---------------------------------------------------------------- tabs
@@ -319,6 +325,7 @@ function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null, ru
     ...(run || {}), // model / effort / advisor chosen by the lead (spawn_session)
   };
   if (role === 'lead') state.tabs.unshift(tab); else state.tabs.push(tab);
+  resolveLessonFolder(tab); // started now, so it is known by the time the session starts
   state.board[tab.id] = {
     status: task ? 'working' : 'idle',
     headline: task ? firstLine(task) : (role === 'lead' ? 'Ready. Ask me for anything.' : 'New session, no task yet'),
@@ -380,7 +387,7 @@ function startPty(tab, cols, rows) {
   // the system prompt (with every lesson that applies) goes in a file: no limit from the Windows command line
   const spPath = path.join(SESS_DIR, tab.id, 'system-prompt.md');
   // a git worktree gets its main repo's project lessons too (system prompt, lessons_read); worked out once per tab
-  if (tab.role !== 'lead' && tab.lessonCwd === undefined) { tab.lessonCwd = worktree.mainFolder(tab.cwd); save(); }
+  if (tab.role !== 'lead' && tab.lessonCwd === undefined) { const k = worktree.known(tab.cwd); if (k !== undefined) { tab.lessonCwd = k; save(); } else resolveLessonFolder(tab); }
   fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
   args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
@@ -696,7 +703,7 @@ const T = {
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
   lessons_read: {
-    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). Your system prompt already has every one approved before this session started; call this before a new task in a long session, to see lessons approved since.',
+    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). Your system prompt has the ones approved when this conversation began; call this at the start of each new task to see lessons approved since.',
     inputSchema: { type: 'object', properties: {} },
   },
   running_list: {
@@ -1013,7 +1020,8 @@ async function callTool(tab, name, a = {}) {
       if (!folder) throw new Error('Folder not found: ' + a.folder);
       const run = spawnOptions(a); // checked before any tab is made
       const t = newTab({ cwd: folder, name: a.name, task: a.task, assignedBy: tab.id, run });
-      startPty(t);
+      await resolveLessonFolder(t); // its system prompt gets the main repo's lessons when it is a worktree
+      if (tabById(t.id) === t) startPty(t);
       return `Started session "${t.name}" [id ${t.id}] in ${folder} on ${runTag(t)}. It will post to the board as it works. Check on it with read_session / list_sessions.`;
     }
     case 'send_to_session': {
@@ -1656,7 +1664,7 @@ app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
     port = server.address().port;
     ensureLead();
-    for (const t of state.tabs) updateContext(t, true); // context size on every tab from the start
+    for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); } // context size; worktree lessons
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();
