@@ -420,8 +420,9 @@ function ensureTerm(id) {
     if (e.type !== 'keydown') return true;
     if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && term.hasSelection() && !x.held) {
       const plan = selectionDeletePlan(term);
-      if (plan.stops) { e.preventDefault(); term.clearSelection(); deleteSelected(x, plan); return false; }
-      hq.pasteNote(`select delete: not used, ${e.key} sent as before (${plan.why})`);
+      if (plan.stops) { e.preventDefault(); deleteSelected(x, plan, performance.now()); return false; }
+      // a selection on the input box that HQ can't delete exactly: nothing at all (no Backspace at Claude's cursor)
+      if (!plan.outside) { e.preventDefault(); hq.pasteNote(`select delete: left alone, nothing sent (${plan.why})`); return false; }
     }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'c' && term.hasSelection()) { hq.clipWrite(term.getSelection()); term.clearSelection(); return false; }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { if (term.hasSelection()) hq.clipWrite(term.getSelection()); return false; }
@@ -455,52 +456,70 @@ document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => e.preventDefault());
 
 // Backspace or Delete with text selected by mouse in Claude Code's input box deletes that text, as in any text box.
-// The selection is the terminal's own and Claude never sees it, so HQ moves Claude's cursor there with Left/Right,
-// checking on screen where it really is, and sends one Backspace per character (src/inputbox.js). Anything else
-// (a selection outside the box or over grey text, an emoji in the box, a dialog open) leaves the key as before:
-// one Backspace at Claude's cursor. Each use writes one `select delete` line to hq.log (counts only, no text).
+// The selection is the terminal's own and Claude never sees it, so HQ moves Claude's cursor to the selection's end
+// (Home, then one Right per character drawn before it, in one write), checks on screen that it is exactly there, and
+// sends one Backspace per character in one more write (src/inputbox.js). The cursor is hidden and the highlight stays
+// until Claude has drawn the box without the text, so nothing jumps or flashes. A selection on the box that HQ can't
+// delete exactly (over grey text, an emoji or a chip in the box, a check that fails) does nothing at all; a selection
+// elsewhere (Claude's output, a dialog) leaves the key as before. Each use writes one `select delete` line to hq.log
+// (counts and timings only, no text).
 function selectionDeletePlan(term) {
   const pos = term.getSelectionPosition();
-  if (!pos) return { why: 'no selection' };
+  if (!pos) return { why: 'no selection', outside: true };
+  const base = term.buffer.active.baseY;
+  const sel = { start: { x: pos.start.x, y: pos.start.y - base }, end: { x: pos.end.x, y: pos.end.y - base } };
+  const snap = InputBox.snapOf(term, { cells: true });
+  const box = InputBox.inputBox(snap);
+  if (!box || sel.end.y < box.top || sel.start.y > box.end) return { why: 'selection outside the input box', outside: true };
   // Alt+drag makes a column (rectangle) selection, not a run of text: its mode is private, so unknown = one row only
   const sv = term._core && term._core._selectionService;
   const mode = sv ? sv._activeSelectionMode : undefined;
   if (mode === 3 || (mode === undefined && pos.start.y !== pos.end.y)) return { why: 'column selection' };
-  const base = term.buffer.active.baseY;
-  const sel = { start: { x: pos.start.x, y: pos.start.y - base }, end: { x: pos.end.x, y: pos.end.y - base } };
-  const model = InputBox.boxModel(InputBox.snapOf(term, { cells: true }));
+  const model = InputBox.boxModel(snap);
   if (model.why) return { why: model.why };
   const stops = InputBox.selectionStops(model, sel);
   if (stops.why) return { why: stops.why };
   return { model, stops };
 }
-async function deleteSelected(x, plan) {
-  const { term, id } = x;
+async function deleteSelected(x, plan, keyAt) {
+  const { term, id, el } = x;
   const t0 = performance.now();
   x.held = []; // keys typed meanwhile wait, so they land after the deletion
+  el.classList.add('hq-sel-busy'); // the cursor is hidden while it moves (style.css)
   let sentAt = -1, lastWrite = 0;
   const sub = term.onWriteParsed(() => { lastWrite = performance.now(); });
-  // Claude's screen after the keys sent last: its redraw parsed, then 50 ms without output (a move that changes
-  // nothing draws nothing: 250 ms at most then; 1 s at most in all)
+  // Claude's screen once it has handled the last write: Claude redraws once per write and every write moves the
+  // cursor, so: its redraw parsed, then 15 ms without more output (300 ms at most; a read then shows the old cursor
+  // and the check fails)
+  const waits = []; // ms from each write to the screen read after it, for hq.log
   const read = () => new Promise((res) => {
     const r0 = performance.now();
     const tick = () => {
       const now = performance.now();
-      const drew = lastWrite > sentAt;
-      if (sentAt < 0 || (drew && now - lastWrite >= 50) || (!drew && now - r0 >= 250) || now - r0 >= 1000) res(InputBox.snapOf(term, { cells: true }));
-      else setTimeout(tick, 10);
+      if (sentAt < 0 || (lastWrite > sentAt && now - lastWrite >= 15) || now - r0 >= 300) { if (sentAt >= 0) waits.push(Math.round(now - sentAt)); res(InputBox.snapOf(term, { cells: true })); }
+      else setTimeout(tick, 2);
     };
     tick();
   });
   const send = (k) => { sentAt = performance.now(); hq.input(id, k); };
   let r;
   try { r = await InputBox.deleteSelection({ send, read }, plan.model, plan.stops, { cols: term.cols }); } catch (err) { r = { ok: false, why: 'error: ' + err.message, sent: true }; }
-  sub.dispose();
+  const sentBs = performance.now();
+  // the highlight and the hidden cursor stay until Claude has drawn the box without the text (in the same frame)
+  const done = () => { sub.dispose(); el.classList.remove('hq-sel-busy'); if (r.ok) term.clearSelection(); };
+  if (r.ok) {
+    await new Promise((res) => {
+      const t = setTimeout(() => { s2.dispose(); res(); }, 300);
+      const s2 = term.onWriteParsed(() => { clearTimeout(t); s2.dispose(); res(); });
+    });
+  }
+  done();
+  const gone = performance.now();
   const held = x.held; x.held = null;
   for (const d of held) hq.input(id, d);
-  const ms = Math.round(performance.now() - t0);
-  hq.pasteNote(r.ok ? `select delete: ${r.deleted} character(s) over ${plan.stops.rowsCrossed + 1} row(s) in ${ms} ms`
-    : `select delete: stopped, nothing deleted (${r.why})${r.sent ? ', the cursor was moved' : ''}, ${ms} ms`);
+  const ms = (a, b) => Math.round(b - a);
+  hq.pasteNote(r.ok ? `select delete: ${r.deleted} character(s) over ${plan.stops.rowsCrossed + 1} row(s), ${r.writes} writes (reads after ${waits.join('/')} ms); Backspaces sent ${ms(keyAt, sentBs)} ms after the key, text gone at ${ms(keyAt, gone)} ms`
+    : `select delete: stopped, nothing deleted (${r.why})${r.sent ? ', the cursor was moved' : ''}, ${ms(t0, gone)} ms`);
 }
 
 // Ctrl+V in a Claude terminal.

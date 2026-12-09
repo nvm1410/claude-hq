@@ -31,14 +31,20 @@ function fakeClaude(k, snap, opt = {}) {
   const before = k.name === 'cursor-at-start' || k.name === 'cursor-in-middle-wrapped';
   if (before) at -= (k.name === 'cursor-at-start' ? 16 : 40);
   assert.deepStrictEqual([snap.cursorX, snap.cursorY], walk[at], `${k.name}: the captured cursor is where the walk puts it`);
-  const st = { text, at, backspaces: [], reads: 0, sends: [] };
+  const st = { text, at, backspaces: [], reads: 0, sends: [], unmoved: 0, shown: null, sentSinceRead: false };
+  // Home: to the first character of the cursor's row, as Claude Code 2.1.337 does; a space drawn at a row's start
+  // (the next position is drawn there too) belongs to the row above
+  const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+  const rowOf = (u) => (walk[u][0] === 2 && same(walk[u], walk[u + 1]) ? walk[u][1] - 1 : walk[u][1]);
+  const home = (u) => { let v = u; while (v > 0 && rowOf(v - 1) === rowOf(u)) v--; return v; };
   st.io = {
     send(keys) {
-      st.sends.push(keys);
+      st.sends.push(keys); st.sentSinceRead = true;
       let rest = keys;
       while (rest.length) {
         if (rest.startsWith('\x1b[D')) { st.at = Math.max(0, st.at - 1); rest = rest.slice(3); }
         else if (rest.startsWith('\x1b[C')) { st.at = Math.min(st.text.length, st.at + 1); rest = rest.slice(3); }
+        else if (rest.startsWith('\x1b[H')) { st.at = home(st.at); rest = rest.slice(3); }
         else if (rest[0] === '\x7f') { st.backspaces.push(st.at); if (st.at > 0) { st.text.splice(st.at - 1, 1); st.at--; } rest = rest.slice(1); }
         else throw new Error('unexpected key ' + JSON.stringify(rest));
       }
@@ -50,6 +56,9 @@ function fakeClaude(k, snap, opt = {}) {
       // after a Backspace the screen would be redrawn; the driver never reads then
       const p = opt.cursor ? opt.cursor(st.at, walk) : walk[st.at];
       s.cursorX = p[0]; s.cursorY = p[1];
+      // Claude draws nothing when a write changes nothing: the driver must never depend on such a read
+      if (st.sentSinceRead && same(st.shown, p)) st.unmoved++;
+      st.shown = p; st.sentSinceRead = false;
       return s;
     },
   };
@@ -72,6 +81,9 @@ for (const k of FX.cases) {
     assert.ok(r.ok, `${k.name}: ${r.why}`);
     assert.strictEqual(st.text.join(''), k.raw, `${k.name}: the box's text after the delete`);
     assert.strictEqual(r.deleted, k.live.deleted, `${k.name}: as many Backspaces as live`);
+    assert.strictEqual(st.unmoved, 0, `${k.name}: every write moved the cursor, so every read saw it processed`);
+    // one row, cursor on that row: one write of moves, one of Backspaces
+    if (stops.start.y === stops.end.y && snap.cursorY === stops.end.y) assert.ok(r.writes <= 2 + (stops.end.x === snap.cursorX ? 1 : 0), `${k.name}: ${r.writes} writes`);
     // every Backspace went in one batch, after every move
     const last = st.sends[st.sends.length - 1];
     assert.match(last, /^\x7f+$/);
@@ -119,7 +131,8 @@ const shiftedAfter = (from, row) => (at, walk) => (at > from && (row == null || 
 test('a cursor drawn a column off its character stops it before any Backspace (start, end, last row)', async () => {
   const one = FX.cases.find((c) => c.name === 'single-line'); // "quick " selected: characters 4..9
   const three = FX.cases.find((c) => c.name === 'three-rows'); // ends on the third row
-  for (const [k, cursor] of [[one, shiftedAfter(2)], [one, shiftedAfter(6)], [three, shiftedAfter(115, three.sel.end.y)]]) {
+  for (const [k, cursor] of [[one, shiftedAfter(2)], [one, shiftedAfter(6)], [three, shiftedAfter(115, three.sel.end.y)],
+    [three, shiftedAfter(10, three.sel.start.y)]]) { // on the end's row; on the start's row
     const snap = await screenAt(k);
     const model = IB.boxModel(snap);
     const st = fakeClaude(k, snap, { cursor });
@@ -129,7 +142,25 @@ test('a cursor drawn a column off its character stops it before any Backspace (s
   }
 });
 
-test('an ambiguous row start is checked with one Right and one Left', async () => {
+test('over several rows: a cut word (the guess overshoots and comes back), a start near the text start (no guess)', async () => {
+  const lw = FX.cases.find((c) => c.name === 'long-word-row-start'); // 78 letters, cut after 56: the break hides nothing
+  const three = FX.cases.find((c) => c.name === 'three-rows');
+  for (const [k, sel, from, to] of [
+    [lw, { start: { x: 50, y: lw.sel.start.y - 1 }, end: { x: 6, y: lw.sel.start.y } }, 48, 60],
+    [three, { start: { x: 3, y: three.sel.start.y }, end: { x: 8, y: three.sel.start.y + 2 } }, 1, 118]]) {
+    const snap = await screenAt(k);
+    const model = IB.boxModel(snap);
+    const stops = IB.selectionStops(model, sel);
+    const st = fakeClaude(k, snap);
+    const r = await IB.deleteSelection(st.io, model, stops, { cols: FX.cols });
+    assert.ok(r.ok, `${k.name}: ${r.why}`);
+    const text = chars(k.text);
+    assert.strictEqual(st.text.join(''), [...text.slice(0, from), ...text.slice(to)].join(''), k.name);
+    assert.strictEqual(st.unmoved, 0);
+  }
+});
+
+test('a cursor starting on a space drawn at a row start (it belongs to the row above) still lands exactly', async () => {
   // spaces at a wrap that do not fit are drawn on the next row's first cell: two positions show the same place
   const k = FX.cases.find((c) => c.name === 'spaces-at-wrap');
   const dup = k.walk.filter((p, i) => k.walk.findIndex((q) => q[0] === p[0] && q[1] === p[1]) !== i);

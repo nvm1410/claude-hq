@@ -200,88 +200,88 @@
     for (let y = t.y + 1; y < c.y; y++) n += len(y);
     return -(n + Math.max(0, len(t.y) - it));
   }
-  // a stop at the start of a row below the first can be shown for more than one character (spaces at a wrap that do
-  // not fit are drawn there): reaching it is checked by one Right and one Left
-  const ambiguous = (model, p) => p.x === TEXT_X && p.y > model.top;
-
-  const LEFT = '\x1b[D', RIGHT = '\x1b[C', BACKSPACE = '\x7f';
-  // Delete the selected stops. io: send(keys), read() -> Promise<snapshot with cells> after Claude has redrawn.
-  // Resolves to { ok: true, deleted } or { ok: false, why, sent } (sent: whether any key went to Claude; only cursor
-  // moves are ever sent before every check has passed).
+  const LEFT = '\x1b[D', RIGHT = '\x1b[C', HOME = '\x1b[H', BACKSPACE = '\x7f';
+  // Delete the selected stops. io: send(keys) (one pty write), read() -> Promise<snapshot with cells> once Claude has
+  // redrawn after the last send. Resolves to { ok: true, deleted, writes } or { ok: false, why, sent } (sent: whether
+  // any key went to Claude; only cursor moves are ever sent before every check has passed).
+  // Claude Code handles a whole write of keys before it redraws once, and draws nothing when nothing changed, so every
+  // write here is chosen to move the cursor: a read then shows the cursor after the whole write, never a stale one.
+  // Home goes to the first character drawn on the cursor's row (from a space drawn at a row's start that belongs to
+  // the row above, to that row's start); Right then moves one character drawn per press. So "Home + one Right per
+  // character drawn before the selection's end" puts the cursor exactly on the end, and seeing it there proves every
+  // character before it on the row is where it is drawn (a character drawn narrower than Claude counts it, as with an
+  // emoji, would leave the cursor a column off). A selection on one row then takes as many Backspaces as characters
+  // drawn in it. Over several rows a break may hide characters (the space at a wrap, a line break, or none for a cut
+  // word), so the Lefts from the end back to the start are counted, and "Home + Right per character drawn before the
+  // start + that count", in one write, must land exactly on the end again.
   async function deleteSelection(io, model, stops, opt) {
-    const maxRounds = (opt && opt.maxRounds) || 12;
-    let net = 0, sent = false;
+    const maxRounds = (opt && opt.maxRounds) || 8;
+    let sent = false, writes = 0;
     const fail = (why) => ({ ok: false, why, sent });
-    const press = (n) => { if (!n) return; io.send((n > 0 ? RIGHT : LEFT).repeat(Math.abs(n))); net += n; sent = true; };
+    const send = (keys) => { io.send(keys); sent = true; writes++; };
+    const arrows = (n) => (n > 0 ? RIGHT : LEFT).repeat(Math.abs(n));
     const here = (s) => ({ x: s.cursorX, y: s.cursorY });
     const same = (p, q) => p.x === q.x && p.y === q.y;
     const unchanged = (s) => { const m = boxModel(s); return !m.why && m.top === model.top && m.sig === model.sig; };
-    // move the cursor to stop t; forward: only Right presses may be needed (counting from the start)
-    async function goTo(t, forward) {
-      for (let round = 0; round < maxRounds; round++) {
-        const s = await io.read();
-        if (!unchanged(s)) return 'the box changed';
-        const c = here(s);
-        if (same(c, t)) {
-          if (!ambiguous(model, t)) return null;
-          const cell = model.rows[t.y].cells[0];
-          if (!cell) return 'an empty row at the selection edge';
-          press(1);
-          const s2 = await io.read();
-          if (!unchanged(s2)) return 'the box changed';
-          const c2 = here(s2);
-          if (same(c2, { x: cell.x + cell.w, y: t.y })) {
-            press(-1);
-            const s3 = await io.read();
-            if (!unchanged(s3)) return 'the box changed';
-            return same(here(s3), t) ? null : 'the cursor did not come back';
-          }
-          if (same(c2, t)) continue; // it was on a space drawn there; now one further, check again
-          return 'the cursor jumped';
-        }
-        let n = pressesTo(model, c, t);
-        if (n == null) return 'the cursor is not on a character';
-        if (n === 0) n = (c.y < t.y || (c.y === t.y && c.x < t.x)) ? 1 : -1;
-        if (forward && n < 0) return 'the cursor went past the end';
-        press(n);
-      }
-      return 'the cursor did not get there';
-    }
-    // A character Claude counts wider than the terminal draws it (as with emoji) shifts Claude's cursor right of its
-    // character for the rest of that row, and the cursor would "reach" a stop one character early. So the Right
-    // presses from the row's start to each end of the selection must equal the characters drawn there.
+    const at = (p) => `(${p.x},${p.y})`;
     const before = (p) => model.rows[p.y].cells.filter((c) => c.x < p.x).length;
-    const rowStart = (p) => ({ x: TEXT_X, y: p.y });
-    let why;
-    if (before(stops.start)) {
-      why = await goTo(rowStart(stops.start), false);
-      if (why) return fail('start of row: ' + why);
-      net = 0;
+    const { start, end } = stops;
+    let cur;
+    const look = async () => { const s = await io.read(); if (!unchanged(s)) return null; cur = here(s); return cur; };
+    if (!(await look())) return fail('the box changed');
+    if (!model.rows[end.y].cells.length) return fail('an empty row at the selection edge');
+    // 1. onto the end's row (the cursor is usually there already: at the end of the text)
+    for (let round = 0; cur.y !== end.y; round++) {
+      if (round >= maxRounds) return fail('the cursor did not get to the row');
+      let n = pressesTo(model, cur, end);
+      if (n == null) return fail('the cursor is not on a character');
+      if (n === 0) n = cur.y < end.y ? 1 : -1;
+      send(arrows(n));
+      if (!(await look())) return fail('the box changed');
     }
-    why = await goTo(stops.start, before(stops.start) > 0);
-    if (why) return fail('start: ' + why);
-    if (before(stops.start) && net !== before(stops.start)) return fail(`start: ${net} characters to it, ${before(stops.start)} drawn`);
-    net = 0;
-    why = await goTo(stops.end, true);
-    if (why) return fail('end: ' + why);
-    const count = net;
-    if (stops.end.y > stops.start.y && before(stops.end)) {
-      why = await goTo(rowStart(stops.end), false);
-      if (why) return fail('start of the last row: ' + why);
-      if (count - net !== before(stops.end)) return fail(`end: ${count - net} characters to it, ${before(stops.end)} drawn`);
-      why = await goTo(stops.end, true);
-      if (why) return fail('end, again: ' + why);
-      if (net !== count) return fail('end: not the same way back');
+    // 2. the end: Home, then one Right per character drawn before it
+    const k = before(end);
+    const lead = cur.x === TEXT_X && cur.y > model.top ? RIGHT : ''; // off a space at the row's start that belongs above
+    if (!same(cur, end)) send(lead + HOME + arrows(k));
+    else if (k) { send(HOME); if (!(await look())) return fail('the box changed'); if (!same(cur, { x: TEXT_X, y: end.y })) return fail(`row start: the cursor is at ${at(cur)}`); send(arrows(k)); }
+    else { send(RIGHT); if (!(await look())) return fail('the box changed'); send(HOME); } // already on the row's first character
+    if (!(await look())) return fail('the box changed');
+    if (!same(cur, end)) return fail(`end: the cursor is at ${at(cur)}, not ${at(end)}`);
+    let count = stops.cells;
+    if (start.y !== end.y) {
+      // 3. back to the start, counting the Lefts. Most breaks hide one character (a wrap's space, a line break), so one
+      // per break is guessed; a cut word hides none, and the cursor may then go a little past the start and come back.
+      // A Left that does nothing at the text's very start would spoil the count, so the guess is only made when more
+      // characters are drawn before the start than there are breaks; otherwise the Lefts never pass the start.
+      let drawnBefore = before(start);
+      for (let y = model.top; y < start.y; y++) drawnBefore += model.rows[y].cells.length;
+      // (a start at a row's start is only reached from the right: coming back from the left, a space drawn there that
+      // belongs to the row above would look the same)
+      const guess = drawnBefore > stops.rowsCrossed && !(start.x === TEXT_X && start.y > model.top);
+      let lefts = 0, n = -(stops.cells + (guess ? stops.rowsCrossed : 0));
+      for (let round = 0; ; round++) {
+        if (round >= maxRounds) return fail('the cursor did not get back to the start');
+        if (n === 0) n = -1;
+        if (n > 0 && !guess) return fail('the cursor went past the start');
+        send(arrows(n)); lefts -= n;
+        if (!(await look())) return fail('the box changed');
+        if (same(cur, start)) break;
+        n = pressesTo(model, cur, start);
+        if (n == null) return fail('the cursor is not on a character');
+      }
+      count = lefts;
+      const cols = (opt && opt.cols) || 500;
+      if (count < stops.cells || count > stops.cells + stops.rowsCrossed * cols) return fail(`counted ${count} characters for ${stops.cells} drawn`);
+      // 4. back to the end from the start's row start: Home, one Right per character drawn before the start, then the
+      // count. Landing exactly on the end proves the start's row is drawn where Claude counts it and the count is right
+      send(HOME + arrows(before(start) + count));
+      if (!(await look())) return fail('the box changed');
+      if (!same(cur, end)) return fail(`end, again: the cursor is at ${at(cur)}, not ${at(end)}`);
     }
-    if (count < stops.cells) return fail(`counted ${count} characters, but ${stops.cells} are drawn`);
-    const cols = (opt && opt.cols) || 500;
-    if (count > stops.cells + stops.rowsCrossed * cols) return fail(`counted ${count} characters for ${stops.cells} drawn`);
-    const s = await io.read();
-    if (!unchanged(s) || !same(here(s), stops.end)) return fail('moved before deleting');
-    io.send(BACKSPACE.repeat(count));
-    return { ok: true, deleted: count };
+    send(BACKSPACE.repeat(count));
+    return { ok: true, deleted: count, writes };
   }
 
   return { snapOf, inputBox, inputText, working, atEmptyPrompt, promptHoldsText, showsMessage,
-    boxModel, selectionStops, pressesTo, deleteSelection, keys: { LEFT, RIGHT, BACKSPACE } };
+    boxModel, selectionStops, pressesTo, deleteSelection, keys: { LEFT, RIGHT, HOME, BACKSPACE } };
 }));
