@@ -46,7 +46,7 @@ let selected = null;
   await renderTree();
   render();
   hq.onState((s) => { S = s; try { render(); } catch (e) { (window.__errs = window.__errs || []).push(String(e.stack)); } });
-  hq.onData((id, d) => ensureTerm(id).term.write(d));
+  hq.onData((id, d) => { if (closedTerms.has(id) && !S.tabs.some((t) => t.id === id)) return; ensureTerm(id).term.write(d); });
   // the Team Lead switched conversation: start its terminal afresh
   hq.onPtyReset((id) => { const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); } lastActive = null; render(); });
   setInterval(renderBoard, 30000);
@@ -218,6 +218,7 @@ async function children(dir, force) {
 }
 let treeGen = 0;
 async function renderTree() {
+  treeKey = treeSig();
   const gen = ++treeGen;
   const tree = $('#tree');
   const frag = document.createDocumentFragment();
@@ -252,9 +253,7 @@ tree.addEventListener('click', async (e) => {
   const p = row.dataset.path;
   if (row.dataset.dir) {
     selected = p;
-    {
-      if (expanded.has(p)) expanded.delete(p); else { expanded.add(p); await children(p, true); }
-    }
+    if (expanded.has(p)) expanded.delete(p); else { expanded.add(p); await children(p, true); }
     hq.setUi({ expanded: [...expanded], selected });
     renderTree();
   }
@@ -291,7 +290,7 @@ tree.addEventListener('contextmenu', (e) => {
     }
     items.push(null);
   }
-  items.push([isDir ? 'Open in Explorer' : 'Open', () => isDir ? hq.openPath(p) : hq.openPath(p)]);
+  items.push([isDir ? 'Open in Explorer' : 'Open', () => hq.openPath(p)]);
   items.push(['Reveal in Explorer', () => hq.reveal(p)]);
   items.push(['Copy path', () => hq.clipWrite(p)]);
   if (isDir) items.push(['Refresh', async () => { await children(p, true); renderTree(); }]);
@@ -566,10 +565,15 @@ function cycle(d) {
   const id = ids[(i + d + ids.length) % ids.length];
   if (id) { hq.activate(id); setTimeout(() => focusTerm(id), 30); }
 }
-function closeTab(id) {
+const closedTerms = new Set(); // ids of tabs closed here: their late terminal output is dropped
+async function closeTab(id) {
   const t = S.tabs.find((x) => x.id === id); if (!t) return;
-  if (['working', 'needs_approval', 'starting'].includes(t.live) && !confirm(`"${t.name}" is still running. Close it?`)) return;
+  if (['working', 'needs_approval', 'starting'].includes(t.live)) {
+    const ok = await modal(`Close "${t.name}"?`, 'It is still running: closing it stops that work. The conversation is kept and can be reopened from the folder tree.', ['Close it', 'Cancel']);
+    if (ok !== 0 || !S.tabs.some((x) => x.id === id)) return;
+  }
   hq.closeTab(id);
+  closedTerms.add(id);
   const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   if (lastActive === id) lastActive = null; // a reopened tab (the Team Lead keeps its id) must be started again
 }
@@ -578,13 +582,20 @@ function closeTab(id) {
 let lastActive = null;
 let notesTouched = 0; // when the manager last typed or clicked in the side panel (a note, a lesson, a Running form)
 for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () => { notesTouched = Date.now(); }, true);
+// what the tab strip, the folder tree and the board show: a state push that changes none of it (most hook events)
+// rebuilds nothing, so a click or double-click never lands on a replaced element
+let tabsKey = '', treeKey = '', boardKey = '';
+const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd, t.sessionId]), S.activeTabId, S.closedLead, S.prevLeads]);
+const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
+const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.cwd]), S.board, S.activeTabId, S.closedWorkers,
+  (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
 function render() {
   applyLayout();
-  renderTabs();
+  if (tabsSig() !== tabsKey) renderTabs();
   renderRemote();
   actBadges();
-  for (const t of S.tabs) ensureTerm(t.id);
-  for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); }
+  for (const t of S.tabs) { ensureTerm(t.id); closedTerms.delete(t.id); }
+  for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); closedTerms.add(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
   if (window.Notes) Notes.refresh();
   renderSection(); // Playbook / Running, if on screen
@@ -607,8 +618,8 @@ function render() {
     }
   }
   updateInfo();
-  renderBoard();
-  renderTree();
+  if (boardSig() !== boardKey) renderBoard();
+  if (treeSig() !== treeKey) renderTree();
 }
 function updateInfo() {
   $('#notesInfo').textContent = window.Notes ? Notes.info() : '';
@@ -667,20 +678,26 @@ function renderRemote() {
 }
 
 let dragTab = null, revealedTab = null;
+const CTX_BIG = 150000; // above this a tab's context size is highlighted
 function renderTabs() {
   const bar = tabStrip($('#tabs'));
   const editing = bar.querySelector('input');
   if (editing) return;
+  tabsKey = tabsSig();
   const keep = bar.scrollLeft;
   bar.replaceChildren();
   for (const t of S.tabs) {
     const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : ''));
-    el.title = `${t.name}\n${t.cwd}\n${liveText(t.live)}`;
+    const big = typeof t.ctx === 'number' && t.ctx > CTX_BIG;
+    el.title = `${t.name}\n${t.cwd}\n${liveText(t.live)}\nRuns on: ${t.run || 'default model'}` +
+      (typeof t.ctx === 'number' ? `\nContext: ${Math.round(t.ctx / 1000)}k tokens` + (big ? ' (large: /compact or a fresh session would make each step cheaper)' : '') : '');
     const dot = h('span', 'dot ' + t.live);
     const nm = h('span', 'nm', t.name);
     const x = h('button', 'x', '✕'); x.title = 'Close (Ctrl+Shift+W)';
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.id); };
-    el.append(dot, nm, x);
+    el.append(dot, nm);
+    if (typeof t.ctx === 'number') el.append(h('span', 'ctx' + (big ? ' big' : ''), Math.round(t.ctx / 1000) + 'k'));
+    el.append(x);
     el.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     el.onauxclick = (e) => { if (e.button === 1) closeTab(t.id); };
     el.ondblclick = () => renameTab(el, t);
@@ -736,7 +753,8 @@ function renameTab(el, t) {
   const inp = h('input'); inp.value = t.name;
   nm.replaceWith(inp); inp.focus(); inp.select();
   revealIn($('#tabs'), el); // the input is wider than the name: keep the whole tab in view
-  const done = (ok) => { if (ok && inp.value.trim()) hq.rename(t.id, inp.value); inp.remove(); renderTabs(); };
+  let finished = false; // Enter or Escape removes the input, which fires blur: finish only once
+  const done = (ok) => { if (finished) return; finished = true; if (ok && inp.value.trim()) hq.rename(t.id, inp.value); inp.remove(); renderTabs(); };
   inp.onkeydown = (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); e.stopPropagation(); };
   inp.onblur = () => done(true);
   inp.onclick = (e) => e.stopPropagation();
@@ -790,8 +808,9 @@ function renderBoard() {
   if (!S) return;
   // don't rebuild the cards while the manager is typing feedback in one of them
   const ae = document.activeElement;
-  if (ae && ae.closest && ae.closest('#cards .fb')) { boardDirty = true; return; }
+  if (ae && ae.closest && ae.closest('#cards .fb')) { boardDirty = true; boardKey = ''; return; }
   boardDirty = false;
+  boardKey = boardSig();
   // the Team Lead decides most proposals; the ones it flagged are the manager's to decide
   const lpAll = (S.lessons || []).filter((l) => l.status === 'proposed'), lf = lpAll.filter((l) => l.flagged).length, lp = lpAll.length;
   const pl = $('#pbLink');
@@ -892,6 +911,7 @@ function renderBoard() {
       if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum', 'Last card: ' + c.headline));
       const meta = h('div', 'meta');
       meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
+      if (x.run) meta.append(h('span', null, `ran on ${x.run}${typeof x.ctx === 'number' ? ` · ${Math.round(x.ctx / 1000)}k context` : ''}`));
       const ro = h('a', null, 'reopen'); ro.title = 'Open the tab again and resume its conversation';
       ro.onclick = (e) => { e.stopPropagation(); hq.reopenClosed(x.id); };
       const cl = h('a', null, 'clear'); cl.title = 'Remove this card from the board (the conversation is kept: right-click its folder > Reopen closed session)';

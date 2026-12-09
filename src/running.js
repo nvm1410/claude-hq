@@ -137,14 +137,26 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     }
     return L.join('\n');
   }
+  // one line per piece: what the Team Lead and workers need to find one (details with id or detail: true)
+  function brief(x) {
+    const when = x.short || x.schedule || '';
+    return `- [${x.id}] ${x.name} — ${x.status}${when ? ' — ' + oneLine(when, 40) : ''}${x.project ? ' (' + path.basename(String(x.project).replace(/[\\/]+$/, '')) + ')' : ''}`;
+  }
+  function oneLine(v, n) { const t = String(v).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
   function listText(a = {}) {
+    if (a.id) {
+      const x = byId(String(a.id).trim());
+      return x ? text(x, true) : 'No running piece has id ' + a.id + '. Use running_list.';
+    }
     let list = data.pieces;
     if (a.status) list = list.filter(x => x.status === a.status);
     if (a.project) { const f = low(a.project); list = list.filter(x => low(x.project).includes(f)); }
     if (a.query) { const q = low(a.query); list = list.filter(x => [x.name, x.where, x.notes, x.kind, x.project].some(v => low(v).includes(q))); }
     if (!list.length) return data.pieces.length ? 'No running piece matches.' : 'The Running register is empty.';
     const counts = STATUSES.map(s => [s, data.pieces.filter(x => x.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
-    return `Running register (${data.pieces.length} pieces: ${counts}). Ids in [brackets]; pass id to running_upsert to update one.\n\n` + sorted(list).map(x => text(x, true)).join('\n\n');
+    const head = `Running register (${data.pieces.length} pieces: ${counts}). Ids in [brackets]; pass id to running_upsert to update one.`;
+    if (a.detail === true) return head + '\n\n' + sorted(list).map(x => text(x, true)).join('\n\n');
+    return head + ' One line each (status — when — project); running_list with id (or detail: true) has where, cost, check and stop.\n' + sorted(list).map(brief).join('\n');
   }
 
   function snapshot() { return data.pieces; }

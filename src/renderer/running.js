@@ -45,9 +45,19 @@
   const open = new Set();      // pieces whose details are shown
   const hist = new Set();      // pieces whose history is shown
   let showEnded = false, lastBox = null, dirty = false, lastSig = '';
+  // what the manager typed in the open form (or the "why" box), kept across re-renders until Save or Cancel
+  let draft = null;            // { key: editing id or 'why:<id>', values: { field: value } }
+  let focusForm = null;        // the form to focus once, right after it was opened
+  function keepDraft(box) {
+    const f = box && box.querySelector('.rform, .rwhy'); if (!f) return;
+    // only a form that is still open: Save / Cancel re-render with the old form still on screen
+    if (f.dataset.form !== String(editing) && !(statusFor && f.dataset.form === 'why:' + statusFor.id)) return;
+    const values = {}; for (const i of f.querySelectorAll('[data-k]')) values[i.dataset.k] = i.value;
+    draft = { key: f.dataset.form, values };
+  }
+  const draftFor = (key) => (draft && draft.key === key ? draft.values : null);
 
   const all = () => (S && S.running) || [];
-  const runningCount = () => all().filter((p) => p.status === 'running').length;
   const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 
   function folders(cur) {
@@ -62,10 +72,12 @@
   function form(p) {
     const f = el('div', 'rform');
     const isNew = !p; p = p || { kind: 'other', status: 'running' };
+    const key = isNew ? 'new' : p.id; f.dataset.form = key;
+    const d = draftFor(key) || {};
     const inputs = {};
     const row = (label, node, wide) => { const r = el('label', 'rrow' + (wide ? ' wide' : '')); r.append(el('span', null, label), node); f.append(r); return node; };
-    const text = (k, ph, area) => { const i = el(area ? 'textarea' : 'input'); if (area) i.rows = 2; i.value = p[k] || ''; i.placeholder = ph || ''; inputs[k] = i; return i; };
-    const sel = (k, opts) => { const s = el('select'); for (const o of opts) s.append(new Option(LABEL[o] || o, o)); s.value = p[k] || opts[0]; inputs[k] = s; return s; };
+    const text = (k, ph, area) => { const i = el(area ? 'textarea' : 'input'); if (area) i.rows = 2; i.value = d[k] ?? p[k] ?? ''; i.placeholder = ph || ''; i.dataset.k = k; inputs[k] = i; return i; };
+    const sel = (k, opts) => { const s = el('select'); for (const o of opts) s.append(new Option(LABEL[o] || o, o)); s.value = d[k] || p[k] || opts[0]; s.dataset.k = k; inputs[k] = s; return s; };
     row('Name', text('name', 'e.g. Price report morning run'), true);
     row('Kind', sel('kind', KINDS));
     row('Status', sel('status', STATUSES));
@@ -80,9 +92,9 @@
     row('How to pause / stop', text('stop', '', true), true);
     row('Notes', text('notes', '', true), true);
     const why = row(isNew ? 'Why (optional)' : 'Reason for the change (optional)', text('reason', isNew ? 'what it is for' : 'e.g. paused: costs too much'), true);
-    why.value = '';
+    why.value = d.reason || '';
     const act = el('div', 'lact');
-    const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { editing = null; rerender(true); };
+    const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { draft = null; editing = null; rerender(true); };
     const save = el('button', 'primary', isNew ? 'Add' : 'Save');
     save.onclick = async () => {
       const out = {}; for (const [k, i] of Object.entries(inputs)) out[k] = i.value;
@@ -90,13 +102,13 @@
       if (!isNew) out.id = p.id;
       const r = await hq.runningUpsert(out);
       if (!r.ok) { toast(r.error); return; }
-      editing = null; open.add(r.id); rerender(true);
+      draft = null; editing = null; open.add(r.id); rerender(true);
       toast(isNew ? 'Added to Running.' : 'Saved.');
     };
     f.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel.click(); } if (e.key === 'Enter' && e.ctrlKey) save.click(); };
     act.append(el('span', 'grow'), cancel, save);
     f.append(act);
-    setTimeout(() => inputs.name.focus(), 0);
+    if (focusForm === key) { focusForm = null; setTimeout(() => inputs.name.focus(), 0); }
     return f;
   }
 
@@ -116,35 +128,34 @@
     if (!isOpen) return c;
     const sub = el('div', 'rsub');
     sub.append(el('span', null, p.kind || 'other'));
-    if (sub.childNodes.length) c.append(sub);
-    {
-      const d = el('div', 'rdet');
-      const line = (k, v) => { if (!v) return; const r = el('div', 'rline'); r.append(el('span', 'rk', k), el('span', 'rv', v)); d.append(r); };
-      line('Project', p.project); line('Where', p.where); line('Schedule', p.schedule); line('Cost', p.cost);
-      line('Check', p.check); line('Pause / stop', p.stop); line('Notes', p.notes);
-      line('Updated', `${when(p.updatedAt)} by ${p.updatedBy}` + (p.createdBy ? ` · added by ${p.createdBy}` : ''));
-      c.append(d);
-    }
+    c.append(sub);
+    const det = el('div', 'rdet');
+    const line = (k, v) => { if (!v) return; const r = el('div', 'rline'); r.append(el('span', 'rk', k), el('span', 'rv', v)); det.append(r); };
+    line('Project', p.project); line('Where', p.where); line('Schedule', p.schedule); line('Cost', p.cost);
+    line('Check', p.check); line('Pause / stop', p.stop); line('Notes', p.notes);
+    line('Updated', `${when(p.updatedAt)} by ${p.updatedBy}` + (p.createdBy ? ` · added by ${p.createdBy}` : ''));
+    c.append(det);
     // status change: pick a status, then say why (optional for the manager)
     if (statusFor && statusFor.id === p.id) {
-      const box = el('div', 'rwhy');
+      const box = el('div', 'rwhy'); box.dataset.form = 'why:' + p.id;
       const inp = el('input'); inp.placeholder = `Why ${LABEL[statusFor.to].toLowerCase()}? (optional, kept in the history)`;
+      inp.dataset.k = 'reason'; inp.value = (draftFor('why:' + p.id) || {}).reason || '';
       const ok = el('button', 'primary', 'Set ' + LABEL[statusFor.to]);
       const no = el('button', null, 'Cancel');
-      ok.onclick = async () => { const to = statusFor.to; statusFor = null; const r = await hq.runningUpsert({ id: p.id, status: to, reason: inp.value }); if (!r.ok) toast(r.error); rerender(true); };
-      no.onclick = () => { statusFor = null; rerender(true); };
+      ok.onclick = async () => { const to = statusFor.to; statusFor = null; draft = null; const r = await hq.runningUpsert({ id: p.id, status: to, reason: inp.value }); if (!r.ok) toast(r.error); rerender(true); };
+      no.onclick = () => { statusFor = null; draft = null; rerender(true); };
       inp.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') { e.stopPropagation(); no.click(); } };
       box.append(inp, ok, no); c.append(box);
-      setTimeout(() => inp.focus(), 0);
+      if (focusForm === 'why:' + p.id) { focusForm = null; setTimeout(() => inp.focus(), 0); }
     }
     const act = el('div', 'lact');
     const B = (label, fn, cls, title) => { const b = el('button', cls || null, label); b.onclick = fn; if (title) b.title = title; act.append(b); return b; };
     const st = el('select', 'rsel'); st.title = 'Change the status';
     st.append(new Option('Set status…', ''));
     for (const s of STATUSES) if (s !== p.status) st.append(new Option(LABEL[s], s));
-    st.onchange = () => { if (st.value) { statusFor = { id: p.id, to: st.value }; editing = null; rerender(true); } };
+    st.onchange = () => { if (st.value) { statusFor = { id: p.id, to: st.value }; focusForm = 'why:' + p.id; draft = null; editing = null; rerender(true); } };
     act.append(st);
-    B('Edit', () => { editing = p.id; statusFor = null; rerender(true); });
+    B('Edit', () => { editing = p.id; focusForm = p.id; draft = null; statusFor = null; rerender(true); });
     B(`History (${(p.history || []).length})`, () => { if (hist.has(p.id)) hist.delete(p.id); else hist.add(p.id); rerender(true); });
     B('Ask Team Lead to check', () => { hq.runningAsk(p.id); toast('Asked the Team Lead to check it (read-only) and update the entry.'); }, null, 'The Team Lead checks the real state without changing anything, and updates this entry');
     act.append(el('span', 'grow'));
@@ -187,7 +198,7 @@
     const info = el('span', 'linfo', 'ⓘ');
     info.title = 'Everything that keeps running on its own outside a chat: cloud routines, scheduled functions, cron and Windows tasks, servers, bots, paid services and funded wallets. Sessions record what they set up, pause, stop or cancel (running_upsert); you can edit it here too.\n\nStored in running.json next to the app\'s state. Deleting an entry never stops the piece itself.\n\nClick a piece to see where it runs, how to check it and how to stop it.';
     top.append(info, el('span', 'grow'));
-    const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; statusFor = null; rerender(true); };
+    const add = el('button', 'primary', '+ Add'); add.onclick = () => { editing = 'new'; focusForm = 'new'; draft = null; statusFor = null; rerender(true); };
     const askAll = el('button', null, 'Ask Team Lead to check all');
     askAll.title = 'The Team Lead checks every piece read-only and updates the list';
     askAll.onclick = () => { hq.runningAsk(null); toast('Asked the Team Lead to check every piece (read-only) and update the list.'); };
@@ -219,6 +230,7 @@
     const box = lastBox; if (!box) return;
     // bypass the "editing" guard when the form itself asked for the re-render
     const e = editing, s = statusFor;
+    keepDraft(box); // a re-render for another reason (a click elsewhere in the list) keeps what was typed
     if (box.querySelector('.rform, .rwhy') && (e || s)) { box.replaceChildren(); }
     render(box);
   }
@@ -231,5 +243,4 @@
   }, 0));
 
   registerSection('running', { render, box: document.querySelector('#runView') });
-  window.Running = { count: runningCount };
 })();

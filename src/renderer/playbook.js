@@ -6,6 +6,24 @@
   const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
   const SRC = { 'manager-up': '👍 your feedback', 'manager-down': '👎 your feedback', manager: 'you', 'self-review': 'worker self-review', 'lead-review': 'Team Lead review' };
   let editing = null, confirmId = null, lastBox = null, adding = false;
+  // what the manager typed in an open edit / add form, kept across re-renders until Save or Cancel
+  const drafts = new Map(); // 'edit:<id>' | 'add' -> { title, text, scope }
+  let focusForm = null;     // the form to focus once, right after it was opened
+  function keepDrafts(box) {
+    for (const f of box.querySelectorAll('[data-form]')) {
+      // only a form that is still open: Save / Cancel re-render with the old form still on screen
+      if (f.dataset.form !== 'edit:' + editing && !(f.dataset.form === 'add' && adding)) continue;
+      const g = (sel) => { const x = f.querySelector(sel); return x ? x.value : undefined; };
+      drafts.set(f.dataset.form, { title: g('.ltitlein'), text: g('textarea'), scope: g('select.lscope') });
+    }
+  }
+  const useDraft = (key, node, field) => { const d = drafts.get(key); if (d && d[field] !== undefined) node.value = d[field]; };
+  // Reject and Retire delete a lesson: ask first
+  async function confirmDelete(l, status) {
+    const what = status === 'rejected' ? 'Reject' : 'Retire';
+    const ok = await modal(`${what} this lesson?`, `"${titleOf(l)}" is deleted from the Playbook and cannot be restored.`, [what + ' (delete)', 'Cancel']);
+    if (ok === 0) decide(l.id, status, status === 'retired' ? 'Retired: the lesson is deleted.' : null);
+  }
   const open = new Set(); // lessons the manager unfolded; every lesson starts as one line
   // a lesson's short title: its own (sessions give one since 0.7.0), else its first words
   const titleOf = (l) => l.title || shortTitle(l.text);
@@ -23,7 +41,7 @@
     if (r && r.ok === false) toast(r.error || 'That did not work.');
     else if (done) toast(done);
   }
-  const KEPT = 'Approved. New sessions and briefs will include it.';
+  const KEPT = 'Approved. New sessions will have it in their instructions.';
 
   function folders(l) {
     const set = new Map();
@@ -44,17 +62,20 @@
   function card(l) {
     const c = el('div', 'lesson s-' + l.status);
     if (editing === l.id) {
+      const key = 'edit:' + l.id;
+      c.dataset.form = key;
       const ti = el('input', 'ltitlein'); ti.value = l.title || ''; ti.placeholder = 'Short title, e.g. ' + shortTitle(l.text);
       const ta = el('textarea', 'ledit'); ta.value = l.text; ta.rows = 3;
       const sc = scopeSelect(l);
+      useDraft(key, ti, 'title'); useDraft(key, ta, 'text'); useDraft(key, sc, 'scope');
       const save = el('button', 'primary', 'Save');
-      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, title: ti.value, ...scopeOf(sc.value) }); editing = null; rerender(); };
-      const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { editing = null; rerender(); };
+      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, title: ti.value, ...scopeOf(sc.value) }); drafts.delete(key); editing = null; rerender(); };
+      const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { drafts.delete(key); editing = null; rerender(); };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) save.click(); if (e.key === 'Escape') cancel.click(); };
       const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), cancel, save);
       ti.onkeydown = ta.onkeydown;
       c.append(ti, ta, row);
-      setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+      if (focusForm === key) { focusForm = null; setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0); }
       return c;
     }
     // the folded row: short title, scope chip (and ⚑ when flagged); pending ones keep ✓ / ✕ on the row
@@ -67,7 +88,7 @@
     if (l.status === 'proposed' && l.flagged) { const f = el('span', 'chip flag', '⚑'); f.title = 'Flagged for you by ' + (l.flaggedBy || 'Team Lead'); head.append(f); }
     // an all-sessions lesson the Team Lead approved: it applies already; one click says the manager has read it
     if (l.status === 'approved' && l.check) {
-      const k = el('button', 'lcheck', 'check'); k.title = 'The Team Lead approved this lesson for all sessions. Read it (click the row), then click here to clear this mark.';
+      const k = el('button', 'lcheck', 'check'); k.title = 'The Team Lead approved this lesson for all sessions (or for a folder holding several projects). Read it (click the row), then click here to clear this mark.';
       k.onclick = async (ev) => { ev.stopPropagation(); if (!(await hq.lessonChecked(l.id))) toast('That lesson is gone.'); };
       head.append(k);
     }
@@ -75,7 +96,7 @@
       const ok = el('button', 'lmini ok', '✓'); ok.title = 'Keep (approve)';
       ok.onclick = (ev) => { ev.stopPropagation(); decide(l.id, 'approved', KEPT); };
       const no = el('button', 'lmini no', '✕'); no.title = 'Reject (deletes it)';
-      no.onclick = (ev) => { ev.stopPropagation(); decide(l.id, 'rejected'); };
+      no.onclick = (ev) => { ev.stopPropagation(); confirmDelete(l, 'rejected'); };
       head.append(ok, no);
     }
     head.onclick = () => { if (open.has(l.id)) open.delete(l.id); else open.add(l.id); rerender(); };
@@ -111,10 +132,10 @@
     const B = (label, fn, cls) => { const b = el('button', cls || null, label); b.onclick = fn; act.append(b); return b; };
     if (l.status === 'proposed') {
       B('✓ Keep', () => decide(l.id, 'approved', KEPT), 'primary');
-      B('Edit', () => { editing = l.id; rerender(); });
-      B('Reject', () => decide(l.id, 'rejected')).title = 'Deletes it';
+      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; drafts.delete(focusForm); rerender(); });
+      B('Reject', () => confirmDelete(l, 'rejected')).title = 'Deletes it';
     } else if (l.status === 'approved') {
-      B('Edit', () => { editing = l.id; rerender(); });
+      B('Edit', () => { editing = l.id; focusForm = 'edit:' + l.id; drafts.delete(focusForm); rerender(); });
       if (!l.promotedAt) {
         if (confirmId === l.id) {
           act.append(el('span', 'lconfirm', `Append to ${S.promoteFile}?`));
@@ -122,7 +143,7 @@
           B('Cancel', () => { confirmId = null; rerender(); });
         } else B('Promote to CLAUDE.md', () => { confirmId = l.id; rerender(); });
       }
-      B('Retire', () => decide(l.id, 'retired', 'Retired: the lesson is deleted.')).title = 'Deletes it';
+      B('Retire', () => confirmDelete(l, 'retired')).title = 'Deletes it';
     }
     c.append(act);
     return c;
@@ -133,13 +154,14 @@
     // never wipe what the manager is typing
     const ae = document.activeElement;
     if (ae && box.contains(ae) && /^(TEXTAREA|INPUT|SELECT)$/.test(ae.tagName)) return;
+    keepDrafts(box);
     const wrap = el('div', 'pbook');
     // the long explanation lives in a tooltip (ⓘ); the section itself stays one line per lesson
     const top = el('div', 'ltop');
     const info = el('span', 'linfo', 'ⓘ');
-    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and edit or retire any approved lesson. Reject and Retire delete a lesson.\n\nEvery ' + ((S && S.compactEvery) || 10) + ' approvals the Team Lead compacts the Playbook by itself: it merges overlapping lessons of the same scope and folder into one, keeping every instruction, and approves the merge; the lessons it replaces are deleted. Approved lessons go into new sessions\' instructions and into every brief the Team Lead writes; running sessions read them with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
+    info.title = 'Lessons the team learns from your 👍/👎 on board cards, from workers\' self-reviews and from the Team Lead\'s reviews. Nothing applies until it is approved: the Team Lead approves or rejects most proposals itself and flags the ones that change the system for you; you can decide any of them, and edit or retire any approved lesson. Reject and Retire delete a lesson.\n\nEvery ' + ((S && S.compactEvery) || 10) + ' approvals the Team Lead compacts the Playbook by itself: it merges overlapping lessons of the same scope and folder into one, keeping every instruction, and approves the merge; the lessons it replaces are deleted. Approved lessons go into new sessions\' instructions (for a worker, the ones for its folder); running sessions read newer ones with lessons_read.\n\nStored in lessons.json next to the app\'s state (readable copy: playbook.md). "Promote to CLAUDE.md" appends a lesson to ' + S.promoteFile + ', only when you click it.\n\nClick a lesson to see all of it.';
     const addB = el('button', adding ? null : 'primary', adding ? 'Cancel' : '+ Add lesson');
-    addB.onclick = () => { adding = !adding; rerender(); };
+    addB.onclick = () => { adding = !adding; drafts.delete('add'); if (adding) focusForm = 'add'; rerender(); };
     top.append(info, el('span', 'grow'), addB);
     wrap.append(top);
 
@@ -176,18 +198,19 @@
     for (const l of ap.slice().reverse()) wrap.append(card(l));
 
     // add a lesson yourself (you wrote it, so it is approved straight away); folded behind + Add lesson
-    const add = el('div', 'ladd');
+    const add = el('div', 'ladd'); add.dataset.form = 'add';
     const ta = el('textarea'); ta.rows = 2; ta.placeholder = 'Write a lesson yourself, e.g. "Run the tests before reporting done."';
     const sc = scopeSelect(null);
+    useDraft('add', ta, 'text'); useDraft('add', sc, 'scope');
     const b = el('button', 'primary', 'Add lesson');
     b.onclick = async () => {
       if (!ta.value.trim()) return;
       const r = await hq.lessonPropose({ text: ta.value, ...scopeOf(sc.value), source: 'manager', from: '', approved: true });
-      if (!r.ok) toast(r.error); else { ta.value = ''; ta.blur(); adding = false; rerender(); }
+      if (!r.ok) toast(r.error); else { ta.value = ''; ta.blur(); drafts.delete('add'); adding = false; rerender(); }
     };
     const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), b);
     add.append(ta, row);
-    if (adding) { top.after(add); setTimeout(() => ta.focus(), 0); }
+    if (adding) { top.after(add); if (focusForm === 'add') { focusForm = null; setTimeout(() => ta.focus(), 0); } }
 
     box.replaceChildren(wrap);
   }
