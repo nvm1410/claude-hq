@@ -6,6 +6,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { atomicWrite, loadJson } = require('./fsutil');
+const { cleanCtl } = require('./safe-text');
 
 const KINDS = ['cloud routine', 'Netlify scheduled function', 'cron', 'Windows task', 'VPS', 'bot', 'process', 'service', 'wallet', 'other'];
 const STATUSES = ['running', 'paused', 'stopped', 'cancelled', 'unknown'];
@@ -14,25 +16,19 @@ const FIELDS = ['name', 'kind', 'project', 'where', 'schedule', 'short', 'cost',
 const MAX = { short: 40 };
 const HISTORY_CAP = 40;
 
-const clean = (v, max = 2000) => String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, max);
+const clean = (v, max = 2000) => cleanCtl(String(v == null ? '' : v)).trim().slice(0, max);
 const low = (s) => String(s || '').trim().toLowerCase();
 
 function createRunning(dataDir, log = () => {}, seedFile = null) {
   const FILE = path.join(dataDir, 'running.json');
   let data = { pieces: [], seededAt: null };
-  let raw = null;
-  try { raw = fs.readFileSync(FILE, 'utf8'); }
-  catch (e) { if (e.code !== 'ENOENT') log('running read', e.message); }
-  if (raw != null) {
-    try { data = Object.assign(data, JSON.parse(raw)); }
-    catch (e) {
-      // never let a damaged file be replaced silently: keep it aside and start empty (no re-seed)
-      const bad = FILE + '.bad-' + Date.now();
-      try { fs.copyFileSync(FILE, bad); } catch {}
-      log('running.json is damaged, kept as', bad, e.message);
-      data.seededAt = Date.now();
-    }
-  } else if (seedFile) {
+  // a damaged file is kept aside once (running.json.bad-<time>) and replaced at once by an empty register (no re-seed);
+  // a file that cannot be read right now is never written over (saving is refused until the next start)
+  const loaded = loadJson(FILE, { log, isValid: (o) => !!o && typeof o === 'object' && !Array.isArray(o) && (o.pieces === undefined || Array.isArray(o.pieces)) });
+  const locked = loaded.status === 'unreadable' || (loaded.status === 'damaged' && !loaded.bad);
+  if (loaded.status === 'ok') { data = Object.assign(data, loaded.data); if (!Array.isArray(data.pieces)) data.pieces = []; }
+  else if (loaded.status === 'damaged' && !locked) { data.seededAt = Date.now(); save(); }
+  if (loaded.status === 'missing' && seedFile) {
     try {
       const seed = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
       for (const p of seed.pieces || []) data.pieces.push(normalize(p));
@@ -55,30 +51,48 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     return o;
   }
   function save() {
-    try {
-      const tmp = FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-      fs.renameSync(tmp, FILE);
-    } catch (e) { log('running save', e.message); }
+    if (locked) { log('running save refused: running.json could not be read at start, so it is not written over'); throw new Error('The Running register file could not be read when Claude HQ started, so nothing is saved to it. Restart Claude HQ.'); }
+    try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { log('running save', e.message); }
   }
   const byId = (id) => data.pieces.find(p => p.id === id);
-  // find an existing piece for an upsert without an id: same name, or the same place (a trigger id, site id, address)
+  // Find the existing piece an upsert without an id is about. Pieces that ended (stopped, cancelled) are only found
+  // when the call gives a status (a re-created bot sent without one is a new piece, not the cancelled one).
+  // 1. the same name; 2. the same place (`where`, 8+ characters), but only when the name is the same or not given.
+  // The same place under another name is refused: the caller must pass the id (to update it) or make `where` name
+  // what tells the two apart. Throws when the call is ambiguous.
+  const ENDED = ['stopped', 'cancelled'];
+  const ref = (x) => `[${x.id}] "${x.name}" (${x.status})`;
+  // a file that could not be read at start is never written: every change is refused before it is made
+  function writable() { if (locked) throw new Error('The Running register file (running.json) could not be read when Claude HQ started, so changes are not saved. Restart Claude HQ once the file can be read again.'); }
   function match(p) {
     if (p.id) return byId(String(p.id).trim()) || null;
     const n = low(p.name), w = low(p.where);
-    return data.pieces.find(x => n && low(x.name) === n) ||
-      data.pieces.find(x => w && w.length >= 8 && low(x.where) === w) || null;
+    const live = data.pieces.filter(x => p.status != null || !ENDED.includes(x.status));
+    if (n) {
+      const same = live.filter(x => low(x.name) === n);
+      if (same.length > 1) throw new Error(`${same.length} pieces are called "${p.name}": ${same.map(ref).join(', ')}. Pass the id of the one you mean.`);
+      if (same.length) return same[0];
+    }
+    if (w && w.length >= 8) {
+      const here = live.filter(x => low(x.where) === w);
+      if (!here.length) return null;
+      if (n) throw new Error(`Another piece already runs at this place: ${here.map(ref).join(', ')}. To update it, pass its id. If "${p.name}" is a separate piece at the same place, make where say what tells them apart (e.g. the service, task or bot name) and call again.`);
+      if (here.length > 1) throw new Error(`${here.length} pieces run at this place: ${here.map(ref).join(', ')}. Pass the id of the one you mean.`);
+      return here[0];
+    }
+    return null;
   }
 
   // add or update a piece. Only the fields given change (an omitted field never blanks one). A status change
   // is recorded in the history with who, when and why.
   function upsert(p, by, opts = {}) {
+    writable();
     if (!p || typeof p !== 'object') throw new Error('Nothing to save.');
     if (p.status != null && !STATUSES.includes(p.status)) throw new Error('status must be one of ' + STATUSES.join(', '));
     if (p.kind != null && p.kind !== '' && !KINDS.includes(p.kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
     const why = clean(p.reason, 600);
     const at = Date.now();
-    let x = match(p);
+    let x = opts.create ? null : match(p);
     if (p.id && !x) throw new Error('No running piece has id ' + p.id + '. Use running_list, or leave id out to add a new piece.');
     if (!x) {
       if (!clean(p.name)) throw new Error('A new piece needs a name.');
@@ -100,6 +114,7 @@ function createRunning(dataDir, log = () => {}, seedFile = null) {
     return { piece: x, created: false, changedStatus };
   }
   function remove(id, by, why) {
+    writable();
     const x = byId(id); if (!x) return null;
     data.pieces = data.pieces.filter(p => p.id !== id);
     save();

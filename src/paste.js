@@ -109,6 +109,10 @@ function createPasteTrace(log) {
 const HELPER = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Node writes UTF-8: without this, Windows PowerShell 5.1 reads stdin in the console code page and a key's é, £ or €
+# would reach the clipboard changed. No BOM on the way out, so the first JSON line parses.
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -187,6 +191,7 @@ while ($true) {
     if ($q.op -eq 'secret') { $r.ok = [HqClip]::SetSecret([string]$q.text) }
     elseif ($q.op -eq 'clearIf') { $r.ok = [HqClip]::ClearIf([string]$q.text) }
     elseif ($q.op -eq 'seq') { $r.seq = [HqClip]::Seq() }
+    elseif ($q.op -eq 'probe') { $r.len = ([string]$q.text).Length; $r.sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$q.text))).Replace('-', '').ToLower() }
     else { $r.owner = [HqClip]::Owner(); $r.formats = [HqClip]::Formats() }
   } catch { $r.error = 'failed (' + $_.Exception.GetType().Name + ')' }
   $q = $null; $line = $null
@@ -194,7 +199,9 @@ while ($true) {
 }
 `;
 
-function createClipHelper(log) {
+// startMs: how long it may take to start (compiling its Win32 calls takes about a second); a helper that does not
+// answer a request in time is stopped and a fresh one starts with the next request.
+function createClipHelper(log, { startMs = 20000 } = {}) {
   const { spawn } = require('child_process');
   let proc = null, ready = null, buf = '', idle = null;
   const waiting = new Map();
@@ -202,48 +209,72 @@ function createClipHelper(log) {
   function startHelper() {
     if (proc) return ready;
     const enc = Buffer.from(HELPER, 'utf16le').toString('base64');
-    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-EncodedCommand', enc],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    proc = p;
+    let p;
+    try {
+      p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-EncodedCommand', enc],
+        { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) { log('clip helper could not start:', e.message); return Promise.resolve(false); }
+    proc = p; buf = '';
     ready = new Promise((resolve) => {
+      let started = false;
+      const gone = (why) => {
+        clearTimeout(startTimer);
+        if (proc !== p) return;
+        proc = null; buf = '';
+        resolve(false);
+        for (const w of waiting.values()) w({ error: 'clipboard helper ' + why });
+        waiting.clear();
+        try { p.kill(); } catch {}
+      };
+      const startTimer = setTimeout(() => { if (!started) { log('clip helper did not start within', startMs, 'ms; stopped'); gone('did not start'); } }, startMs);
       p.stdout.setEncoding('utf8');
       p.stdout.on('data', (d) => {
+        if (proc !== p) return;
         buf += d;
         let i;
         while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
           if (!line) continue;
           let o; try { o = JSON.parse(line); } catch { continue; }
-          if (o.ready) { resolve(true); continue; }
+          if (o.ready) { started = true; clearTimeout(startTimer); resolve(true); continue; }
           const w = waiting.get(String(o.id)); if (w) { waiting.delete(String(o.id)); w(o); }
         }
       });
       p.stderr.on('data', (d) => log('clip helper wrote', d.length, 'bytes to stderr (not logged: it may echo what it was sent)'));
-      const gone = (why) => {
-        if (proc !== p) return;
-        proc = null; buf = '';
-        resolve(false);
-        for (const w of waiting.values()) w({ error: 'clipboard helper ' + why });
-        waiting.clear();
-      };
+      // a helper that died leaves its pipes broken: an error there must never reach the main process as uncaught
+      p.stdin.on('error', (e) => { log('clip helper input pipe:', e.code || e.message); gone('input pipe failed'); });
+      p.stdout.on('error', () => gone('output pipe failed'));
+      p.stderr.on('error', () => {});
       p.on('exit', (c) => gone('exited (' + c + ')'));
       p.on('error', (e) => { log('clip helper', e.message); gone('failed: ' + e.message); });
     });
     return ready;
   }
+  // a helper that stopped answering is replaced: the next request starts a fresh one
+  function restart(why) {
+    const p = proc; if (!p) return;
+    log('clip helper', why, '- restarting it with the next request');
+    proc = null; buf = '';
+    for (const w of waiting.values()) w({ error: 'clipboard helper ' + why });
+    waiting.clear();
+    try { p.kill(); } catch {}
+  }
   async function ask(q, timeoutMs = 15000) {
     clearTimeout(idle);
     const ok = await startHelper();
     if (!ok || !proc) throw new Error('the clipboard helper could not start');
+    const p = proc;
     const id = String(++seq);
     const res = new Promise((resolve) => {
       waiting.set(id, resolve);
-      setTimeout(() => { if (waiting.delete(id)) resolve({ error: 'the clipboard helper did not answer' }); }, timeoutMs);
+      setTimeout(() => { if (waiting.delete(id)) { resolve({ error: 'the clipboard helper did not answer' }); if (proc === p) restart('did not answer within ' + timeoutMs + ' ms'); } }, timeoutMs);
     });
-    proc.stdin.write(JSON.stringify({ ...q, id }) + '\n');
+    try { p.stdin.write(JSON.stringify({ ...q, id }) + '\n'); }
+    catch (e) { waiting.delete(id); restart('could not be written to'); throw new Error('the clipboard helper could not be reached'); }
     const r = await res;
     clearTimeout(idle);
     idle = setTimeout(stop, 10 * 60 * 1000); // gone after 10 idle minutes; the next image paste starts it again
+    if (idle.unref) idle.unref();
     return r;
   }
   function stop() { const p = proc; proc = null; if (p) { try { p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 2000); } }

@@ -7,6 +7,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { atomicWrite, loadJson } = require('./fsutil');
+const { cleanCtl } = require('./safe-text');
 
 const STATUSES = ['proposed', 'approved']; // what lessons.json keeps
 const DELETES = ['rejected', 'retired'];   // what setStatus accepts on top: both delete the lesson
@@ -24,34 +26,35 @@ function autoTitle(text) {
   const s = w.slice(0, 8).join(' ').replace(/[,;:.]+$/, '');
   return w.length > 8 ? s + '…' : s;
 }
-function cleanTitle(t) { return String(t || '').replace(/\s+/g, ' ').trim().replace(/[.]+$/, '').slice(0, TITLE_MAX); }
-// titles written for the lessons approved before titles existed (applied once, to lessons that have none)
-const TITLE_SEED = {
-  Lf8ac15: 'Check Electron APIs in electron.d.ts first',
-  Lc2999a: 'Save and restore the clipboard around tests',
-  L0be9d3: 'Deep: give new elements their own class',
-  Lc8774e: 'Deep: test page changes on round trips',
-  L17a036: 'Deep: Netlify function tests go in utils/',
-  L8182e8: 'Clean git status after every commit',
-  L848a8b: 'Scope new CSS under the component id',
-  L5af9db: 'Never print, copy or save secret values',
-  L9f6d0e: 'Backslash scripts: Write tool, not heredocs',
-  L58b39e: 'HQ_DEV test instance: restart, coordinates, log',
-  L42243b: 'Test image paste with an on-request image',
-  Laa1466: 'Test each site before saying it blocks bots',
-  L822804: 'Capture raw terminal bytes before matching',
-};
+function cleanTitle(t) { return cleanCtl(String(t || '')).replace(/\s+/g, ' ').trim().replace(/[.]+$/, '').slice(0, TITLE_MAX); }
+// an "all sessions" lesson approved by anyone but the manager waits for the manager's look ("check" badge in the
+// Playbook). It applies at once all the same; the badge only asks the manager to read it. A project lesson for a
+// folder of projects (isWide, src/wide-folder.js: a code root, a folder holding other projects) reaches many
+// projects the same way, so it gets the badge too.
+function needsCheck(l, isWide = () => false) {
+  if (l.status !== 'approved' || !l.decidedBy || l.decidedBy === 'manager') return false;
+  return l.scope === 'all' || (l.scope === 'project' && !!l.folder && !!isWide(l.folder));
+}
 
-function createLessons(dataDir, log = () => {}) {
+function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   const FILE = path.join(dataDir, 'lessons.json');
   const MD = path.join(dataDir, 'playbook.md');
   let data = { lessons: [], approvedSinceCompact: 0 };
-  let raw = null;
-  try { raw = fs.readFileSync(FILE, 'utf8'); data = Object.assign(data, JSON.parse(raw)); } catch {}
+  // a damaged file is kept aside (lessons.json.bad-<time>) and replaced by an empty Playbook; a file that cannot be
+  // read right now (locked) is never written over: saving is refused until the next start
+  const loaded = loadJson(FILE, { log, isValid: (o) => !!o && typeof o === 'object' && !Array.isArray(o) && (o.lessons === undefined || Array.isArray(o.lessons)) });
+  const raw = loaded.status === 'ok' ? loaded.raw : null;
+  let locked = loaded.status === 'unreadable' || (loaded.status === 'damaged' && !loaded.bad);
+  if (loaded.status === 'ok') data = Object.assign(data, loaded.data);
   if (!Array.isArray(data.lessons)) data.lessons = [];
   if (!Number.isFinite(data.approvedSinceCompact)) data.approvedSinceCompact = 0;
-  let seeded = 0;
-  for (const l of data.lessons) if (!l.title && TITLE_SEED[l.id]) { l.title = TITLE_SEED[l.id]; seeded++; }
+  // since 0.11.0 an "all sessions" lesson the Team Lead approved shows a "check" badge until the manager clears it;
+  // the ones approved before that get it once too
+  let marked = 0;
+  if (!data.checkSince) {
+    for (const l of data.lessons) if (needsCheck(l, isWide)) { l.check = true; marked++; }
+    data.checkSince = Date.now();
+  }
   // One-time purge: rejected, retired and merged lessons used to be kept; now they are deleted. The file as it
   // was is copied to lessons.before-purge.json first (only if that copy does not exist yet), and nothing is purged
   // unless the copy is there.
@@ -70,16 +73,18 @@ function createLessons(dataDir, log = () => {}) {
   for (const l of data.lessons) if (l.status === 'approved' && l.replaces && l.replaces.length) { l.replaces = []; cleared++; }
 
   function save() {
+    if (locked) { log('lessons save refused: lessons.json could not be read at start, so it is not written over'); throw new Error('The Playbook file could not be read when Claude HQ started, so nothing is saved to it. Restart Claude HQ.'); }
     try {
-      const tmp = FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-      fs.renameSync(tmp, FILE);
+      atomicWrite(FILE, JSON.stringify(data, null, 2));
       const ap = data.lessons.filter(l => l.status === 'approved');
       const md = ['# Claude HQ Playbook', '', 'Approved lessons (by the manager, or by the Team Lead where noted). Claude HQ keeps this file in sync with lessons.json; edit lessons in the app.', '']
         .concat(ap.map(l => `- ${l.text}  _(${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)}${l.decidedBy && l.decidedBy !== 'manager' ? ' by ' + l.decidedBy : ''})_`));
       fs.writeFileSync(MD, md.join('\n') + '\n');
     } catch (e) { log('lessons save', e.message); }
   }
+  // a file that could not be read at start is never written: every change is refused before it is made, so nothing
+  // looks saved that is not
+  function writable() { if (locked) throw new Error('The Playbook file (lessons.json) could not be read when Claude HQ started, so changes are not saved. Restart Claude HQ once the file can be read again.'); }
   function day(t) { return t ? new Date(t).toISOString().slice(0, 10) : '?'; }
   function byId(id) { return data.lessons.find(l => l.id === id); }
   function sameScope(a, b) { return a.scope === b.scope && (a.scope === 'all' || (!!a.folder && !!b.folder && norm(a.folder) === norm(b.folder))); }
@@ -103,7 +108,8 @@ function createLessons(dataDir, log = () => {}) {
   }
 
   function propose(p) {
-    const text = String(p.text || '').trim().replace(/\s+/g, ' ');
+    writable();
+    const text = cleanCtl(String(p.text || '')).trim().replace(/\s+/g, ' ');
     if (!text) throw new Error('The lesson is empty.');
     if (text.length > 600) throw new Error('Keep a lesson to one or two sentences (under 600 characters).');
     const scope = p.scope === 'project' ? 'project' : 'all';
@@ -119,8 +125,8 @@ function createLessons(dataDir, log = () => {}) {
       title: cleanTitle(p.title) || autoTitle(text),
       text, scope, folder,
       status: p.approved ? 'approved' : 'proposed',
-      source: p.source || 'manager', from: p.from || '', why: p.why ? String(p.why).trim().slice(0, 600) : '',
-      context: p.context ? String(p.context).slice(0, 300) : '',
+      source: p.source || 'manager', from: cleanCtl(String(p.from || '')).replace(/\s+/g, ' ').slice(0, 120), why: p.why ? cleanCtl(String(p.why)).trim().slice(0, 600) : '',
+      context: p.context ? cleanCtl(String(p.context)).slice(0, 300) : '',
       replaces, createdAt: Date.now(), decidedAt: p.approved ? Date.now() : null,
     };
     data.lessons.push(lesson);
@@ -131,12 +137,14 @@ function createLessons(dataDir, log = () => {}) {
     return { lesson, duplicate: false };
   }
   function update(id, patch) {
+    writable();
     const l = byId(id); if (!l) return null;
-    if (typeof patch.text === 'string' && patch.text.trim()) l.text = patch.text.trim().replace(/\s+/g, ' ');
+    if (typeof patch.text === 'string' && cleanCtl(patch.text).trim()) l.text = cleanCtl(patch.text).trim().replace(/\s+/g, ' ');
     if (typeof patch.title === 'string') l.title = cleanTitle(patch.title) || autoTitle(l.text);
     if (patch.scope === 'all') { l.scope = 'all'; l.folder = null; }
     if (patch.scope === 'project' && patch.folder) { l.scope = 'project'; l.folder = path.resolve(patch.folder); }
     l.editedAt = Date.now();
+    l.check = false; // the manager edited it: they have read it
     save(); return l;
   }
   // an approved merge deletes the lessons it replaces (checkMerge has run) and keeps only their titles, for the Playbook
@@ -151,6 +159,7 @@ function createLessons(dataDir, log = () => {}) {
   // lessons it replaces, and throws (nothing changes) if they are gone, not approved, or of another scope or folder.
   // Returns the lesson (also a deleted one), or null for an unknown id or status.
   function setStatus(id, status, by = 'manager', note = '') {
+    writable();
     const l = byId(id); if (!l || !(STATUSES.includes(status) || DELETES.includes(status))) return null;
     note = String(note || '').trim().slice(0, 600);
     if (DELETES.includes(status)) {
@@ -164,13 +173,30 @@ function createLessons(dataDir, log = () => {}) {
     l.decidedBy = status === 'proposed' ? null : by;
     l.decisionNote = status === 'proposed' ? '' : note;
     l.flagged = false; // any decision (or bringing it back) clears a flag; flagNote stays for the record
+    l.check = needsCheck(l, isWide);
     if (merge) applyMerge(l);
     else if (newlyApproved) data.approvedSinceCompact++;
     save(); return l;
   }
+  // the manager's one click on a lesson's "check" badge: read, fine as it is
+  function checked(id) {
+    writable();
+    const l = byId(id); if (!l || !l.check) return null;
+    l.check = false; l.checkedAt = Date.now();
+    save(); return l;
+  }
+  // "Mark all as read": every badge at once; returns how many were cleared
+  function checkedAll() {
+    writable();
+    const now = Date.now(); let n = 0;
+    for (const l of data.lessons) if (l.check) { l.check = false; l.checkedAt = now; n++; }
+    if (n) save();
+    return n;
+  }
 
   // the Team Lead's decision on a proposed lesson. flag = leave it pending, marked for the manager.
   function decide(id, decision, by, note) {
+    writable();
     const l = byId(id);
     if (!l) throw new Error('No lesson has id ' + id + '. Call lessons_pending.');
     if (l.status !== 'proposed') throw new Error(`Lesson ${id} is already ${l.status}${l.decidedBy ? ' (by ' + l.decidedBy + ')' : ''}. Only pending lessons can be decided.`);
@@ -248,6 +274,7 @@ function createLessons(dataDir, log = () => {}) {
   }
 
   function promote(id, file) {
+    writable();
     const l = byId(id); if (!l) throw new Error('No such lesson.');
     if (l.status !== 'approved') throw new Error('Only approved lessons can be promoted.');
     let cur = '';
@@ -261,8 +288,9 @@ function createLessons(dataDir, log = () => {}) {
     return file;
   }
 
-  if (seeded || purged || cleared) save();
-  if (seeded) log('lessons: wrote short titles for', seeded, 'lessons');
+  if (loaded.status === 'damaged' && !locked) { try { save(); } catch {} } // a fresh file at once, so the bad one is set aside only once
+  if (marked || purged || cleared) { try { save(); } catch {} }
+  if (marked) log('lessons: marked', marked, 'all-sessions lessons approved by the Team Lead for the manager to check');
   if (purged) log('lessons: deleted', purged, 'rejected, retired or merged lessons (copy kept in lessons.before-purge.json)');
 
   function snapshot() { return data.lessons; }
@@ -270,9 +298,9 @@ function createLessons(dataDir, log = () => {}) {
   // automatic compaction: due once COMPACT_EVERY lessons were approved since the last request; compactSent resets it
   function sinceCompact() { return data.approvedSinceCompact; }
   function compactDue() { return data.approvedSinceCompact >= COMPACT_EVERY; }
-  function compactSent() { data.approvedSinceCompact = 0; data.compactAskedAt = Date.now(); save(); }
+  function compactSent() { if (locked) return; data.approvedSinceCompact = 0; data.compactAskedAt = Date.now(); save(); }
   function approvedCount() { return data.lessons.filter(l => l.status === 'approved').length; }
-  return { propose, update, setStatus, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
+  return { propose, update, setStatus, checked, checkedAll, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
     sinceCompact, compactDue, compactSent, approvedCount, file: FILE, md: MD };
 }
 

@@ -14,6 +14,9 @@ Settings (environment):
   HQ_PHONE_PORT        default 80
   HQ_PHONE_DATA        folder for snapshot.json / meta.json (default: $STATE_DIRECTORY or ./data)
   HQ_PHONE_TOKEN_FILE  file holding the token (default: $CREDENTIALS_DIRECTORY/token)
+  HQ_PHONE_HOSTS       host names the page may be opened by, comma separated (default "hq-phone"); the listening
+                       address and any *.ts.net name are always accepted. Any other Host header is refused (421), so a
+                       web page elsewhere cannot reach /data.json by pointing its own name at this address (DNS rebinding).
 """
 import hmac
 import json
@@ -30,6 +33,7 @@ DATA = os.environ.get('HQ_PHONE_DATA') or os.environ.get('STATE_DIRECTORY') or o
 PORT = int(os.environ.get('HQ_PHONE_PORT') or 80)
 BIND = os.environ.get('HQ_PHONE_BIND') or 'tailscale'
 TOKEN_FILE = os.environ.get('HQ_PHONE_TOKEN_FILE') or os.path.join(os.environ.get('CREDENTIALS_DIRECTORY', ''), 'token')
+HOSTS = {h.strip().lower().rstrip('.') for h in (os.environ.get('HQ_PHONE_HOSTS') or 'hq-phone').split(',') if h.strip()}
 
 os.makedirs(DATA, exist_ok=True)
 SNAP = os.path.join(DATA, 'snapshot.json')
@@ -80,8 +84,27 @@ PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('index
 CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
+def host_name(header):
+    # the Host header without its port, lower case, no trailing dot; '' if missing or malformed
+    h = (header or '').strip().lower()
+    if h.startswith('['):
+        end = h.find(']')
+        return h[1:end] if end > 0 else ''
+    if h.count(':') == 1:
+        h, port = h.split(':')
+        if not port.isdigit():
+            return ''
+    return h.rstrip('.')
+
+
+def host_ok(header, bound):
+    h = host_name(header)
+    return bool(h) and (h == bound or h in HOSTS or h.endswith('.ts.net'))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'hq-phone'
+    bound = ''  # the address the server listens on (set in main)
     sys_version = ''
     timeout = 15
     protocol_version = 'HTTP/1.1'
@@ -106,7 +129,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def wrong_host(self):
+        if host_ok(self.headers.get('Host'), Handler.bound):
+            return False
+        log('refused', self.command, 'with Host', repr((self.headers.get('Host') or '')[:80]), 'from', self.client_address[0])
+        self.send(421, '{"error":"wrong host"}')
+        return True
+
     def do_GET(self):
+        if self.wrong_host():
+            return
         path = self.path.split('?', 1)[0]
         if path in PAGES:
             name, ctype = PAGES[path]
@@ -126,6 +158,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global snapshot
+        if self.wrong_host():
+            return
         path = self.path.split('?', 1)[0]
         if path not in ('/api/snapshot', '/api/heartbeat'):
             return self.send(404, '{"error":"not found"}')
@@ -195,6 +229,7 @@ def main():
             log('bind', addr, PORT, 'failed:', e, '- retrying')
             time.sleep(3)
     srv.daemon_threads = True
+    Handler.bound = addr.lower()
     log('listening on', addr, 'port', PORT)
     srv.serve_forever()
 

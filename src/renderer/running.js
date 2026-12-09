@@ -66,7 +66,7 @@
     const row = (label, node, wide) => { const r = el('label', 'rrow' + (wide ? ' wide' : '')); r.append(el('span', null, label), node); f.append(r); return node; };
     const text = (k, ph, area) => { const i = el(area ? 'textarea' : 'input'); if (area) i.rows = 2; i.value = p[k] || ''; i.placeholder = ph || ''; inputs[k] = i; return i; };
     const sel = (k, opts) => { const s = el('select'); for (const o of opts) s.append(new Option(LABEL[o] || o, o)); s.value = p[k] || opts[0]; inputs[k] = s; return s; };
-    row('Name', text('name', 'e.g. Seer X morning run'), true);
+    row('Name', text('name', 'e.g. Price report morning run'), true);
     row('Kind', sel('kind', KINDS));
     row('Status', sel('status', STATUSES));
     const proj = text('project', 'project folder');
