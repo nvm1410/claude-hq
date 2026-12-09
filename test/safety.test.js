@@ -159,6 +159,30 @@ test('typing: a session idle only by the quiet rule is typed into only when its 
   assert.deepStrictEqual(p2.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['m', '\r']);
 });
 
+test('typing: a held Enter on a session idle only by the quiet rule is sent when the box shows the paste', async () => {
+  const T = fakeTimers();
+  const { createTyping } = require('../src/typing');
+  const S = require('../src/screen');
+  const pasted = IDLE_SCREEN.map((l) => (l === '❯ ' ? '❯ [Pasted text #1 +3 lines]' : l));
+  let screen = pasted;
+  const ty = createTyping({ timers: T, screenOk: (r, phase) => (phase === 'paste' ? S.atEmptyPrompt(screen) : S.promptHoldsText(screen)) });
+  const tick = () => new Promise((res) => setImmediate(res));
+  const proc = fakeProc();
+  const o = { at: Date.now() - 5000, proc };
+  // main's quiet check took it as idle because the box holds HQ's paste (promptHoldsText), then flushes
+  const r = { proc, ready: true, live: 'waiting', quietIdle: true, queue: [], enterOwed: o };
+  ty.flush(r); T.step(); await tick();
+  assert.deepStrictEqual(proc.out, ['\r']);
+  assert.strictEqual(r.enterOwed, null);
+  // with a dialog on screen instead, the Enter stays held
+  const p2 = fakeProc();
+  const r2 = { proc: p2, ready: true, live: 'waiting', quietIdle: true, queue: [], enterOwed: { at: Date.now() - 5000, proc: p2 } };
+  screen = QUESTION_SCREEN;
+  ty.flush(r2); T.step(); await tick();
+  assert.deepStrictEqual(p2.out, []);
+  assert.ok(r2.enterOwed);
+});
+
 test('typing: after a held Enter is left to the manager, the next message is not joined to their text', () => {
   const T = fakeTimers();
   const { createTyping } = require('../src/typing');

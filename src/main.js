@@ -112,7 +112,7 @@ function loadState() {
   // a backup, antivirus or sync tool may hold the file for a moment: wait 1.5 s and try once more before giving up
   if (r.status === 'unreadable' || (r.status === 'damaged' && !r.bad)) {
     log('state.json could not be read (' + (r.error || 'damaged, not copied aside') + '): trying again in 1.5 s');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); } catch { const end = Date.now() + 1500; while (Date.now() < end) { /* wait */ } }
     r = load();
     log('state.json second try:', r.status);
   }
@@ -484,7 +484,9 @@ setInterval(async () => {
       if (rt.get(t.id) !== r || !r.screen) continue;
       const empty = atEmptyPrompt(r.screen.rows());
       if (quiet && quietIdle(r)) {
-        if (!empty) { if (!r.quietLogged) { r.quietLogged = true; log('typing:', t.name, 'quiet for 10 s but no empty input box on screen: still not idle'); } continue; }
+        // a held Enter: the box holds HQ's paste, so that is what must be on screen
+        const ready = r.enterOwed ? promptHoldsText(r.screen.rows()) : empty;
+        if (!ready) { if (!r.quietLogged) { r.quietLogged = true; log('typing:', t.name, 'quiet for 10 s but no empty input box on screen: still not idle'); } continue; }
         r.quietLogged = false;
         log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting, empty input box on screen: taken as idle');
         setLive(t, 'waiting'); r.quietIdle = true;
