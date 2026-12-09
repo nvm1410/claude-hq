@@ -389,7 +389,7 @@ function ensureTerm(id) {
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon.WebLinksAddon((_ev, uri) => hq.openUrl(uri, 'terminal'))); // plain URLs in the output
   term.open(el);
-  term.onData((d) => hq.input(id, d));
+  term.onData((d) => { if (x.held) x.held.push(d); else hq.input(id, d); }); // held while a selection is being deleted
   term.onResize(({ cols, rows }) => hq.resize(id, cols, rows));
 
   // Windows file paths become Ctrl+clickable, like VS Code
@@ -418,6 +418,11 @@ function ensureTerm(id) {
 
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && term.hasSelection() && !x.held) {
+      const plan = selectionDeletePlan(term);
+      if (plan.stops) { e.preventDefault(); term.clearSelection(); deleteSelected(x, plan); return false; }
+      hq.pasteNote(`select delete: not used, ${e.key} sent as before (${plan.why})`);
+    }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'c' && term.hasSelection()) { hq.clipWrite(term.getSelection()); term.clearSelection(); return false; }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { if (term.hasSelection()) hq.clipWrite(term.getSelection()); return false; }
     if (e.ctrlKey && e.key.toLowerCase() === 'v') {
@@ -448,6 +453,55 @@ function ensureTerm(id) {
 }
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => e.preventDefault());
+
+// Backspace or Delete with text selected by mouse in Claude Code's input box deletes that text, as in any text box.
+// The selection is the terminal's own and Claude never sees it, so HQ moves Claude's cursor there with Left/Right,
+// checking on screen where it really is, and sends one Backspace per character (src/inputbox.js). Anything else
+// (a selection outside the box or over grey text, an emoji in the box, a dialog open) leaves the key as before:
+// one Backspace at Claude's cursor. Each use writes one `select delete` line to hq.log (counts only, no text).
+function selectionDeletePlan(term) {
+  const pos = term.getSelectionPosition();
+  if (!pos) return { why: 'no selection' };
+  // Alt+drag makes a column (rectangle) selection, not a run of text: its mode is private, so unknown = one row only
+  const sv = term._core && term._core._selectionService;
+  const mode = sv ? sv._activeSelectionMode : undefined;
+  if (mode === 3 || (mode === undefined && pos.start.y !== pos.end.y)) return { why: 'column selection' };
+  const base = term.buffer.active.baseY;
+  const sel = { start: { x: pos.start.x, y: pos.start.y - base }, end: { x: pos.end.x, y: pos.end.y - base } };
+  const model = InputBox.boxModel(InputBox.snapOf(term, { cells: true }));
+  if (model.why) return { why: model.why };
+  const stops = InputBox.selectionStops(model, sel);
+  if (stops.why) return { why: stops.why };
+  return { model, stops };
+}
+async function deleteSelected(x, plan) {
+  const { term, id } = x;
+  const t0 = performance.now();
+  x.held = []; // keys typed meanwhile wait, so they land after the deletion
+  let sentAt = -1, lastWrite = 0;
+  const sub = term.onWriteParsed(() => { lastWrite = performance.now(); });
+  // Claude's screen after the keys sent last: its redraw parsed, then 50 ms without output (a move that changes
+  // nothing draws nothing: 250 ms at most then; 1 s at most in all)
+  const read = () => new Promise((res) => {
+    const r0 = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      const drew = lastWrite > sentAt;
+      if (sentAt < 0 || (drew && now - lastWrite >= 50) || (!drew && now - r0 >= 250) || now - r0 >= 1000) res(InputBox.snapOf(term, { cells: true }));
+      else setTimeout(tick, 10);
+    };
+    tick();
+  });
+  const send = (k) => { sentAt = performance.now(); hq.input(id, k); };
+  let r;
+  try { r = await InputBox.deleteSelection({ send, read }, plan.model, plan.stops, { cols: term.cols }); } catch (err) { r = { ok: false, why: 'error: ' + err.message, sent: true }; }
+  sub.dispose();
+  const held = x.held; x.held = null;
+  for (const d of held) hq.input(id, d);
+  const ms = Math.round(performance.now() - t0);
+  hq.pasteNote(r.ok ? `select delete: ${r.deleted} character(s) over ${plan.stops.rowsCrossed + 1} row(s) in ${ms} ms`
+    : `select delete: stopped, nothing deleted (${r.why})${r.sent ? ', the cursor was moved' : ''}, ${ms} ms`);
+}
 
 // Ctrl+V in a Claude terminal.
 // An image (e.g. a Win+Shift+S snip): main saves it as a PNG in the app's temp folder (exactly as the clipboard has it)

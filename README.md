@@ -63,6 +63,13 @@ Notifications never take the focus either; only your click on one brings the win
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it (paths follow the same rule as the tree: harmless kinds open, the rest is only revealed). Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
+  **Deleting a selection** (0.11.2): select text in Claude's input box with the mouse and press Backspace or Delete to
+  delete exactly that text, as in any text box (wrapped and multi-line text included). Claude never sees a mouse
+  selection, so HQ moves Claude's cursor there with the arrow keys, checks on screen where it really is at each step,
+  and only then sends one Backspace per character (`src/inputbox.js`). A selection outside the box or over grey text,
+  a box holding an emoji or a pasted-text/image chip, or anything HQ can't place for sure leaves the key as before (one
+  Backspace at Claude's cursor). Keys typed meanwhile wait and land after it; each use writes a `select delete` line to
+  hq.log. Typing or pasting over a selection does not replace it.
   **Images**: with only an image on the clipboard (e.g. a Win+Shift+S snip), Ctrl+V pastes it as `[Image #1]`. Since
   0.6.1 HQ saves the image as a PNG in `<data folder>\temp` (exactly as the clipboard has it, kept 30 days) and pastes
   that file's path, which Claude Code attaches as `[Image #N]` by reading the file (about 0.25 s for a 3840 x 1600

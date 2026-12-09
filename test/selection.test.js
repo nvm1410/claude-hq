@@ -1,0 +1,173 @@
+// Deleting a mouse selection in Claude Code's input box (src/inputbox.js), against what Claude Code 2.1.337 really
+// draws: test/fixtures/claude-select.json holds the raw output of a live session with, per case, the screen just before
+// HQ deleted (the same code passed live on every case) and Claude's cursor walk: where it drew its cursor at each
+// character position. The fake Claude below moves along that walk, so wraps, hidden spaces and wide characters
+// behave as they really did, and the box's text after the delete is checked exactly.
+// Run from the repo folder: node --test
+const test = require('node:test');
+const assert = require('node:assert');
+const S = require('../src/screen');
+const IB = require('../src/inputbox');
+const FX = require('./fixtures/claude-select.json');
+
+const seg = new Intl.Segmenter();
+const chars = (s) => [...seg.segment(s)].map((x) => x.segment);
+const LEFT_RUN = /\x1b\[D/g;
+
+async function screenAt(k) {
+  const sc = S.createScreen(FX.cols, FX.rows);
+  sc.write(FX.data.slice(0, k.at));
+  await sc.settle();
+  const s = sc.snap({ cells: true });
+  sc.dispose();
+  return s;
+}
+// a Claude whose cursor moves over the case's text as the real one did; Backspaces delete for real
+function fakeClaude(k, snap, opt = {}) {
+  const text = chars(k.text);
+  const walk = k.walk;
+  assert.strictEqual(walk.length, text.length + 1, `${k.name}: one cursor position per character, and the end`);
+  let at = text.length;
+  const before = k.name === 'cursor-at-start' || k.name === 'cursor-in-middle-wrapped';
+  if (before) at -= (k.name === 'cursor-at-start' ? 16 : 40);
+  assert.deepStrictEqual([snap.cursorX, snap.cursorY], walk[at], `${k.name}: the captured cursor is where the walk puts it`);
+  const st = { text, at, backspaces: [], reads: 0, sends: [] };
+  st.io = {
+    send(keys) {
+      st.sends.push(keys);
+      let rest = keys;
+      while (rest.length) {
+        if (rest.startsWith('\x1b[D')) { st.at = Math.max(0, st.at - 1); rest = rest.slice(3); }
+        else if (rest.startsWith('\x1b[C')) { st.at = Math.min(st.text.length, st.at + 1); rest = rest.slice(3); }
+        else if (rest[0] === '\x7f') { st.backspaces.push(st.at); if (st.at > 0) { st.text.splice(st.at - 1, 1); st.at--; } rest = rest.slice(1); }
+        else throw new Error('unexpected key ' + JSON.stringify(rest));
+      }
+    },
+    async read() {
+      st.reads++;
+      const s = { ...snap };
+      if (opt.changeAfter && st.reads > opt.changeAfter) s.typed = s.typed.map((t, i) => (i === snap.cursorY ? t + 'x' : t));
+      // after a Backspace the screen would be redrawn; the driver never reads then
+      const p = opt.cursor ? opt.cursor(st.at, walk) : walk[st.at];
+      s.cursorX = p[0]; s.cursorY = p[1];
+      return s;
+    },
+  };
+  return st;
+}
+
+for (const k of FX.cases) {
+  test(`real screen: ${k.name}`, async () => {
+    const snap = await screenAt(k);
+    const model = IB.boxModel(snap);
+    const stops = model.why ? model : IB.selectionStops(model, k.sel);
+    if (k.raw === null) {
+      assert.ok(stops.why, `${k.name}: must be left alone`);
+      assert.strictEqual(stops.why, k.live.why);
+      return;
+    }
+    assert.ok(!stops.why, `${k.name}: ${stops.why}`);
+    const st = fakeClaude(k, snap);
+    const r = await IB.deleteSelection(st.io, model, stops, { cols: FX.cols });
+    assert.ok(r.ok, `${k.name}: ${r.why}`);
+    assert.strictEqual(st.text.join(''), k.raw, `${k.name}: the box's text after the delete`);
+    assert.strictEqual(r.deleted, k.live.deleted, `${k.name}: as many Backspaces as live`);
+    // every Backspace went in one batch, after every move
+    const last = st.sends[st.sends.length - 1];
+    assert.match(last, /^\x7f+$/);
+    assert.ok(st.sends.slice(0, -1).every((s) => !s.includes('\x7f')));
+  });
+}
+
+test('a selection made right to left is the same selection', async () => {
+  const k = FX.cases.find((c) => c.name === 'wrapped-hidden-space');
+  const model = IB.boxModel(await screenAt(k));
+  const a = IB.selectionStops(model, k.sel);
+  const b = IB.selectionStops(model, { start: k.sel.end, end: k.sel.start });
+  assert.deepStrictEqual(a, b);
+  assert.deepStrictEqual(a.start, { x: 44, y: k.sel.start.y });
+  assert.strictEqual(a.cells, 15, '"text that" + "should": the hidden space at the wrap is not drawn');
+});
+
+test('the box changing while the cursor moves stops it before any Backspace', async () => {
+  const k = FX.cases.find((c) => c.name === 'three-rows');
+  const snap = await screenAt(k);
+  const model = IB.boxModel(snap);
+  const st = fakeClaude(k, snap, { changeAfter: 2 });
+  const r = await IB.deleteSelection(st.io, model, IB.selectionStops(model, k.sel), { cols: FX.cols });
+  assert.ok(!r.ok);
+  assert.match(r.why, /changed/);
+  assert.strictEqual(st.backspaces.length, 0);
+  assert.strictEqual(st.text.join(''), k.text);
+});
+
+test('a cursor drawn somewhere unexpected stops it before any Backspace', async () => {
+  const k = FX.cases.find((c) => c.name === 'single-line');
+  const snap = await screenAt(k);
+  const model = IB.boxModel(snap);
+  for (const cursor of [() => [2, 29], () => [7, snap.cursorY]]) {
+    const st = fakeClaude(k, snap, { cursor });
+    const r = await IB.deleteSelection(st.io, model, IB.selectionStops(model, k.sel), { cols: FX.cols, maxRounds: 6 });
+    assert.ok(!r.ok, 'stopped');
+    assert.strictEqual(st.backspaces.length, 0);
+  }
+});
+
+// What an emoji does (Claude Code counts it two cells, HQ's terminal draws one): from that character on, the cursor is
+// drawn one column right of its character, and would seem to reach a stop one character early
+const shiftedAfter = (from, row) => (at, walk) => (at > from && (row == null || walk[at][1] === row) ? [walk[at][0] + 1, walk[at][1]] : walk[at]);
+test('a cursor drawn a column off its character stops it before any Backspace (start, end, last row)', async () => {
+  const one = FX.cases.find((c) => c.name === 'single-line'); // "quick " selected: characters 4..9
+  const three = FX.cases.find((c) => c.name === 'three-rows'); // ends on the third row
+  for (const [k, cursor] of [[one, shiftedAfter(2)], [one, shiftedAfter(6)], [three, shiftedAfter(115, three.sel.end.y)]]) {
+    const snap = await screenAt(k);
+    const model = IB.boxModel(snap);
+    const st = fakeClaude(k, snap, { cursor });
+    const r = await IB.deleteSelection(st.io, model, IB.selectionStops(model, k.sel), { cols: FX.cols });
+    assert.ok(!r.ok, `${k.name}: stopped`);
+    assert.strictEqual(st.backspaces.length, 0, `${k.name}: ${r.why}`);
+  }
+});
+
+test('an ambiguous row start is checked with one Right and one Left', async () => {
+  // spaces at a wrap that do not fit are drawn on the next row's first cell: two positions show the same place
+  const k = FX.cases.find((c) => c.name === 'spaces-at-wrap');
+  const dup = k.walk.filter((p, i) => k.walk.findIndex((q) => q[0] === p[0] && q[1] === p[1]) !== i);
+  assert.ok(dup.length >= 1, 'the capture shows a cursor place used twice');
+  const snap = await screenAt(k);
+  const model = IB.boxModel(snap);
+  const stops = IB.selectionStops(model, k.sel);
+  // start the cursor on the hidden space itself
+  const st = fakeClaude(k, snap);
+  st.at = k.walk.findIndex((p) => p[0] === dup[0][0] && p[1] === dup[0][1]);
+  const r = await IB.deleteSelection(st.io, model, stops, { cols: FX.cols });
+  assert.ok(r.ok, r.why);
+  assert.strictEqual(st.text.join(''), k.raw);
+});
+
+test('only plain typed text is edited: grey text, chips, emoji, vim mode, a dialog are left alone', () => {
+  const row = (t, dim) => [...t].map((ch, x) => ({ x, w: 1, ch, dim: !!dim && x >= 2 }));
+  const snapOf = (lines, cursorY, extra = {}) => ({
+    rows: lines, typed: lines, cursorX: 4, cursorY,
+    cells: lines.map((l) => row(l, extra.dim)), ...extra,
+  });
+  const RULE = '─'.repeat(40);
+  const ok = IB.boxModel(snapOf([RULE, '❯ fix the tests', RULE], 1));
+  assert.ok(!ok.why, ok.why);
+  assert.strictEqual(ok.rows[1].endX, 15);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ Try "fix lint errors"', RULE], 1, { dim: true })).why, /grey/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ [Pasted text #1 +4 lines] and', RULE], 1)).why, /chip/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ [Image #2] what is this', RULE], 1)).why, /chip/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ ok 👍 thanks', RULE], 1)).why, /emoji/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ a​b', RULE], 1)).why, /cannot place/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ fix it', RULE, '  -- INSERT --'], 1)).why, /vim/);
+  assert.match(IB.boxModel(snapOf([RULE, '❯ fix it', RULE], 5)).why, /cursor/);
+  assert.match(IB.boxModel(snapOf(['Do you want to proceed?', '❯ 1. Yes', '  2. No'], 1)).why, /no input box/);
+});
+
+test('the existing input box readers still work on a snapshot with cells', async () => {
+  const k = FX.cases.find((c) => c.name === 'multi-line');
+  const snap = await screenAt(k);
+  assert.strictEqual(S.inputText(snap), 'line one\nsecond line here');
+  assert.ok(S.promptHoldsText(snap, 'line one\nsecond line here'));
+});
