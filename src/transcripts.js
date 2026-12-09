@@ -31,6 +31,15 @@ function tail(file, bytes) {
 }
 
 function clip(s, n) { s = String(s).trim(); return s.length > n ? s.slice(0, n) + ' …[cut]' : s; }
+// a reply keeps its start and its end (where the conclusion usually is)
+function clipMid(s, n) {
+  s = String(s).trim();
+  if (s.length <= n) return s;
+  const head = Math.round(n / 3), tail = n - head;
+  return s.slice(0, head) + ` …[${s.length - n} characters cut]… ` + s.slice(s.length - tail);
+}
+const BRIEF_RE = /^\[Task from the Team Lead in Claude HQ/;
+const BRIEF_NOTE = "MANAGER/USER: [the Team Lead's brief; pass include_brief to see it]";
 
 function toolLine(b) {
   const i = b.input || {};
@@ -38,7 +47,9 @@ function toolLine(b) {
   return `[used ${b.name}${what ? ': ' + clip(String(what).replace(/\s+/g, ' '), 120) : ''}]`;
 }
 
-function read(sessionId, hint, n = 30) {
+// opts.clip: longest message kept (default 3000 / 4000 as before); opts.brief: keep the Team Lead's brief
+function read(sessionId, hint, n = 30, opts = {}) {
+  const userMax = opts.clip || 3000, replyMax = opts.clip || 4000;
   const file = find(sessionId, hint);
   if (!file) return '(no conversation yet)';
   let text;
@@ -53,15 +64,15 @@ function read(sessionId, hint, n = 30) {
     if (e.type === 'user') {
       if (typeof c === 'string') {
         if (/^<(command|local-command|system-reminder)/.test(c.trim())) continue;
-        msgs.push('MANAGER/USER: ' + clip(c, 3000));
+        msgs.push(!opts.brief && BRIEF_RE.test(c.trim()) ? BRIEF_NOTE : 'MANAGER/USER: ' + clip(c, userMax));
       } else if (Array.isArray(c)) {
         const t = c.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-        if (t && !/^<(system-reminder|command)/.test(t)) msgs.push('MANAGER/USER: ' + clip(t, 3000));
+        if (t && !/^<(system-reminder|command)/.test(t)) msgs.push(!opts.brief && BRIEF_RE.test(t) ? BRIEF_NOTE : 'MANAGER/USER: ' + clip(t, userMax));
       }
     } else if (Array.isArray(c)) {
       const parts = [];
       for (const b of c) {
-        if (b.type === 'text' && b.text.trim()) parts.push(clip(b.text, 4000));
+        if (b.type === 'text' && b.text.trim()) parts.push(b.text.trim());
         else if (b.type === 'tool_use') parts.push(toolLine(b));
       }
       if (parts.length) {
@@ -73,7 +84,27 @@ function read(sessionId, hint, n = 30) {
     }
   }
   if (!msgs.length) return '(no messages yet)';
-  return msgs.slice(-n).join('\n\n');
+  return msgs.slice(-n).map(m => m.startsWith('CLAUDE: ') ? 'CLAUDE: ' + clipMid(m.slice(8), replyMax) : m).join('\n\n');
 }
 
-module.exports = { find, read };
+// The conversation's current context size in tokens: the last main-thread model call's input (fresh + cache written
+// + cache read) plus its output. null when there is no transcript or no usage yet.
+function lastContext(sessionId, hint) {
+  const file = find(sessionId, hint);
+  if (!file) return null;
+  let text;
+  try { text = tail(file, 400_000); } catch { return null; }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"usage"')) continue;
+    let e; try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (e.type !== 'assistant' || e.isSidechain) continue;
+    const u = e.message && e.message.usage;
+    if (!u) continue;
+    const n = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0);
+    if (n > 0) return n;
+  }
+  return null;
+}
+
+module.exports = { find, read, lastContext };

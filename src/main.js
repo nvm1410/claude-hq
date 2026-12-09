@@ -141,8 +141,8 @@ function publicState() {
     activeTabId: state.activeTabId, layout: state.layout, board: state.board,
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
-    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live })),
+    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
+    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t) })),
     lessons: lessons.snapshot(), lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
@@ -244,8 +244,64 @@ function findClaude() {
 }
 const CLAUDE = findClaude();
 
+// ---------------------------------------------------------------- model, effort and advisor per session (0.11.0)
+// The Team Lead always runs on Opus at high effort with the advisor on, whatever the global settings say. A worker
+// from spawn_session runs on what the lead chose (advisor off unless asked for). Any other tab (opened by the manager,
+// or from before 0.11.0) follows the global ~/.claude/settings.json: nothing is passed for it.
+// Advisor on/off goes in the tab's own --settings file: "advisorModel": "" switches it off, a model name switches it
+// on; Claude Code reads it at every start, so a resumed session keeps the choice. HQ never writes the global file.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const MODEL_RE = /^[a-z][a-z0-9.-]{1,60}(\[1m\])?$/i; // an alias or a full model id; it reaches argv, so nothing else
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+function globalAdvisorModel() {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, 'settings.json'), 'utf8')).advisorModel;
+    return typeof m === 'string' && MODEL_RE.test(m) ? m : null;
+  } catch { return null; }
+}
+function runConfig(tab) {
+  if (tab.role === 'lead') return { model: 'opus', effort: 'high', advisor: true };
+  return { model: tab.model || null, effort: tab.effort || null, advisor: typeof tab.advisor === 'boolean' ? tab.advisor : null };
+}
+// what goes into the tab's settings file: nothing (global setting), or advisorModel on / off
+function advisorSetting(tab) {
+  const on = runConfig(tab).advisor;
+  if (on === null) return {};
+  return { advisorModel: on ? (globalAdvisorModel() || 'opus') : '' };
+}
+// short label for list_sessions, the lead's notes and the tab's tooltip, e.g. "sonnet, medium effort, advisor off"
+function runTag(tab) {
+  const c = runConfig(tab);
+  return `${c.model || 'default model'}, ${c.effort ? c.effort + ' effort' : 'default effort'}, advisor ${c.advisor === null ? 'default' : c.advisor ? 'on' : 'off'}${tab.strictMcp ? ', hq tools only' : ''}`;
+}
+// spawn_session's optional model / effort / advisor / strict_mcp, checked
+function spawnOptions(a) {
+  const o = { advisor: a.advisor === true || /^(on|true|yes)$/i.test(String(a.advisor ?? '').trim()) };
+  if (a.model != null && String(a.model).trim()) {
+    const m = String(a.model).trim();
+    if (!MODEL_RE.test(m)) throw new Error('model: give an alias (sonnet, opus, haiku, fable) or a full model id such as claude-sonnet-5-5.');
+    o.model = m;
+  }
+  if (a.effort != null && String(a.effort).trim()) {
+    const e = String(a.effort).trim().toLowerCase();
+    if (!EFFORTS.includes(e)) throw new Error('effort must be one of ' + EFFORTS.join(', ') + '.');
+    o.effort = e;
+  }
+  if (a.strict_mcp === true) o.strictMcp = true;
+  return o;
+}
+// the context size of a tab's conversation, from the last usage in its transcript (tokens; shown on the tab)
+function updateContext(tab, force) {
+  const r = R(tab.id), now = Date.now();
+  if (!force && r.ctxAt && now - r.ctxAt < 20000) return;
+  r.ctxAt = now;
+  const n = transcripts.lastContext(tab.sessionId, tab.transcriptPath);
+  if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
+}
+function ctxLabel(n) { return typeof n === 'number' ? `${Math.round(n / 1000)}k tokens` : 'unknown'; }
+
 // ---------------------------------------------------------------- tabs
-function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null }) {
+function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null, run = null }) {
   const tab = {
     id: crypto.randomBytes(4).toString('hex'),
     role, cwd,
@@ -254,6 +310,7 @@ function newTab({ cwd, name, role = 'worker', task = null, assignedBy = null }) 
     createdAt: Date.now(),
     assignedBy,
     initialTask: task,
+    ...(run || {}), // model / effort / advisor / strictMcp chosen by the lead (spawn_session)
   };
   if (role === 'lead') state.tabs.unshift(tab); else state.tabs.push(tab);
   state.board[tab.id] = {
@@ -279,6 +336,7 @@ function writeSessionFiles(tab) {
   const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
   const settings = {
+    ...advisorSetting(tab), // advisor on / off for this tab (0.11.0)
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${state.secret}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
       UserPromptSubmit: hook(), PostToolUse: hook(),
@@ -309,11 +367,18 @@ function startPty(tab, cols, rows) {
   if (hasTranscript) args.push('--resume', tab.sessionId);
   else args.push('--session-id', tab.sessionId, '--name', tab.name);
   args.push(...remote.args(tab)); // the Team Lead with the Remote switch on: `--remote-control <name>` (name always given)
+  const run = runConfig(tab); // the same choice at every start, so a resume keeps it
+  if (run.model) args.push('--model', run.model);
+  if (run.effort) args.push('--effort', run.effort);
   args.push('--settings', setPath);
-  args.push('--append-system-prompt', prompts.system(tab, state, lessons.promptText(tab)));
+  // the system prompt (with every lesson that applies) goes in a file: no limit from the Windows command line
+  const spPath = path.join(SESS_DIR, tab.id, 'system-prompt.md');
+  fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
+  args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
+  if (tab.strictMcp) args.push('--strict-mcp-config'); // only the hq server, for workers that need no other MCP tools
   args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
-  if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab, tab.assignedBy ? lessons.promptText(tab) : ''));
+  if (!hasTranscript && tab.initialTask) args.push('--', prompts.brief(tab));
 
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription
@@ -330,7 +395,7 @@ function startPty(tab, cols, rows) {
     setLive(tab, 'exited');
     return;
   }
-  log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)));
+  log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
   remote.spawned(tab, proc, cols, rows);
   setLive(tab, 'starting');
@@ -563,12 +628,13 @@ function tickNotes(tab, at) {
   }
 }
 
-// proposed lessons the lead has not decided yet, for its automatic "worker finished" note
+// proposed lessons the lead has not decided yet, for its automatic "worker finished" note: ids only (lessons_pending
+// has the text)
 function pendingLessonsNote() {
   const p = lessons.snapshot().filter(l => l.status === 'proposed' && !l.flagged);
   if (!p.length) return '';
-  const list = p.slice(0, 8).map(l => `[${l.id}] "${l.text}"${l.from ? ' (from ' + l.from + (l.why ? ', why: ' + l.why : '') + ')' : l.why ? ' (why: ' + l.why + ')' : ''}`).join('; ');
-  return ` ${p.length} proposed lesson${p.length > 1 ? 's are' : ' is'} waiting for your decision: ${list}${p.length > 8 ? '; …' : ''}. Decide now with lessons_decide (lessons_pending has the details): approve, reject with a reason, or flag the ones that change the system for the manager.`;
+  const ids = p.slice(0, 8).map(l => l.id).join(', ') + (p.length > 8 ? ', …' : '');
+  return ` ${p.length} proposed lesson${p.length > 1 ? 's' : ''} waiting (${ids}): read them with lessons_pending and decide with lessons_decide.`;
 }
 
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
@@ -583,7 +649,7 @@ function reportToLead(tab) {
   if (tab.lastReported === key) return;
   tab.lastReported = key; save();
   const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}. Use read_session if you need details. ${c.status === 'done' ? ' Compare what it delivered with what was asked; for any real gap, propose a lesson with propose_lesson. If it set up, paused, stopped, resumed or cancelled anything that keeps running on its own, check that running_list shows it correctly (fix it with running_upsert if not).' : ''} If this finishes what the manager asked for, give a short plain-language report.`) + pendingLessonsNote();
+  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" (${runTag(tab)}) ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}.${c.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''} If this finishes the manager's request, report briefly.`) + pendingLessonsNote();
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
@@ -592,14 +658,14 @@ const STATUS = ['working', 'needs_input', 'blocked', 'done'];
 const { KINDS: RUN_KINDS, STATUSES: RUN_STATUSES } = require('./running');
 const T = {
   board_update: {
-    description: 'Post your status to the manager\'s board. Write for a busy manager who does not read code: plain words, no jargon, no file dumps. The card shows one line (the headline) plus needs_from_manager when set; the rest is folded away, and anything longer than a line is cut off on screen. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
+    description: 'Post your status card for a busy manager who does not read code: plain words, no jargon, no file dumps. Only the headline (one line, longer is cut off) and needs_from_manager show; the rest is folded. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
     inputSchema: { type: 'object', properties: {
       status: { type: 'string', enum: STATUS },
-      headline: { type: 'string', description: 'At most about 10 words: what you are doing, or the result. Details go in summary.' },
-      summary: { type: 'string', description: '2-5 short plain sentences: the requirement as you understood it, what you did / are doing, anything risky.' },
-      needs_from_manager: { type: 'string', description: 'One short sentence: exactly what you need from the manager (a decision, access, an approval). Details go in summary. Empty if nothing.' },
-      next_steps: { type: 'string', description: 'What happens next, in one or two sentences.' },
-      progress: { type: 'number', description: 'Rough percent complete, 0-100.' },
+      headline: { type: 'string', description: 'Max ~10 words: what you are doing, or the result. Details go in summary.' },
+      summary: { type: 'string', description: '2-5 short plain sentences: the requirement as understood, what you did / are doing, any risk.' },
+      needs_from_manager: { type: 'string', description: 'One short sentence: exactly what you need (decision, access, approval). Empty if nothing.' },
+      next_steps: { type: 'string', description: 'One or two sentences.' },
+      progress: { type: 'number', description: 'Rough percent, 0-100.' },
     }, required: ['status', 'headline'] },
   },
   list_sessions: {
@@ -607,10 +673,11 @@ const T = {
     inputSchema: { type: 'object', properties: {} },
   },
   read_session: {
-    description: 'Read another session\'s recent conversation (user requests and assistant replies, tool noise summarised) plus its board card. Use it to pick up context or check on another session\'s work.',
+    description: 'Read another session\'s recent conversation (requests and replies, tool use summarised, long messages clipped) plus its board card. Use it to pick up context or check on another session\'s work.',
     inputSchema: { type: 'object', properties: {
       session: { type: 'string', description: 'Session name or id from list_sessions.' },
-      last_messages: { type: 'number', description: 'How many recent messages to return (default 30, max 200).' },
+      last_messages: { type: 'number', description: 'How many recent messages (default 10, max 200).' },
+      include_brief: { type: 'boolean', description: 'Also return the Team Lead\'s brief (its first message). Default false.' },
     }, required: ['session'] },
   },
   notes_list: {
@@ -622,33 +689,35 @@ const T = {
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
   lessons_read: {
-    description: 'Read the Playbook: approved lessons from past work that apply to you (to your project folder, or to all sessions). Your system prompt only has the lessons that existed when this session started, so call this at the start of each new task.',
+    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). Your system prompt already has every one approved before this session started; call this before a new task in a long session, to see lessons approved since.',
     inputSchema: { type: 'object', properties: {} },
   },
   running_list: {
-    description: 'List the Running register: everything that keeps running on its own outside a chat (cloud routines / scheduled agents, Netlify scheduled functions, cron jobs, Windows scheduled tasks, VPS machines, bots, services, funded wallets), with status (running, paused, stopped, cancelled, unknown), where it runs, schedule, cost, how to check and stop it. Check it before setting up or changing such a piece.',
+    description: 'List the Running register: everything that keeps running on its own outside a chat (cloud routines / scheduled agents, scheduled functions, cron jobs, Windows scheduled tasks, VPS machines, bots, services, funded wallets), one line per piece with its status. Pass id (or detail: true) for where it runs, schedule, cost, how to check and stop it. Check it before setting up or changing such a piece.',
     inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'One piece, with all its details.' },
+      detail: { type: 'boolean', description: 'All details for every listed piece (long). Default false.' },
       status: { type: 'string', enum: RUN_STATUSES, description: 'Only pieces with this status.' },
       project: { type: 'string', description: 'Only pieces whose project folder contains this text.' },
       query: { type: 'string', description: 'Only pieces whose name, place, kind or notes contain this text.' },
     } },
   },
   running_upsert: {
-    description: 'Record a piece in the Running register, in the same step as you act on it: whenever you set up anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one. Without id it adds a piece (or updates the one with the same name or the same place); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in the piece\'s history. The manager sees it at once in the Running tab.',
+    description: 'Record a piece in the Running register in the same step as you act on it: when you set up, pause, stop, resume, cancel or delete anything that keeps running on its own (schedule, cloud routine, cron, scheduled function, Windows task, VPS, bot, service, funded wallet). Without id it adds a piece (or updates the one with the same name or the same place); with id it updates that piece. Only the fields you pass change. A status change needs a reason and is kept in its history.',
     inputSchema: { type: 'object', properties: {
-      id: { type: 'string', description: 'Id from running_list, to update that piece. Leave out to add a new one.' },
-      name: { type: 'string', description: 'Short plain name, e.g. "Seer X morning run".' },
+      id: { type: 'string', description: 'Id from running_list, to update that piece. Leave out to add one.' },
+      name: { type: 'string', description: 'Short plain name.' },
       kind: { type: 'string', enum: RUN_KINDS },
-      status: { type: 'string', enum: RUN_STATUSES, description: 'running, paused, stopped, cancelled (ended for good) or unknown (could not check).' },
-      reason: { type: 'string', description: 'Why: what you set up, or why the status changed (who asked, what happened). Required for a status change.' },
-      project: { type: 'string', description: 'Project folder it belongs to (default: your folder, for a new piece).' },
-      where: { type: 'string', description: 'Where it runs: machine / provider / URL, and its id (routine trigger id, site id, task name, wallet address).' },
-      schedule: { type: 'string', description: 'When it runs, e.g. "daily 01:30 UTC", "every 15 min", "always on".' },
-      short: { type: 'string', description: 'Optional: when / where in a few words (max ~5), shown on the piece\'s one-line row in the manager\'s Running tab, e.g. "daily 01:30 UTC" or "Vultr VPS, always on". Left out, it is derived from schedule.' },
-      cost: { type: 'string', description: 'What it costs, if known (e.g. "~$0.40/day API", "EUR 1/month").' },
-      check: { type: 'string', description: 'How to check that it is alive (a read-only command, a dashboard URL, a log).' },
+      status: { type: 'string', enum: RUN_STATUSES, description: 'cancelled = ended for good; unknown = could not check.' },
+      reason: { type: 'string', description: 'What you set up, or why the status changed (who asked, what happened). Required for a status change.' },
+      project: { type: 'string', description: 'Its project folder (default: yours, for a new piece).' },
+      where: { type: 'string', description: 'Machine / provider / URL and its id (trigger id, site id, task name, wallet address).' },
+      schedule: { type: 'string', description: 'When it runs, e.g. "daily 01:30 UTC", "always on".' },
+      short: { type: 'string', description: 'Optional, max ~5 words for its one-line row in the Running tab, e.g. "daily 01:30 UTC". Default: from schedule.' },
+      cost: { type: 'string', description: 'If known, e.g. "~$0.40/day".' },
+      check: { type: 'string', description: 'How to check it is alive (read-only command, dashboard URL, log).' },
       stop: { type: 'string', description: 'How to pause or stop it.' },
-      notes: { type: 'string', description: 'Anything else worth knowing, short and plain.' },
+      notes: { type: 'string', description: 'Anything else, short and plain.' },
     } },
   },
   running_remove: {
@@ -663,24 +732,24 @@ const T = {
     inputSchema: { type: 'object', properties: {} },
   },
   keys_run: {
-    description: 'Run a shell command with chosen keys from Claude HQ\'s Keys section as environment variables, without ever seeing their values. Claude HQ runs it (not your own shell) in your session\'s folder, or a cwd inside it, with no input (stdin closed), and returns the exit code and the output (stdout and stderr), with every occurrence of an injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Refer to a key as %NAME% with shell "cmd" (the default), $env:NAME with "powershell", or $NAME with "bash" (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other project folders. Each use is logged for the manager, and output that had to be hidden is flagged.',
+    description: 'Run a shell command with chosen keys from the Keys section as environment variables, never seeing their values. Claude HQ runs it (not your shell) in your folder or a cwd inside it, stdin closed, and returns the exit code and output with every injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Use %NAME% in cmd (default), $env:NAME in powershell, $NAME in bash (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other folders. Every use is logged for the manager; output that had to be hidden is flagged.',
     inputSchema: { type: 'object', properties: {
       command: { type: 'string', description: 'The command line, e.g. "node scripts/check.mjs".' },
-      keys: { type: 'array', items: { type: 'string' }, description: 'Key names to inject as environment variables, e.g. ["BASE_RPC_URL"].' },
+      keys: { type: 'array', items: { type: 'string' }, description: 'Key names, e.g. ["BASE_RPC_URL"].' },
       shell: { type: 'string', enum: ['cmd', 'powershell', 'bash'], description: 'Default cmd.' },
-      cwd: { type: 'string', description: 'Folder to run in: your session\'s folder (default) or one inside it, absolute or relative to it.' },
-      timeout_seconds: { type: 'number', description: 'Stop it after this many seconds (default 120, max 600).' },
+      cwd: { type: 'string', description: 'Your folder (default) or one inside it, absolute or relative.' },
+      timeout_seconds: { type: 'number', description: 'Default 120, max 600.' },
     }, required: ['command', 'keys'] },
   },
   propose_lesson: {
-    description: 'Propose a lesson for the Playbook: something the team should do differently next time, learned from a mistake or a gap. It waits until the Team Lead or the manager approves it, and does nothing until then. One short sentence, phrased as an instruction (e.g. "Run the tests before reporting done").',
+    description: 'Propose a Playbook lesson: what the team should do differently next time, learned from a mistake or a gap. It does nothing until the Team Lead or the manager approves it.',
     inputSchema: { type: 'object', properties: {
-      title: { type: 'string', description: 'A short title for the manager\'s Playbook list, at most about 8 words (e.g. "Clean git status after every commit"). The manager skims titles; the full lesson is what sessions read.' },
-      lesson: { type: 'string', description: 'The lesson: one short sentence, an instruction for next time.' },
-      scope: { type: 'string', enum: ['all', 'project'], description: '"all" if every session should follow it; "project" if it only concerns one project folder.' },
-      folder: { type: 'string', description: 'For scope "project": the project folder (default: your own folder).' },
+      title: { type: 'string', description: 'Max ~8 words, for the manager\'s Playbook list (e.g. "Clean git status after every commit"); sessions read the full lesson.' },
+      lesson: { type: 'string', description: 'One short sentence, an instruction for next time (e.g. "Run the tests before reporting done").' },
+      scope: { type: 'string', enum: ['all', 'project'], description: '"all": every session should follow it; "project": only one project folder.' },
+      folder: { type: 'string', description: 'For "project": the folder (default: yours).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
-      replaces: { type: 'array', items: { type: 'string' }, description: 'When merging overlapping lessons: the ids (from lessons_read) of the approved lessons this one replaces. They must all have the same scope and folder as this lesson, and the merged lesson must keep every instruction they give. Once the merge is approved they are deleted.' },
+      replaces: { type: 'array', items: { type: 'string' }, description: 'Merging only: ids (from lessons_read) of the approved lessons this replaces. All must have this lesson\'s scope and folder, and the merge must keep every instruction they give. Approving the merge deletes them.' },
     }, required: ['title', 'lesson', 'scope'] },
   },
 };
@@ -696,10 +765,14 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Optional substring to filter folder names.' } } },
   },
   spawn_session: {
-    description: 'Open a new Claude session (a new tab, a new "employee") in a project folder and hand it a task. The brief is everything it will know: include the goal, background, constraints and what "done" looks like. Returns the session name.',
+    description: 'Open a new Claude session (a new tab, a new "employee") in a project folder and hand it a task. The brief is everything it will know: include the goal, background, constraints and what "done" looks like. Pick model, effort and advisor for the task (Sonnet + medium for routine work, Opus + high for hard or risky work, advisor only for hard tasks). Returns the session name.',
     inputSchema: { type: 'object', properties: {
       folder: { type: 'string', description: 'Absolute path, or a folder name under a code root.' },
       task: { type: 'string', description: 'The full, self-contained brief.' },
+      model: { type: 'string', description: 'sonnet, opus, haiku, fable, or a full model id. Default: the manager\'s global setting.' },
+      effort: { type: 'string', enum: EFFORTS, description: 'Default: the global setting.' },
+      advisor: { type: 'boolean', description: 'Turn on the advisor (a stronger model that reviews the work; costly). Default false.' },
+      strict_mcp: { type: 'boolean', description: 'Only the hq tools, no other MCP servers (Gmail, Drive, Chrome, Figma …): a smaller start-up. Default false.' },
       name: { type: 'string', description: 'Short tab name, e.g. "Seer Lab - fix login".' },
     }, required: ['folder', 'task'] },
   },
@@ -724,11 +797,11 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: {} },
   },
   lessons_decide: {
-    description: 'Decide on a proposed lesson. approve: it applies to new sessions and briefs; approving a merge (a lesson with replaces) deletes the lessons it replaces, and is refused unless they all still exist, are approved and have the same scope and folder as the merge. reject: it is deleted (give the reason, e.g. a duplicate of [id], or wrong). flag: it stays pending and is shown to the manager at the top of the Playbook with your note; use it for any lesson that changes the system (Claude HQ itself, permissions or what sessions may do, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force rules) or overrides an earlier instruction from the manager. Merges that compact the Playbook you approve yourself (no flag needed). Your approvals are recorded as "by Team Lead"; the manager can edit or retire any approved lesson.',
+    description: 'Decide on a proposed lesson. approve: it applies to new sessions; approving a merge (with replaces) deletes the lessons it replaces, and is refused unless they all still exist, are approved and share its scope and folder. reject: it is deleted (give the reason, e.g. duplicate of [id], or wrong). flag: it stays pending, shown to the manager at the top of the Playbook with your note; use it for any lesson that changes the system (Claude HQ itself, permissions or what sessions may do, money, deploys, on-chain actions, deleting data, secrets or accounts, git push/merge/force rules) or overrides an earlier instruction from the manager. Approve merges that compact the Playbook yourself (no flag). Your approvals are recorded "by Team Lead".',
     inputSchema: { type: 'object', properties: {
-      id: { type: 'string', description: 'The lesson id from lessons_pending, e.g. L1a2b3c.' },
+      id: { type: 'string', description: 'Lesson id from lessons_pending.' },
       decision: { type: 'string', enum: ['approve', 'reject', 'flag'] },
-      note: { type: 'string', description: 'Short reason. Required for reject and flag (what the manager should weigh).' },
+      note: { type: 'string', description: 'Short reason; required for reject and flag (what the manager should weigh).' },
     }, required: ['id', 'decision'] },
   },
   send_to_session: {
@@ -806,14 +879,14 @@ async function callTool(tab, name, a = {}) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
       }).join('\n') || 'No sessions.';
     case 'read_session': {
       const t = findTab(a.session);
       if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');
-      const n = Math.max(1, Math.min(200, a.last_messages || 30));
+      const n = Math.max(1, Math.min(200, a.last_messages || 10));
       const c = state.board[t.id] || {};
-      const conv = transcripts.read(t.sessionId, t.transcriptPath, n);
+      const conv = transcripts.read(t.sessionId, t.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
       return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}\n--- last ${n} messages ---\n${conv}`;
     }
     case 'notes_list':
@@ -874,10 +947,11 @@ async function callTool(tab, name, a = {}) {
       const live = R(t.id).live;
       if (!a.force && ['working', 'starting', 'needs_approval'].includes(live)) throw new Error(`"${t.name}" is ${liveLabel(live)}, so it was not closed. Wait until it finishes, or pass force: true only if the manager asked for it.`);
       const keepCard = a.keep_card === true;
+      updateContext(t, true);
       closeWorker(t, 'Team Lead', summary, { keepCard });
-      return keepCard
+      return `It ran on ${runTag(t)} (context ${ctxLabel(t.ctx)}). ` + (keepCard
         ? `Closed "${t.name}". Its card stays on the board under Closed with your summary (clear it later with clear_card); the conversation is kept and can be reopened. Now give the manager the summary in your own session.`
-        : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`;
+        : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`);
     }
     case 'notes_append': {
       if (!lead) break;
@@ -931,9 +1005,10 @@ async function callTool(tab, name, a = {}) {
       if (!lead) break;
       const folder = resolveFolder(a.folder);
       if (!folder) throw new Error('Folder not found: ' + a.folder);
-      const t = newTab({ cwd: folder, name: a.name, task: a.task, assignedBy: tab.id });
+      const run = spawnOptions(a); // checked before any tab is made
+      const t = newTab({ cwd: folder, name: a.name, task: a.task, assignedBy: tab.id, run });
       startPty(t);
-      return `Started session "${t.name}" [id ${t.id}] in ${folder}. It will post to the board as it works. Check on it with read_session / list_sessions.`;
+      return `Started session "${t.name}" [id ${t.id}] in ${folder} on ${runTag(t)}. It will post to the board as it works. Check on it with read_session / list_sessions.`;
     }
     case 'send_to_session': {
       if (!lead) break;
@@ -994,6 +1069,7 @@ function onHook(tab, ev) {
     log('cleared', tab.name, tab.sessionId, '->', ev.session_id);
     if (tab.role === 'lead' && ev.session_id && ev.session_id !== tab.sessionId) rememberLeadSession(tab);
     state.board[tab.id] = freshCard(tab, state.board[tab.id], 'Conversation cleared (/clear)');
+    tab.ctx = null; // the new conversation's size comes with its first Stop
     changed();
   }
   if (ev.session_id && ev.session_id !== tab.sessionId) { tab.sessionId = ev.session_id; changed(); }
@@ -1004,7 +1080,9 @@ function onHook(tab, ev) {
       if (!r.ready) { r.ready = true; setTimeout(() => flushQueue(tab), 1500); }
       break;
     case 'UserPromptSubmit': case 'PostToolUse':
-      setLive(tab, 'working'); break;
+      setLive(tab, 'working');
+      if (ev.hook_event_name === 'PostToolUse') updateContext(tab); // at most every 20 s
+      break;
     case 'PermissionRequest':
       setLive(tab, 'needs_approval'); break;
     case 'Notification':
@@ -1013,6 +1091,7 @@ function onHook(tab, ev) {
       break;
     case 'Stop':
       setLive(tab, 'waiting');
+      updateContext(tab, true); // before the report, so the lead's note and list_sessions show the current size
       reportToLead(tab);
       break;
     case 'SessionEnd':
@@ -1505,6 +1584,14 @@ function devControl() {
       try { dbg.detach(); } catch {}
     }
     if (c.type === 'activate') { const t = findTab(c.tab); if (t) activate(t.id); }
+    // call an hq tool as a tab (default: the Team Lead, without starting it), e.g. spawn_session with a model
+    if (c.type === 'tool') {
+      if (!c.tab) ensureLead();
+      const t = c.tab ? findTab(c.tab) : leadTab();
+      let out; try { out = t ? await callTool(t, c.name, c.args || {}) : 'no such tab'; } catch (e) { out = 'Error: ' + e.message; }
+      fs.writeFileSync(path.join(DATA, 'tool-out.txt'), String(out));
+    }
+    if (c.type === 'reopen') { const x = (state.closedWorkers || []).find(w => w.tab.name === c.name || w.tab.id === c.name); if (x) reopenWorker(x.tab.id); }
     if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
@@ -1562,6 +1649,7 @@ app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
     port = server.address().port;
     ensureLead();
+    for (const t of state.tabs) updateContext(t, true); // context size on every tab from the start
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();

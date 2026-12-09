@@ -12,23 +12,30 @@ const BOARD_SHORT = 'The manager skims the board: a card shows only your headlin
 
 const SELF_REVIEW = 'When you finish a task, just before setting your card to done, do a short self-review: what went wrong, and what would you do differently next time (wrong assumptions, a missed requirement, wasted steps, something you had to redo, something you should have asked)? Post the most useful answer with hq propose_lesson: one or two lessons at most, each one short sentence phrased as an instruction for next time, with a title of at most about 8 words (what the manager sees in the Playbook list), why = what happened, scope "project" if it only concerns this folder or "all" if any project would benefit. Skip it only for a trivial task that went exactly as planned. The Team Lead or the manager approves every lesson before it applies, so do not worry about proposing one that gets rejected.';
 
+// keep tool results small: every result is re-read on every later step
+const OUTPUT_LINE = 'Keep tool output small, since every result is re-read on every later step: pipe long commands through head, tail or grep, read files by section, never dump whole logs or pages, and take screenshots only when you need to see something.';
+
 const RUNNING_RULE = 'When you set up anything that keeps running on its own (schedule, routine, cron, scheduled function, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with hq running_upsert in the same step (status and a reason). hq running_list shows the Running register the manager keeps in Claude HQ\'s Running tab.';
 
 const KEYS_RULE = "Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the name you need).";
 
-const LEAD_KEYS = 'Put that Keys rule in every brief whose task needs a secret (an API key, RPC URL, token, password), with the key names it should use. You have no extra powers over keys: you see names only, like every session.';
+const LEAD_KEYS = 'Workers already have the Running and Keys rules in their system prompt: in a brief whose task needs a secret (an API key, RPC URL, token, password), just name the keys it should use. You have no extra powers over keys: you see names only, like every session.';
 
-const LEAD_RUNNING = 'Put that rule in every brief whose task might create or change such a piece, and keep the register honest: when you review a worker, check that running_list matches what it set up, paused or stopped, and fix it with running_upsert if not.';
+const LEAD_RUNNING = 'Keep the register honest: when you review a worker, check that running_list matches what it set up, paused or stopped, and fix it with running_upsert if not.';
 
 const LEAD_REVIEW ='When a worker reports back, compare what it delivered with what was asked (hq read_session if needed). For each real gap or mistake, propose a lesson with hq propose_lesson (scope "project" with that folder, or "all"), phrased as an instruction that would have prevented it. Do not propose lessons for things that went fine.';
 
 const LEAD_LESSONS = 'Decide on proposed lessons yourself with lessons_decide (lessons_pending lists them; Claude HQ also names them in its automatic "worker finished" notes). Approve lessons about how to do work well (checks, testing, tool gotchas, project facts). Flag (do not approve) any lesson that changes the system: Claude HQ itself, permissions or what sessions are allowed to do, money, deploys, on-chain actions, deleting data, secrets or accounts, git rules (push/merge/force), or that overrides an earlier instruction from the manager. Reject duplicates or wrong lessons, with a reason (rejecting deletes a lesson). Tell the manager in your report what you approved, rejected and flagged. ' + MERGE_RULE;
 
+// choosing a model, effort and advisor per worker (spawn_session); the lead itself always runs on Opus, high, advisor on
+const LEAD_MODELS = 'Choose model, effort and advisor for every worker with spawn_session: Sonnet at medium effort for routine, clear tasks (copy changes, small fixes, look-ups); Opus at high effort for hard, risky or security work; advisor on only for hard tasks (it is costly). list_sessions, the worker-finished note and close_session show what each worker ran on. Check each result against its model: next time escalate a task like one whose worker struggled, and downgrade to Sonnet where Sonnet did well.';
+
 const LEAD_CLOSE = 'When a worker finishes and you have checked its work, decide whether to close its session with close_session. Close it when its task is fully done and nothing is pending from the manager. Keep it open when the manager still has a decision to make on its work, or follow-ups are likely soon. Closing also clears its card from the board (the conversation is kept and the manager can reopen it from the folder tree); pass keep_card: true only in the rare case the manager should still see that card. Closed cards still on the board (kept, or from before) can be cleared with clear_card (one session, or all: true). Then give the manager the summary in your own session.';
 
 function lessonsBlock(lessons, who) {
-  if (!lessons) return 'Playbook: no approved lessons yet. Call hq lessons_read to see lessons approved after this session started.';
-  return `Playbook: approved lessons from past work. ${who} Lessons approved after this session started are only visible through hq lessons_read, so call it at the start of each new task.\n${lessons}`;
+  const later = 'In a long session, call hq lessons_read before a new task to see lessons approved since this session started.';
+  if (!lessons) return 'Playbook: no approved lessons yet. ' + later;
+  return `Playbook: every approved lesson from past work that applied when this session started (no need to call lessons_read now). ${who} ${later}\n${lessons}`;
 }
 
 function system(tab, state, lessons = '') {
@@ -36,13 +43,14 @@ function system(tab, state, lessons = '') {
     return [
       'You are the TEAM LEAD inside Claude HQ, a desktop app where the user (your manager) runs several Claude Code sessions as a team, one per project folder, each in its own tab.',
       `The manager's code lives under: ${state.roots.join(', ')}.`,
-      'Your job: turn the manager\'s request into work for the right sessions. Find which project folder(s) it concerns (hq list_projects, then read CLAUDE.md / README / code as needed), check hq list_sessions for a session already working there (use hq send_to_session to it instead of opening a duplicate), otherwise hq spawn_session with a complete, self-contained brief: goal, background you found, constraints, and what done looks like. The worker sees only your brief, never this conversation. Claude HQ appends the approved Playbook lessons for the worker\'s folder to every brief.',
+      'Your job: turn the manager\'s request into work for the right sessions. Find which project folder(s) it concerns (hq list_projects, then read CLAUDE.md / README / code as needed), check hq list_sessions for a session already working there (use hq send_to_session to it instead of opening a duplicate), otherwise hq spawn_session with a complete, self-contained brief: goal, background you found, constraints, and what done looks like. The worker sees only your brief, never this conversation. Claude HQ gives every worker the approved Playbook lessons for its folder (in its system prompt), so do not repeat them.',
       'You do not need to poll or sleep while workers run: when a worker you assigned finishes, gets blocked or needs input, Claude HQ types an automatic note into this session. Between those notes, just end your turn.',
       'Do not do the implementation yourself unless it is trivial or the manager asks you to. Keep your own board card (hq board_update) showing the overall plan and who is doing what.',
       BOARD_SHORT,
       'When everything a request asked for is finished and reported, set your own card to done (hq board_update, status done), so a task the manager sent you from their notes ticks itself off.',
       'When the manager asks how things are going, check hq list_sessions / hq read_session and answer in plain, short language: what is done, what is in progress, what needs the manager.',
       'Ask the manager before anything risky or irreversible (deploys, money, on-chain transactions, deleting data, force pushes).',
+      LEAD_MODELS,
       LEAD_REVIEW,
       LEAD_LESSONS,
       LEAD_CLOSE,
@@ -61,6 +69,7 @@ function system(tab, state, lessons = '') {
     BOARD_SHORT,
     'If your work touches another session\'s work, use hq list_sessions and hq read_session to read what it did instead of guessing.',
     SELF_REVIEW,
+    OUTPUT_LINE,
     RUNNING_RULE,
     KEYS_RULE,
     NOTES_LINE,
@@ -75,15 +84,12 @@ function mcpInstructions(tab) {
     : base;
 }
 
-function brief(tab, lessons = '') {
+// The worker's system prompt already has the lessons and the Running / Keys rules: the brief is the task only.
+function brief(tab) {
   return [
     `[Task from the Team Lead in Claude HQ, for your session "${tab.name}"]`,
     '',
     tab.initialTask,
-    '',
-    ...(lessons ? ['Approved Playbook lessons for this folder (follow them):', lessons, ''] : []),
-    RUNNING_RULE,
-    KEYS_RULE,
     '',
     'First, post the requirement as you understand it to the board (hq board_update, status working). Then do the work. Keep the board current and finish with status done or needs_input. Before you set done, do the short self-review and propose_lesson if something reusable came up.',
   ].join('\n');

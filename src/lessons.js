@@ -11,7 +11,7 @@ const crypto = require('crypto');
 const STATUSES = ['proposed', 'approved']; // what lessons.json keeps
 const DELETES = ['rejected', 'retired'];   // what setStatus accepts on top: both delete the lesson
 const COMPACT_EVERY = 10;                  // approvals between two automatic compaction requests to the Team Lead
-const PROMPT_CAP = 4000; // characters of lessons put into a system prompt or brief (they travel as process arguments)
+const PROMPT_CAP = 24000; // characters of lessons put into a system prompt (written to a file since 0.11.0); only a safety cap
 
 function norm(p) { return path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase(); }
 
@@ -218,28 +218,53 @@ function createLessons(dataDir, log = () => {}) {
   function sourceLabel(l) {
     return { 'manager-up': 'manager 👍', 'manager-down': 'manager 👎', manager: 'manager', 'self-review': 'worker self-review', 'lead-review': 'lead review' }[l.source] || l.source;
   }
-  function line(l, withIds) { return `- ${withIds ? `[${l.id}] ` : ''}(${l.scope === 'all' ? 'all sessions' : 'only project ' + l.folder}) ${l.text}`; }
 
   // the lessons a session should see: for a worker, the ones for its folder; for the lead, all of them
   function forSession(tab) {
     const ap = data.lessons.filter(l => l.status === 'approved');
     return tab.role === 'lead' ? ap : ap.filter(l => appliesTo(l, tab.cwd));
   }
+  // Grouped for prompts and lessons_read: project lessons first (one heading per folder), then the ones for all
+  // sessions; newest first inside each group, so a cap drops the oldest.
+  function grouped(list) {
+    const at = (l) => l.decidedAt || l.createdAt || 0;
+    const byNew = (x, y) => at(y) - at(x);
+    const folders = new Map();
+    for (const l of list.filter(l => l.scope !== 'all')) {
+      const k = norm(l.folder || '?');
+      if (!folders.has(k)) folders.set(k, { folder: l.folder || '?', items: [] });
+      folders.get(k).items.push(l);
+    }
+    const groups = [...folders.values()].map(g => ({ head: `For project ${g.folder}:`, items: g.items.sort(byNew) }));
+    const all = list.filter(l => l.scope === 'all').sort(byNew);
+    if (all.length) groups.push({ head: 'For all sessions:', items: all });
+    return groups;
+  }
+  function groupedText(list, withIds, cap = Infinity) {
+    const out = []; let n = 0, left = 0;
+    for (const g of grouped(list)) {
+      const lines = [];
+      for (const l of g.items) {
+        const s = `- ${withIds ? `[${l.id}] ` : ''}${l.text}`;
+        if (n + s.length > cap) { left++; continue; }
+        lines.push(s); n += s.length + 1;
+      }
+      if (lines.length) { out.push(g.head, ...lines); n += g.head.length + 1; }
+    }
+    return out.join('\n') + (left > 0 ? `\n- …and ${left} older ones: call hq lessons_read to see them all.` : '');
+  }
   function promptText(tab, cwdOverride) {
     const list = cwdOverride ? data.lessons.filter(l => appliesTo(l, cwdOverride)) : forSession(tab);
     if (!list.length) return '';
-    const out = []; let n = 0;
-    for (const l of list) { const s = line(l, false); if (n + s.length > PROMPT_CAP) break; out.push(s); n += s.length + 1; }
-    const more = list.length - out.length;
-    return out.join('\n') + (more > 0 ? `\n- …and ${more} more: call hq lessons_read to see them all.` : '');
+    return groupedText(list, false, PROMPT_CAP);
   }
   function readText(tab) {
     const list = forSession(tab);
     const pending = data.lessons.filter(l => l.status === 'proposed').length;
     const head = tab.role === 'lead'
-      ? `Approved Playbook lessons (${list.length}, all projects). Apply them yourself, and pass the ones that fit into your briefs (Claude HQ also adds the ones for the worker's folder to every brief).`
+      ? `Approved Playbook lessons (${list.length}, all projects). Apply them yourself; Claude HQ puts the ones for a worker's folder in that worker's system prompt.`
       : `Approved Playbook lessons that apply to you (${list.length}). Follow them.`;
-    let s = head + '\n' + (list.map(l => line(l, true)).join('\n') || '(none yet)');
+    let s = head + '\n' + (groupedText(list, true) || '(none yet)');
     s += tab.role === 'lead'
       ? `\n\nProposed and waiting for a decision: ${pending} (they do not apply until approved). List them with lessons_pending and decide with lessons_decide.`
       : `\n\nProposed and waiting for approval: ${pending} (they do not apply until the Team Lead or the manager approves them).`;
