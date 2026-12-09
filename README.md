@@ -91,6 +91,16 @@ Notifications never take the focus either; only your click on one brings the win
   jump to its tab. Sessions are told to keep the headline to about 10 words and *needs_from_manager* to one short
   sentence; the full text is always stored, and `read_session` returns all of it.
   Since 0.8.0 long links and other long unbroken text wrap inside an unfolded card, and links on cards are clickable.
+- **Model, effort and advisor per worker** (since 0.11.0): the Team Lead picks them for each worker it starts
+  (`spawn_session` with `model`, `effort`, `advisor`), e.g. Sonnet at medium effort for routine tasks and Opus at high
+  effort for hard ones; the advisor is off unless the lead turns it on. The Team Lead itself always runs on Opus at
+  high effort with the advisor on, whatever your global Claude Code settings say. Sessions you open yourself follow
+  your global settings. The choice is kept across a restart, a close and a reopen; each tab's tooltip,
+  `list_sessions` and the lead's "worker finished" note show it. The advisor is switched per tab through the tab's own
+  `--settings` file (`"advisorModel": ""` is off); your global `~/.claude/settings.json` is never changed.
+- **Context size on every tab** (since 0.11.0): a small number after the tab's name (e.g. *54k*) is the size of the
+  session's conversation, from the last step in its transcript. Above 150k it turns orange: every step re-reads the
+  whole conversation, so a `/compact` or a fresh session makes the next steps cheaper. Nothing is typed for you.
 - **Links** (since 0.8.0): a click on an http(s) link in a terminal (Claude Code prints its links as terminal
   hyperlinks) or on a Board card opens it in your default browser straight away, with no dialog. Other kinds of
   links are refused. `hq.log` gets one line per click with the site's host name only.
@@ -195,10 +205,12 @@ Notifications never take the focus either; only your click on one brings the win
   the Playbook keeps only pending and approved lessons (on the first start after this change the old rejected,
   retired and merged ones were deleted, after a copy of the file was saved as `lessons.before-purge.json`). (A Team
   Lead conversation resumed from before 0.4.0 gets the two tools and their descriptions, which carry the flag rule, but
-  not the rule in its system prompt; *New conversation* gives it that.) Approved lessons are added to every new
-  session's system prompt (`--append-system-prompt`) and to every brief the Team Lead writes, and any session can read
-  the current list with `lessons_read` (a resumed session keeps the system prompt it started with, so this is how it
-  sees newer lessons).
+  not the rule in its system prompt; *New conversation* gives it that.) Since 0.11.0 every approved lesson that applies
+  goes into a session's system prompt (written to a file, `--append-system-prompt-file`, so there is no small cap):
+  the ones for its project first, under one heading per folder, then the ones for all sessions, newest first. The
+  brief no longer repeats them. A session in a git worktree also gets its main repo's project lessons. Any session
+  can read the current list with `lessons_read` (a long-running session uses it to see lessons approved since it
+  started).
   **The Team Lead compacts the Playbook itself:** after every 10 approvals (merges do not count; the count is kept in
   `lessons.json`), Claude HQ types one request into the Team Lead (starting it if needed). The lead groups lessons that
   overlap and have the same scope and folder, proposes one merged lesson per group with `propose_lesson`
@@ -385,8 +397,10 @@ Each session is launched with:
   `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--remote-control "Claude HQ - <name>"` for the Team Lead only, while the Remote switch is on
-- `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval
-- `--append-system-prompt` explaining the team, the board and the approved Playbook lessons for its folder
+- `--model` / `--effort` when the Team Lead chose them for a worker (the Team Lead itself: `opus`, `high`)
+- `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval,
+  and `advisorModel` when the advisor is switched on or off for that tab
+- `--append-system-prompt-file` (the tab's `system-prompt.md`) explaining the team, the board and the approved Playbook lessons for its folder
 
 App data (state, per-session config, `hq.log`) lives in `%APPDATA%\Claude HQ`. Notes are plain `.md` files in
 `%APPDATA%\Claude HQ\notes` (archived ones in `notes\archive`; `notes\index.json` keeps the tab order, the active

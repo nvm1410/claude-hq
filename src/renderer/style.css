@@ -105,6 +105,8 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .tab input { background: #0e1013; color: var(--text); border: 1px solid var(--accent); font: inherit; width: 140px; }
 .tab.lead .nm::before { content: "★ "; color: var(--accent); }
 .tab.dragover { box-shadow: inset 3px 0 var(--accent); }
+#tabs .tab .ctx { flex: none; font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+#tabs .tab .ctx.big { color: var(--need); font-weight: 600; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
 .dot.working, .dot.starting { background: var(--work); animation: pulse 1.4s infinite; }

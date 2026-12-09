@@ -15,6 +15,15 @@
   let revealTimer = null;
   let lastBox = null, dirty = false, lastSig = '', seenAsked = 0;
   let folderList = null;     // folder suggestions for the "limit to" field
+  // An open Add / Edit form is rebuilt only by its own Save / Cancel. When something else re-renders the list (a click on
+  // another key, Reveal), what was typed is copied over to the new form at once; the copy is dropped right after.
+  let carry = null;          // { key, name, value, desc, projects } only during one re-render
+  let focusForm = null;      // the form to focus once, right after it was opened
+  function carryForm(box) {
+    const f = box && box.querySelector('.kform'); if (!f) return;
+    const g = (k) => { const x = f.querySelector(`[data-k="${k}"]`); return x ? x.value : ''; };
+    carry = { key: f.dataset.form, name: g('name'), value: g('value'), desc: g('desc'), projects: g('projects'), plain: !!f.querySelector('.kval.plain') };
+  }
 
   const all = () => (S && S.keys) || [];
 
@@ -34,13 +43,13 @@
   // ------------------------------------------------------------ add / edit form
   function form(k) {
     const isNew = !k;
-    const f = el('div', 'rform kform');
+    const f = el('div', 'rform kform'); f.dataset.form = isNew ? 'new' : k.name;
     const row = (label, node, wide) => { const r = el('label', 'rrow' + (wide ? ' wide' : '')); r.append(el('span', null, label), node); f.append(r); return node; };
     const name = row('Name (like an environment variable)', el('input'), true);
-    name.value = k ? k.name : ''; name.placeholder = 'e.g. BASE_RPC_URL'; name.spellcheck = false; name.autocomplete = 'off';
+    name.dataset.k = 'name'; name.value = k ? k.name : ''; name.placeholder = 'e.g. BASE_RPC_URL'; name.spellcheck = false; name.autocomplete = 'off';
     name.oninput = () => { const p = name.selectionStart; name.value = name.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'); name.setSelectionRange(p, p); };
     // the value box is masked like a password; multi-line values (a PEM key) work too
-    const val = el('textarea', 'kval'); val.rows = 2; val.spellcheck = false; val.autocomplete = 'off';
+    const val = el('textarea', 'kval'); val.rows = 2; val.spellcheck = false; val.autocomplete = 'off'; val.dataset.k = 'value';
     val.placeholder = isNew ? 'the secret value' : 'leave empty to keep the current value; type or paste to replace it';
     const vwrap = el('div', 'kvalrow');
     const show = el('button', 'kshow', 'show'); show.type = 'button'; show.title = 'Show what you are typing';
@@ -48,13 +57,18 @@
     show.onclick = () => { const on = val.classList.toggle('plain'); show.textContent = on ? 'hide' : 'show'; };
     vwrap.append(val, show);
     row(isNew ? 'Value' : 'New value (optional)', vwrap, true);
-    const desc = row('Description (optional)', el('input'), true); desc.value = k ? k.desc : ''; desc.placeholder = 'what it is for, e.g. Base mainnet RPC (Alchemy)';
-    const proj = el('textarea'); proj.rows = 2; proj.value = k ? k.projects.join('\n') : ''; proj.placeholder = 'empty = every project may use it; or one folder per line, e.g. D:\\Code\\liquidity';
+    const desc = row('Description (optional)', el('input'), true); desc.dataset.k = 'desc'; desc.value = k ? k.desc : ''; desc.placeholder = 'what it is for, e.g. Base mainnet RPC (Alchemy)';
+    const proj = el('textarea'); proj.rows = 2; proj.dataset.k = 'projects'; proj.value = k ? k.projects.join('\n') : ''; proj.placeholder = 'empty = every project may use it; or one folder per line, e.g. D:\\Code\\liquidity';
     const pick = el('select', 'kpick'); pick.append(new Option('Add a folder…', ''));
     folders().then((list) => { for (const x of list) pick.append(new Option(x, x)); });
     pick.onchange = () => { if (pick.value) { proj.value = (proj.value.trim() ? proj.value.trim() + '\n' : '') + pick.value; pick.value = ''; } };
     const pw = el('div', 'kprojrow'); pw.append(proj, pick);
     row('Only for these project folders (optional)', pw, true);
+    if (carry && carry.key === f.dataset.form) {
+      name.value = carry.name; val.value = carry.value; desc.value = carry.desc; proj.value = carry.projects;
+      if (carry.plain) { val.classList.add('plain'); show.textContent = 'hide'; }
+    }
+    carry = null;
     const act = el('div', 'lact');
     const cancel = el('button', null, 'Cancel');
     const save = el('button', 'primary', isNew ? 'Add key' : 'Save');
@@ -71,7 +85,7 @@
     f.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel.click(); } if (e.key === 'Enter' && e.ctrlKey) save.click(); };
     act.append(el('span', 'kformnote', 'Encrypted on this PC (Windows DPAPI). Sessions see the name, never the value.'), el('span', 'grow'), cancel, save);
     f.append(act);
-    setTimeout(() => (isNew ? name : val).focus(), 0);
+    if (focusForm === f.dataset.form) { focusForm = null; setTimeout(() => (isNew ? name : val).focus(), 0); }
     return f;
   }
 
@@ -122,7 +136,7 @@
     meta.append(el('span', null, k.lastUsed ? `last used ${when(k.lastUsed.at)} by ${k.lastUsed.by}` : 'not used yet'));
     c.append(meta);
     const act = el('div', 'lact');
-    act.append(B('Edit', () => { editing = k.name; rerender(true); }, null, 'Change the name, description or folders, or replace the value (the old one is never shown)'));
+    act.append(B('Edit', () => { editing = k.name; focusForm = k.name; rerender(true); }, null, 'Change the name, description or folders, or replace the value (the old one is never shown)'));
     act.append(B(`Usage (${k.usage.length})`, () => { if (usageOpen.has(k.name)) usageOpen.delete(k.name); else usageOpen.add(k.name); rerender(true); }));
     act.append(el('span', 'grow'));
     act.append(B('Delete', async () => {
@@ -152,7 +166,9 @@
   function hideReveal() {
     clearTimeout(revealTimer); revealed = null;
     for (const v of document.querySelectorAll('#keysView .kv.on')) { v.textContent = DOTS; v.classList.remove('on'); }
-    lastSig = ''; rerender(true);
+    lastSig = '';
+    // the value is scrubbed above; an open Add / Edit form is left alone (it redraws on its Save / Cancel)
+    if (!(editing && lastBox && lastBox.querySelector('.kform'))) rerender(true);
   }
   async function copy(name) {
     const r = await hq.keysCopy(name);
@@ -177,7 +193,7 @@
     const info = el('span', 'linfo', 'ⓘ');
     info.title = 'Secrets that act like environment variables. Sessions see the names (keys_list) and use them through keys_run: Claude HQ runs their command with the key set, and hides the value everywhere in the output. No session can read a value.\n\nHiding the value protects against accidents (a stack trace or debug print showing an RPC URL). It is not a sandbox: a command written to leak a value on purpose can. Values are encrypted for your Windows user, so a copy of the disk is useless, but programs running as you could decrypt them.\n\nClick a key for its description, folder limits, Reveal / Copy and its usage log.';
     top.append(info, el('span', 'grow'));
-    const add = el('button', 'primary', '+ Add key'); add.onclick = () => { editing = 'new'; rerender(true); };
+    const add = el('button', 'primary', '+ Add key'); add.onclick = () => { editing = 'new'; focusForm = 'new'; rerender(true); };
     top.append(add);
     wrap.append(top);
     if (editing === 'new') { const c = el('div', 'kkey editing'); c.append(form(null)); wrap.append(c); }
@@ -190,8 +206,9 @@
   function rerender(force) {
     if (!lastBox || !panelShows('keys')) return;
     if (force) { const ae = document.activeElement; if (ae && lastBox.contains(ae)) ae.blur(); dirty = false; if (!editing) lastBox.replaceChildren(); }
-    if (force && lastBox.querySelector('.kform')) lastBox.replaceChildren();
+    if (force && lastBox.querySelector('.kform')) { carryForm(lastBox); lastBox.replaceChildren(); }
     render(lastBox);
+    carry = null; // never kept past this re-render
   }
   document.addEventListener('focusout', () => setTimeout(() => {
     if (!dirty || !lastBox || !panelShows('keys')) return;
