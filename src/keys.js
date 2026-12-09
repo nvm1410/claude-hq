@@ -55,7 +55,9 @@ function variants(value) {
   const out = new Map(); // text -> { ci: case-insensitive?, pre / post: base64 characters that mix value bits with others }
   const add = (s, ci, pre = 0, post = 0) => { if (s && s.length >= 4 && !out.has(s)) out.set(s, { ci: !!ci, pre, post }); };
   add(value);
-  for (const part of urlParts(value)) { add(part); add(encodeURIComponent(part), true); }
+  // keys saved before values were trimmed (0.11.0) may carry spaces or a line break around them
+  if (value.trim() !== value) add(value.trim());
+  for (const part of urlParts(value.trim())) { add(part); add(encodeURIComponent(part), true); }
   const uc = encodeURIComponent(value); add(uc, true); add(uc.replace(/%20/g, '+'), true); add(encodeURI(value), true);
   add(JSON.stringify(value).slice(1, -1));
   add(value.replace(/\\/g, '\\\\'));
@@ -176,8 +178,10 @@ function quoteArg(a) {
 // The job wrapper: a small PowerShell script that puts itself in a new job object with "kill on job close", then
 // starts HQ_RUN_FILE with the command line HQ_RUN_ARGS (taken from its environment, so no extra quoting layer) and
 // exits with its exit code. Every process started from there on is in the job; when the wrapper exits or is killed,
-// Windows closes the job and stops whatever is still running in it. Exit code 125 + JOB_FAILED: no job, nothing run.
+// Windows closes the job and stops whatever is still running in it. No job: it prints JOB_FAILED_LINE and exits 125
+// without running anything (a command that exits 125 by itself is told apart by that line).
 const JOB_FAILED = 125;
+const JOB_FAILED_LINE = '[Claude HQ: no job object, command not run]';
 const JOB_WRAP = String.raw`
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
@@ -201,7 +205,7 @@ public static class HqJob {
 }
 '@
 $ok = $false; try { $ok = [HqJob]::Enter() } catch {}
-if (-not $ok) { exit 125 }
+if (-not $ok) { [Console]::Error.WriteLine('[Claude HQ: no job object, command not run]'); exit 125 }
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $env:HQ_RUN_FILE; $psi.Arguments = $env:HQ_RUN_ARGS; $psi.UseShellExecute = $false
 Remove-Item env:HQ_RUN_FILE, env:HQ_RUN_ARGS
@@ -421,7 +425,10 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
       try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
       p.stdout.on('data', take); p.stderr.on('data', take);
       p.on('error', (e) => finish(null, e.message));
-      p.on('close', (code) => finish(code === JOB_FAILED ? null : code, code === JOB_FAILED ? 'the command could not be put in a job object, so it was not run' : undefined));
+      p.on('close', (code) => {
+        const noJob = code === JOB_FAILED && Buffer.concat(head).toString('utf8').trim() === JOB_FAILED_LINE;
+        finish(noJob ? null : code, noJob ? 'the command could not be put in a job object, so it was not run' : undefined);
+      });
       // a timed-out command: the wrapper is stopped with its tree, and closing its job stops everything else
       const timer = setTimeout(() => {
         timedOut = true;

@@ -99,6 +99,11 @@ const fakeStorage = {
 const pings = () => (execSync('tasklist /FI "IMAGENAME eq PING.EXE" /FO CSV /NH').toString().match(/PING\.EXE/gi) || []).length;
 const win = process.platform === 'win32';
 
+test('a value saved untrimmed (before 0.11.0) is still hidden, with or without its spaces', () => {
+  const r = hide(`  ${FAKE}\n`, `got ${FAKE} here`);
+  assert.strictEqual(r.text, 'got [KEY:K] here');
+});
+
 test('keys: values are trimmed on save', { skip: !win }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-keys-'));
   const K = createKeys(dir, () => {}, fakeStorage);
@@ -114,8 +119,9 @@ test('keys_run: hides the value, and stops what the command left running (start 
   const tab = { id: 'test0001', name: 'test', cwd: dir };
   const before = pings();
   // cmd: a detached ping and a printed value
-  let out = await K.run(tab, { keys: ['HQ_TEST_KEY'], command: 'start "" /b ping -n 30 127.0.0.9 >nul & node -e "console.log(process.env.HQ_TEST_KEY)" & exit /b 4' });
-  assert.match(out, /Exit code 4/);
+  let out = await K.run(tab, { keys: ['HQ_TEST_KEY'], command: 'start "" /b ping -n 30 127.0.0.9 >nul & node -e "console.log(process.env.HQ_TEST_KEY)" & cd & exit /b 125' });
+  assert.match(out, /Exit code 125/, 'a command\'s own exit code 125 is not taken for a job failure');
+  assert.ok(out.toLowerCase().includes(dir.toLowerCase()), 'runs in the session\'s folder');
   assert.ok(out.includes('[KEY:HQ_TEST_KEY]'), out);
   assert.ok(!out.includes(FAKE));
   // powershell: Start-Process (a separate process, not a child pipe)
