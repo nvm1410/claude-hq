@@ -23,6 +23,20 @@ Run from source while developing: `npm start` (or double-click `Claude HQ.cmd`).
 `npm run icon` re-renders `build/icon.png` (copy it to `src/icon.png` for the window icon). The installer is
 not code-signed, so Windows SmartScreen may warn the first time you run it ("More info" → "Run anyway").
 
+**Auto-resume after a restart HQ started itself (since 0.12.1).** Installing a build or relaunching HQ brings every
+tab back paused. A session that is about to restart HQ (running the installer, or a relaunch script) first calls the
+hq tool `announce_restart` (`reason` install with the `version` being installed, or relaunch). HQ writes a one-time
+marker (`restart-pending.json` in its data folder) and keeps its list of busy workers current until it stops: busy =
+working, starting or at a prompt, or a card that says working or blocked. When HQ comes back, it reads and deletes the
+marker, and acts only if the marker is fresh (10 minutes for an install, 3 for a relaunch) and the version now running
+is the one it named. A crash, a manual start, a failed install or an old marker types nothing. HQ then starts the
+Team Lead and types one note into it, and into no worker: *"[Claude HQ, automatic] HQ restarted after installing
+0.12.1. These workers were busy: A, B. Resume them (tell each to check its state first)."* It types only when the
+lead is idle (also after an Esc: 10 s with no output), no prompt or question is open, its input box is empty (no
+draft) and the PC has not been used for 5 s. Otherwise it waits, and gives up after 2 minutes. hq.log has an
+`auto-resume:` line for each step and for why it waited or gave up. **To turn it off:** right-click the Team Lead tab
+> *Auto-resume: after HQ restarts itself, tell the lead who was busy* (a ✓ means on; on by default).
+
 **Starting without taking the focus (`--background`)**: `"Claude HQ.exe" --background` starts the app minimized on the
 taskbar without activating it, so whatever you are in (a full-screen game) keeps the focus; click the taskbar button
 when you want it (it opens maximized if it was). Launching it again with `--background` while it runs does nothing (a
@@ -447,7 +461,7 @@ Each session is launched with:
   answered an approval with a key until Claude moves on (a question with several steps stays open). There, Claude's
   grey example text and suggestions do not count as text in the box, and the Enter goes only when the box shows HQ's
   own message (also when it wraps over several rows) (since 0.11.1).
-  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
+  Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove`, `announce_restart` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `lessons_update`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--remote-control "Claude HQ - <name>"` for the Team Lead only, while the Remote switch is on
@@ -467,7 +481,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; `HQ_DEV_LEAD_CHEAP=1` runs the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

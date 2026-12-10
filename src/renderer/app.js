@@ -837,6 +837,8 @@ function renderTabs() {
           if (ok === 0) hq.newLead();
         }],
         ...(S.prevLeads ? [['Switch back to the previous conversation', () => hq.previousLead()]] : []),
+        // auto-resume (src/restart-note.js): after a restart HQ started itself, one note into the lead naming busy workers
+        [(S.autoResumeLead ? '✓ ' : '') + 'Auto-resume: after HQ restarts itself, tell the lead who was busy', () => hq.setUi({ autoResumeLead: !S.autoResumeLead })],
       ];
       showMenu(e.clientX, e.clientY, [
         ['Rename', () => renameTab(el, t)],

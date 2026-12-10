@@ -26,6 +26,7 @@ const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
 const { createTyping, quietIdle } = require('./typing');
 const { createScreen, atEmptyPrompt, promptHoldsText } = require('./screen');
+const restartNote = require('./restart-note');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
@@ -191,6 +192,7 @@ function publicState() {
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t) })),
+    autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
@@ -306,7 +308,8 @@ function globalAdvisorModel() {
   } catch { return null; }
 }
 function runConfig(tab) {
-  if (tab.role === 'lead') return { model: 'opus', effort: 'high', advisor: true };
+  // HQ_DEV_LEAD_CHEAP=1 (dev instance only): a test Team Lead on sonnet, low effort, so live tests cost little
+  if (tab.role === 'lead') return DEV && process.env.HQ_DEV_LEAD_CHEAP === '1' ? { model: 'sonnet', effort: 'low', advisor: false } : { model: 'opus', effort: 'high', advisor: true };
   return { model: tab.model || null, effort: tab.effort || null, advisor: typeof tab.advisor === 'boolean' ? tab.advisor : null };
 }
 // what goes into the tab's settings file: nothing (global setting), or advisorModel on / off
@@ -587,6 +590,61 @@ setInterval(async () => {
   } finally { quietBusy = false; }
 }, 2000).unref();
 
+// ---------------------------------------------------------------- auto-resume after a restart HQ started (src/restart-note.js)
+function busyNow() {
+  return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+}
+// after announce_restart: keep the marker's busy list current until HQ stops (an install script kills HQ ~30 s later)
+let pendingRestart = null;
+setInterval(() => {
+  if (!pendingRestart) return;
+  if (Date.now() - pendingRestart.at > restartNote.MAX_AGE[pendingRestart.reason]) { pendingRestart = null; return; } // no restart came: stale now
+  const busy = busyNow();
+  if (busy.join('\n') === pendingRestart.busy.join('\n')) return;
+  pendingRestart.busy = busy;
+  try { restartNote.writeMarker(DATA, pendingRestart); } catch (e) { log('auto-resume: marker update failed', e.code || e.message); }
+}, 2000).unref();
+// HQ_DEV only: a fake "seconds since the PC was last used" (dev-cmd idle; HQ_DEV_IDLE sets it from the start)
+let devIdle = DEV && /^\d+$/.test(process.env.HQ_DEV_IDLE || '') ? Number(process.env.HQ_DEV_IDLE) : null;
+function pcIdleSec() { return devIdle !== null ? devIdle : powerMonitor.getSystemIdleTime(); }
+let resumeRun = null;
+function resumeAfterRestart() {
+  const got = restartNote.takeMarker(DATA, { version: app.getVersion(), pid: process.pid });
+  if (!got.fire) { if (got.why !== 'no marker (not a restart HQ started)') log('auto-resume: no note:', got.why); return; }
+  if (state.autoResumeLead === false) { log('auto-resume: no note: turned off (Team Lead tab menu)'); return; }
+  const lead = leadTab();
+  if (!lead) { log('auto-resume: no note: no Team Lead tab'); return; }
+  const text = restartNote.noteText(got.marker);
+  const t0 = Date.now();
+  let upAt = 0, lastWhy = '', timer = null, done = false;
+  log('auto-resume: HQ restarted after', got.marker.reason, got.marker.version, '(announced by', got.marker.by + '); waiting to type the note into', lead.name);
+  if (!R(lead.id).proc) startPty(lead);
+  const stop = (why) => { if (done) return; done = true; clearTimeout(timer); resumeRun = null; log('auto-resume: note not typed:', why); };
+  const tick = async () => {
+    timer = null;
+    if (done) return;
+    const t = leadTab();
+    if (!t || t.id !== lead.id) return stop('the Team Lead tab changed');
+    const r = R(t.id);
+    if (r.proc && r.ready && !upAt) upAt = Date.now();
+    const deadline = (upAt || t0) + restartNote.WAIT_MS;
+    let screenEmpty = false;
+    if (r.screen) { await r.screen.settle(); if (done) return; screenEmpty = atEmptyPrompt(r.screen.snap()); }
+    const why = restartNote.leadGate(r, { screenEmpty, idleSec: pcIdleSec() });
+    if (why === 'ok') {
+      done = true; resumeRun = null;
+      log('auto-resume: typing the note into', t.name, 'after', Math.round((Date.now() - t0) / 1000), 's');
+      sendText(t, text);
+      return;
+    }
+    if (why !== lastWhy) { lastWhy = why; log('auto-resume: waiting:', why); }
+    if (Date.now() >= deadline) return stop(`gave up after ${Math.round((Date.now() - (upAt || t0)) / 1000)} s (${why})`);
+    timer = setTimeout(tick, 1000);
+  };
+  resumeRun = { stop };
+  timer = setTimeout(tick, 1000);
+}
+
 function closeTab(tabId) {
   const closing = tabById(tabId);
   // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
@@ -785,6 +843,13 @@ const T = {
       next_steps: { type: 'string', description: 'One or two sentences.' },
       progress: { type: 'number', description: 'Rough percent, 0-100.' },
     }, required: ['status', 'headline'] },
+  },
+  announce_restart: {
+    description: 'Call this right before you restart Claude HQ yourself (running its installer, or a script that relaunches it). HQ records which workers are busy, and after the restart types one note into the Team Lead so it can resume them. Without it, every tab comes back paused and nobody is told. Only for a restart you are about to start now.',
+    inputSchema: { type: 'object', properties: {
+      reason: { type: 'string', enum: ['install', 'relaunch'], description: 'install = a new HQ build is being installed; relaunch = HQ is restarted without installing.' },
+      version: { type: 'string', description: 'For an install: the version being installed, e.g. "0.12.1". HQ acts on the note only if that version is the one that comes back.' },
+    }, required: ['reason'] },
   },
   list_sessions: {
     description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline.',
@@ -1003,6 +1068,17 @@ async function callTool(tab, name, a = {}) {
       if (!STATUS.includes(a.status)) throw new Error('status must be one of ' + STATUS.join(', '));
       boardUpdate(tab, a);
       return 'Board updated.';
+    case 'announce_restart': {
+      const m = restartNote.makeMarker({ reason: a.reason, version: a.version, current: app.getVersion(), by: tab.name, busy: busyNow(), pid: process.pid });
+      restartNote.writeMarker(DATA, m);
+      pendingRestart = m;
+      log('auto-resume: restart announced by', tab.name, m.reason, m.version, 'busy:', m.busy.join(', ') || 'none');
+      const on = state.autoResumeLead !== false;
+      return `Restart announced (${m.reason}${m.reason === 'install' ? ' of ' + m.version : ''}). HQ keeps the list of busy workers current until it stops ` +
+        `(now: ${m.busy.join(', ') || 'none'}). ` + (on
+        ? `If HQ comes back running version ${m.version} within ${restartNote.MAX_AGE[m.reason] / 60000} minutes, it types one note into the Team Lead naming them.`
+        : 'Auto-resume is turned off (Team Lead tab menu), so no note will be typed after the restart.');
+    }
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
@@ -1366,6 +1442,12 @@ ipcMain.on('lead:previous', () => newLeadConversation(true));
 ipcMain.on('lead:ask', (_e, text) => { ensureLead(); const l = leadTab(); state.activeTabId = l.id; changed(); sendText(l, text); });
 ipcMain.on('ui:set', (_e, patch) => {
   for (const k of ['expanded', 'selected', 'layout']) if (k in patch) state[k] = patch[k];
+  if ('autoResumeLead' in patch) {
+    state.autoResumeLead = !!patch.autoResumeLead;
+    log('auto-resume: the manager turned it', state.autoResumeLead ? 'on' : 'off');
+    if (!state.autoResumeLead && resumeRun) { resumeRun.stop('turned off'); }
+    return changed();
+  }
   save();
 });
 ipcMain.handle('roots:add', async () => {
@@ -1800,6 +1882,7 @@ function devControl() {
     if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
+    if (c.type === 'idle') { devIdle = typeof c.sec === 'number' ? c.sec : null; log('dev idle', devIdle); } // fake PC idle seconds (null = real)
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
     const wc = win && win.webContents;
@@ -1865,6 +1948,7 @@ app.whenReady().then(() => {
     phone.start();
     remote.start();
     watchPower();
+    resumeAfterRestart();
   });
 });
 
