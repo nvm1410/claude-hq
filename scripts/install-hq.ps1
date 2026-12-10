@@ -1,5 +1,5 @@
 param([string]$Version, [string]$Installer, [string]$Log)
-# Started by scripts/install.js, detached (outside HQ's process tree, so it survives HQ closing). Closes Claude HQ, runs
+# Started by scripts/install.js through WMI (outside HQ's process tree and the calling shell's job, so it survives both). Closes Claude HQ, runs
 # the installer silently into the folder HQ is installed in, relaunches HQ without the Claude shell's variables, then
 # checks hq.log: does a tab draw grey text ("colours:" line), and did auto-resume type its note into the Team Lead.
 $ErrorActionPreference = 'Continue'
@@ -10,10 +10,14 @@ $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $dir = if ($reg -and $reg.InstallLocation) { $reg.InstallLocation.TrimEnd('\') } else { Join-Path $env:LOCALAPPDATA 'Programs\Claude HQ' }
 Write-Log "installed version $($reg.DisplayVersion) in $dir"
 Start-Sleep -Seconds 30   # time for the calling session to finish its reply
-$procs = Get-Process -Name 'Claude HQ' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\*" }
-Write-Log ("closing: " + (($procs | ForEach-Object { $_.Id }) -join ','))
-$procs | Stop-Process -Force
-for ($i = 0; $i -lt 40 -and (Get-Process -Name 'Claude HQ' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\*" }); $i++) { Start-Sleep -Milliseconds 500 }
+# the installed HQ's processes, by their executable path (CIM: Get-Process .Path came back empty in a process
+# started through WMI, so 0.12.4's install closed nothing itself and the installer had to close HQ)
+function Get-HqProcs { Get-CimInstance Win32_Process -Filter "Name='Claude HQ.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase) } }
+$procs = @(Get-HqProcs)
+$all = @(Get-CimInstance Win32_Process -Filter "Name='Claude HQ.exe'")
+Write-Log ("closing: " + (($procs | ForEach-Object { $_.ProcessId }) -join ',') + " (Claude HQ.exe running: $($all.Count))")
+foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+for ($i = 0; $i -lt 40 -and @(Get-HqProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }
 Start-Sleep -Seconds 3
 $p = Start-Process -FilePath $Installer -ArgumentList '/S', "/D=$dir" -Wait -PassThru
 Write-Log "installer exit $($p.ExitCode)"
