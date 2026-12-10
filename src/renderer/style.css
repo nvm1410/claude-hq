@@ -445,6 +445,12 @@ h3.lflagged { color: #f0aa3c; }
 #pbView .lchecks span { flex: 1 1 180px; min-width: 0; }
 #pbView .lchecks button { flex: none; }
 #pbView .lesson.open .ltext { margin-top: 6px; font-size: 13px; }
+#pbView .lcathead { display: flex; align-items: baseline; gap: 7px; margin: 14px 0 5px; font-size: 12.5px; font-weight: 600; color: #cfd3d8; overflow-wrap: anywhere; }
+#pbView .lcathead .lcount { color: var(--faint); font-weight: 400; font-size: 11px; }
+#pbView .lmeta .lcat { background: rgba(150,160,255,.14); color: #b9c0ff; }
+#pbView .lmeta .lfolder { color: var(--faint); font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
+#pbView .lhist { color: var(--dim); }
+#pbView .lmeta { flex-wrap: wrap; }
 #pbView .ltitlein { width: 100%; box-sizing: border-box; margin-bottom: 6px; background: #111317; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font: inherit; }
 
 /* Running rows */

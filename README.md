@@ -233,6 +233,17 @@ Notifications never take the focus either; only your click on one brings the win
   started). **After installing 0.11.0, start a new Team Lead conversation** (right-click its tab > *Start a new Team
   Lead conversation*): a resumed conversation keeps the system prompt it began with (Claude Code replays it until
   the conversation is compacted), so the old one lacks the model guidance and the new lesson layout.
+  **Categories (since 0.12.0):** every lesson has one of Git, Testing, Browser, Secrets & keys, Deploy, On-chain &
+  money, Windows & shell, Claude HQ, Other. `propose_lesson` takes an optional `category`; without one Claude HQ
+  guesses it from the lesson's words (shown as *(guessed)* when you open the lesson). The approved list in the
+  Playbook is grouped under these headings, one line per lesson; **Edit** has a category picker. A session's system
+  prompt and `lessons_read` list the lessons as before (project ones first, then all sessions) but as one short list
+  per category under each heading, without reasons. On the first start of 0.12.0 every existing lesson got a guessed
+  category (the file as it was is kept as `lessons.before-categories.json`). **The Team Lead can change an approved
+  lesson's category or scope** (all sessions ↔ one project) with `lessons_update` (lead only, never workers): the
+  lesson keeps its id, text, title, why and approver, the change is recorded on it (*Changed by Team Lead · date:
+  category A → B*, also for your own Edit), and widening a lesson to all sessions (or to a folder of projects) puts the
+  **check** badge on it. It cannot edit the text or retire a lesson; only you can.
   **The Team Lead compacts the Playbook itself:** after every 10 approvals (merges do not count; the count is kept in
   `lessons.json`), Claude HQ types one request into the Team Lead (starting it if needed). The lead groups lessons that
   overlap and have the same scope and folder, proposes one merged lesson per group with `propose_lesson`
@@ -437,7 +448,7 @@ Each session is launched with:
   grey example text and suggestions do not count as text in the box, and the Enter goes only when the box shows HQ's
   own message (also when it wraps over several rows) (since 0.11.1).
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
-  `lessons_pending`, `lessons_decide`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
+  `lessons_pending`, `lessons_decide`, `lessons_update`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
 - `--remote-control "Claude HQ - <name>"` for the Team Lead only, while the Remote switch is on
 - `--model` / `--effort` when the Team Lead chose them for a worker (the Team Lead itself: `opus`, `high`)

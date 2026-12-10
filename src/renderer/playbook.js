@@ -14,7 +14,7 @@
       // only a form that is still open: Save / Cancel re-render with the old form still on screen
       if (f.dataset.form !== 'edit:' + editing && !(f.dataset.form === 'add' && adding)) continue;
       const g = (sel) => { const x = f.querySelector(sel); return x ? x.value : undefined; };
-      drafts.set(f.dataset.form, { title: g('.ltitlein'), text: g('textarea'), scope: g('select.lscope') });
+      drafts.set(f.dataset.form, { title: g('.ltitlein'), text: g('textarea'), scope: g('select.lscope'), category: g('select.lcatsel') });
     }
   }
   const useDraft = (key, node, field) => { const d = drafts.get(key); if (d && d[field] !== undefined) node.value = d[field]; };
@@ -56,6 +56,15 @@
     s.value = l && l.scope === 'project' ? 'project|' + l.folder : 'all';
     return s;
   }
+  // categories (since 0.12.0): the fixed list from main, in display order; a lesson without a known one shows under Other
+  const CATS = () => (S && S.lessonCategories) || ['Other'];
+  const catOf = (l) => (CATS().includes(l.category) ? l.category : 'Other');
+  function catSelect(l) {
+    const s = el('select', 'lcatsel'); s.title = 'Category: the heading it goes under, here and in sessions\' instructions';
+    for (const c of CATS()) s.append(new Option(c, c));
+    s.value = l ? catOf(l) : 'Other';
+    return s;
+  }
   const scopeOf = (v) => (v === 'all' ? { scope: 'all' } : { scope: 'project', folder: v.slice(8) });
   const when = (t) => (t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '');
 
@@ -67,12 +76,14 @@
       const ti = el('input', 'ltitlein'); ti.value = l.title || ''; ti.placeholder = 'Short title, e.g. ' + shortTitle(l.text);
       const ta = el('textarea', 'ledit'); ta.value = l.text; ta.rows = 3;
       const sc = scopeSelect(l);
-      useDraft(key, ti, 'title'); useDraft(key, ta, 'text'); useDraft(key, sc, 'scope');
+      const cs = catSelect(l);
+      useDraft(key, ti, 'title'); useDraft(key, ta, 'text'); useDraft(key, sc, 'scope'); useDraft(key, cs, 'category');
       const save = el('button', 'primary', 'Save');
-      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, title: ti.value, ...scopeOf(sc.value) }); drafts.delete(key); editing = null; rerender(); };
+      // the category is sent only when the manager changed it, so saving a text edit does not turn a guess into a choice
+      save.onclick = async () => { await hq.lessonUpdate(l.id, { text: ta.value, title: ti.value, ...scopeOf(sc.value), ...(cs.value !== catOf(l) || !l.categoryGuessed ? { category: cs.value } : {}) }); drafts.delete(key); editing = null; rerender(); };
       const cancel = el('button', null, 'Cancel'); cancel.onclick = () => { drafts.delete(key); editing = null; rerender(); };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) save.click(); if (e.key === 'Escape') cancel.click(); };
-      const row = el('div', 'lact'); row.append(sc, el('span', 'grow'), cancel, save);
+      const row = el('div', 'lact'); row.append(sc, cs, el('span', 'grow'), cancel, save);
       ti.onkeydown = ta.onkeydown;
       c.append(ti, ta, row);
       if (focusForm === key) { focusForm = null; setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0); }
@@ -105,6 +116,10 @@
     c.append(el('div', 'ltext', l.text));
     const meta = el('div', 'lmeta');
     meta.append(el('span', 'chip ' + (l.scope === 'all' ? 'all' : 'proj'), l.scope === 'all' ? 'All sessions' : 'Only ' + baseName(l.folder)));
+    const cc = el('span', 'chip lcat', catOf(l) + (l.categoryGuessed ? ' (guessed)' : ''));
+    cc.title = l.categoryGuessed ? 'Claude HQ guessed this category from the lesson\'s words. Edit to change it.' : 'Category';
+    meta.append(cc);
+    if (l.scope === 'project' && l.folder) meta.append(el('span', 'lfolder', l.folder));
     meta.append(el('span', null, `${SRC[l.source] || l.source}${l.from ? ' · ' + l.from : ''} · ${when(l.createdAt)}`));
     if (l.promotedAt) meta.append(el('span', 'chip prom', '✓ in CLAUDE.md'));
     if (l.status === 'proposed' && l.flagged) meta.append(el('span', 'chip flag', '⚑ Flagged for you by ' + (l.flaggedBy || 'Team Lead')));
@@ -114,6 +129,8 @@
       const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `Approved by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
       c.append(d);
     }
+    // category and scope changes (Team Lead's lessons_update, or the manager's Edit), newest last
+    for (const h of (l.history || []).slice(-5)) c.append(el('div', 'lwhy lhist', `Changed by ${h.by === 'manager' ? 'you' : h.by} · ${when(h.at)}: ${h.change}`));
     if (l.context) c.append(el('div', 'lwhy', 'On: ' + l.context));
     if (l.why) c.append(el('div', 'lwhy', 'Why: ' + l.why));
     // a merge waiting for a decision names what it replaces; once approved, the replaced lessons are deleted and only
@@ -195,7 +212,15 @@
       a.onclick = () => { hq.lessonAskMerge(); toast('Asked the Team Lead. It merges overlapping lessons and approves the merges itself; the lessons it replaces are deleted.'); };
       b.append(a); wrap.append(b);
     }
-    for (const l of ap.slice().reverse()) wrap.append(card(l));
+    // approved lessons under their category headings (fixed order), newest first inside each
+    const byNew = (x, y) => (y.decidedAt || y.createdAt || 0) - (x.decidedAt || x.createdAt || 0);
+    for (const cat of CATS()) {
+      const items = ap.filter((l) => catOf(l) === cat).sort(byNew);
+      if (!items.length) continue;
+      const h = el('h4', 'lcathead'); h.append(el('span', null, cat), el('span', 'lcount', String(items.length)));
+      wrap.append(h);
+      for (const l of items) wrap.append(card(l));
+    }
 
     // add a lesson yourself (you wrote it, so it is approved straight away); folded behind + Add lesson
     const add = el('div', 'ladd'); add.dataset.form = 'add';

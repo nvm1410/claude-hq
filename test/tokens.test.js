@@ -12,7 +12,7 @@ const prompts = require('../src/prompts');
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const PROJ = path.resolve(os.tmpdir(), 'proj-tok');
 
-test('prompt lessons: project ones first under one heading, then all sessions, newest first, no small cap', () => {
+test('prompt lessons: project ones first under one heading, then all sessions, a category line each, newest first, no small cap', () => {
   const L = createLessons(tmp('hq-tok-'));
   const ids = [];
   for (let i = 0; i < 40; i++) {
@@ -26,13 +26,15 @@ test('prompt lessons: project ones first under one heading, then all sessions, n
   assert.strictEqual(lines.filter((s) => s.startsWith('For project')).length, 1); // one heading per folder
   const allAt = lines.indexOf('For all sessions:');
   assert.ok(allAt > 1);
-  assert.match(lines[1], /Rule number 36 /); // newest project lesson first
-  assert.match(lines[allAt + 1], /Rule number 39 /); // newest all-sessions lesson first
+  assert.strictEqual(lines[1], 'Testing:'); // a category line (here the guess for "Rule ...") under each scope heading
+  assert.strictEqual(lines[allAt + 1], 'Testing:');
+  assert.match(lines[2], /Rule number 36 /); // newest project lesson first
+  assert.match(lines[allAt + 2], /Rule number 39 /); // newest all-sessions lesson first
   assert.strictEqual(lines.filter((s) => s.startsWith('- ')).length, 40); // > 4,000 characters, nothing cut
   assert.ok(text.length > 4000);
   assert.doesNotMatch(text, /only project|all sessions\)/); // no scope on every line
   // lessons_read uses the same grouping, with ids
-  assert.match(L.readText({ role: 'worker', cwd: PROJ }), /For project .*\n- \[L[0-9a-f]+\] Rule number 36/);
+  assert.match(L.readText({ role: 'worker', cwd: PROJ }), /For project .*\nTesting:\n- \[L[0-9a-f]+\] Rule number 36/);
 });
 
 test('the brief is the task only; the worker system prompt has the lessons, rules and the tool-output line', () => {

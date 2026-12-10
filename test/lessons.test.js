@@ -144,3 +144,161 @@ test('lessons_read tells the lead the merge rule, without the old "offer the man
   assert.doesNotMatch(lead, /Offer the manager/);
   assert.doesNotMatch(L.readText({ role: 'worker', cwd: PROJ_A }), /Merging lessons/);
 });
+
+// ---- categories (0.12.0) ----
+const { CATEGORIES, categoryOf, guessCategory } = require('../src/lessons');
+const { system } = require('../src/prompts');
+
+test('category names are matched loosely and unknown ones are refused', () => {
+  assert.strictEqual(categoryOf('git'), 'Git');
+  assert.strictEqual(categoryOf('Secrets and keys'), 'Secrets & keys');
+  assert.strictEqual(categoryOf('secrets'), 'Secrets & keys');
+  assert.strictEqual(categoryOf('ON-CHAIN & MONEY'), 'On-chain & money');
+  assert.strictEqual(categoryOf('claude hq'), 'Claude HQ');
+  assert.strictEqual(categoryOf('Cooking'), null);
+  const L = createLessons(tmp());
+  assert.throws(() => L.propose({ title: 'x', text: 'Do x.', scope: 'all', category: 'Cooking' }), /Unknown category "Cooking". Use one of: Git, Testing/);
+});
+
+test('a lesson keeps the category it was proposed with, or gets a guess marked as such', () => {
+  const L = createLessons(tmp());
+  const a = L.propose({ title: 'a', text: 'Never force-push a shared branch.', scope: 'all', category: 'git' }).lesson;
+  assert.strictEqual(a.category, 'Git'); assert.strictEqual(a.categoryGuessed, false);
+  const b = L.propose({ title: 'b', text: 'Never print an API key in a log.', scope: 'all' }).lesson;
+  assert.strictEqual(b.category, 'Secrets & keys'); assert.strictEqual(b.categoryGuessed, true);
+  const c = L.propose({ title: 'c', text: 'Say hello first.', scope: 'all' }).lesson;
+  assert.strictEqual(c.category, 'Other');
+  assert.match(L.pendingText(), /all sessions; Secrets & keys, guessed\) Never print/);
+});
+
+test('guesses: the specific topic wins over testing words', () => {
+  const g = (text) => guessCategory({ text });
+  assert.strictEqual(g('Before a Netlify deploy, check each zip.'), 'Deploy');
+  assert.strictEqual(g('Once a branch is pushed to an open PR, add commits on top.'), 'Git');
+  assert.strictEqual(g('Pass paths with forward slashes: a backslash path through Git Bash is dropped.'), 'Windows & shell');
+  assert.strictEqual(g('Before writing that a site blocks bots in a PR, test each site.'), 'Browser');
+  assert.strictEqual(g('In a hidden HQ_DEV window, take every screenshot twice.'), 'Claude HQ');
+  assert.strictEqual(g('Before funding a market, check its source.'), 'On-chain & money');
+  assert.strictEqual(g('Test texts that merely mention the word (a market about Cloudflare).'), 'Testing');
+  assert.strictEqual(g('Read token use from usage entries.'), 'Other');
+});
+
+test('system prompts group lessons by category: project first, then all sessions, no reasons', () => {
+  const L = createLessons(tmp());
+  const mk = (text, category, scope = 'all', folder) => L.propose({ title: text, text, scope, folder, category, why: 'WHY-' + text, approved: true }).lesson;
+  mk('All testing one.', 'Testing'); mk('All git one.', 'Git'); mk('All other one.', 'Other');
+  mk('Proj HQ one.', 'Claude HQ', 'project', PROJ_A); mk('Proj git one.', 'Git', 'project', PROJ_A);
+  mk('Other project.', 'Git', 'project', PROJ_B);
+  const p = L.promptText({ cwd: PROJ_A });
+  assert.strictEqual(p, [
+    `For project ${PROJ_A}:`, 'Git:', '- Proj git one.', 'Claude HQ:', '- Proj HQ one.',
+    'For all sessions:', 'Git:', '- All git one.', 'Testing:', '- All testing one.', 'Other:', '- All other one.',
+  ].join('\n'));
+  assert.doesNotMatch(p, /WHY-|Other project/);
+  const s = system({ role: 'worker' }, { roots: [] }, p);
+  assert.match(s, /Playbook: the approved lessons from past work as of when this conversation began\. Follow them\. A resumed conversation keeps this list as it was when the conversation began, so call hq lessons_read/);
+  assert.ok(s.endsWith('- All other one.'));
+  // lessons_read: the same headings, with ids
+  assert.match(L.readText({ role: 'worker', cwd: PROJ_A }), /For project .*:\nGit:\n- \[L[0-9a-f]{6}\] Proj git one\.\nClaude HQ:/);
+  // the lead's own prompt tells it about lessons_update
+  assert.match(system({ role: 'lead' }, { roots: ['D:\\Code'] }, ''), /fix it with lessons_update/);
+});
+
+test('lessons_update (relabel): category and scope change, id/text/approver kept, change recorded', () => {
+  const L = createLessons(tmp());
+  const l = L.propose({ title: 'T', text: 'Run the tests before reporting done.', scope: 'all', why: 'W', source: 'self-review', from: 'w1' }).lesson;
+  assert.throws(() => L.relabel(l.id, { category: 'Git' }, 'Team Lead'), /is proposed, not approved/);
+  L.setStatus(l.id, 'approved', 'manager');
+  const before = JSON.parse(JSON.stringify(L.snapshot().find(x => x.id === l.id)));
+  let r = L.relabel(l.id, { category: 'Git' }, 'Team Lead');
+  assert.strictEqual(r.change, 'category Testing → Git');
+  assert.strictEqual(r.lesson.categoryGuessed, false);
+  r = L.relabel(l.id, { scope: 'project', folder: PROJ_A }, 'Team Lead');
+  assert.match(r.change, /^scope all sessions → only project /);
+  assert.strictEqual(r.lesson.check, false); // narrower: nothing for the manager to look at
+  r = L.relabel(l.id, { scope: 'all', category: 'testing' }, 'Team Lead');
+  assert.match(r.change, /category Git → Testing; scope only project .* → all sessions/);
+  assert.strictEqual(r.lesson.check, true); // wider again: badge for the manager
+  const now = L.snapshot().find(x => x.id === l.id);
+  for (const k of ['id', 'text', 'title', 'why', 'source', 'from', 'decidedBy', 'decidedAt', 'createdAt']) assert.deepStrictEqual(now[k], before[k], k);
+  assert.deepStrictEqual(now.history.map(h => h.by), ['Team Lead', 'Team Lead', 'Team Lead']);
+  // saved to disk
+  const dir = tmp(); const L2 = createLessons(dir);
+  const m = L2.propose({ title: 'x', text: 'X rule.', scope: 'all', approved: true }).lesson;
+  L2.relabel(m.id, { category: 'Deploy' }, 'Team Lead');
+  assert.strictEqual(read(dir).lessons[0].category, 'Deploy');
+  // nothing to change, unknown ids, bad input
+  assert.strictEqual(L.relabel(l.id, { category: 'Testing' }, 'Team Lead').change, '');
+  assert.throws(() => L.relabel('Lnope00', { category: 'Git' }, 'Team Lead'), /No lesson has id/);
+  assert.throws(() => L.relabel(l.id, {}, 'Team Lead'), /Nothing to change/);
+  assert.throws(() => L.relabel(l.id, { category: 'Food' }, 'Team Lead'), /Unknown category/);
+  assert.throws(() => L.relabel(l.id, { scope: 'project' }, 'Team Lead'), /needs a folder/);
+  assert.throws(() => L.relabel(l.id, { folder: PROJ_A }, 'Team Lead'), /together with folder/);
+  // the same text already exists in the target scope
+  L.propose({ title: 'dup', text: 'Run the tests before reporting done.', scope: 'project', folder: PROJ_B, approved: true });
+  assert.throws(() => L.relabel(l.id, { scope: 'project', folder: PROJ_B }, 'Team Lead'), /already says the same/);
+  // the manager's Edit records its changes too
+  L.update(l.id, { category: 'Other' });
+  assert.deepStrictEqual(L.snapshot().find(x => x.id === l.id).history.slice(-1)[0].by, 'manager');
+});
+
+test('lessons_update is a lead-only tool in main.js (workers never get it)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+  const leadT = src.slice(src.indexOf('const LEAD_T = {'), src.indexOf('function toolsFor(tab)'));
+  const workerT = src.slice(src.indexOf('const T = {'), src.indexOf('const LEAD_T = {'));
+  assert.match(leadT, /\n  lessons_update: \{/);
+  assert.doesNotMatch(workerT, /lessons_update/);
+  assert.match(src, /function toolsFor\(tab\) \{\n  const all = \{ \.\.\.T, \.\.\.\(tab\.role === 'lead' \? LEAD_T : \{\}\) \};/);
+  assert.match(src, /case 'lessons_update': \{\n      if \(!lead\) break;/);
+});
+
+test('migration: every lesson gets a category once, with a backup, and nothing else changes', () => {
+  const dir = tmp();
+  const old = { lessons: [
+    { id: 'La00001', text: 'Never rebase a branch with an open PR.', scope: 'all', status: 'approved', title: 'No rebase' },
+    { id: 'La00002', text: 'In HQ_DEV, shoot twice.', scope: 'project', folder: PROJ_A, status: 'approved' },
+    { id: 'La00003', text: 'Waiting one about a wallet.', scope: 'all', status: 'proposed' },
+    { id: 'La00004', text: 'Already sorted.', scope: 'all', status: 'approved', category: 'Deploy' },
+  ], approvedSinceCompact: 3, checkSince: 1 };
+  const raw = JSON.stringify(old, null, 2);
+  fs.writeFileSync(path.join(dir, 'lessons.json'), raw);
+  createLessons(dir);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'lessons.before-categories.json'), 'utf8'), raw);
+  const now = read(dir);
+  assert.deepStrictEqual(now.lessons.map(l => [l.id, l.category, !!l.categoryGuessed]),
+    [['La00001', 'Git', true], ['La00002', 'Claude HQ', true], ['La00003', 'On-chain & money', true], ['La00004', 'Deploy', false]]);
+  for (const [i, l] of now.lessons.entries()) {
+    const { category, categoryGuessed, ...rest } = l;
+    const { category: c0, ...was } = old.lessons[i];
+    assert.deepStrictEqual(rest, was);
+  }
+  assert.strictEqual(now.approvedSinceCompact, 3);
+  // a second start changes nothing
+  const again = fs.readFileSync(path.join(dir, 'lessons.json'), 'utf8');
+  createLessons(dir);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'lessons.json'), 'utf8'), again);
+});
+
+// run with HQ_REAL_LESSONS=<a COPY of the manager's lessons.json> (never the real file: the copy is changed)
+test('migration on a copy of the real lessons.json', { skip: !process.env.HQ_REAL_LESSONS }, () => {
+  const dir = tmp();
+  fs.copyFileSync(process.env.HQ_REAL_LESSONS, path.join(dir, 'lessons.json'));
+  const before = JSON.parse(fs.readFileSync(path.join(dir, 'lessons.json'), 'utf8'));
+  const L = createLessons(dir);
+  const now = read(dir);
+  assert.strictEqual(now.lessons.length, before.lessons.length);
+  for (const l of now.lessons) {
+    assert.ok(CATEGORIES.includes(l.category), l.id);
+    const b = before.lessons.find(x => x.id === l.id);
+    assert.strictEqual(l.text, b.text); assert.strictEqual(l.status, b.status); assert.strictEqual(l.scope, b.scope);
+  }
+  // every approved lesson that applies to a session is in its prompt, exactly once, under a category heading
+  const cwd = 'D:\\Code\\claude-hq';
+  const p = L.promptText({ cwd });
+  const want = now.lessons.filter(l => l.status === 'approved' && (l.scope === 'all' || (l.folder && path.resolve(l.folder).toLowerCase() === cwd.toLowerCase())));
+  // (the same text can be both a project and an all-sessions lesson: then it is listed once per scope)
+  for (const l of want) assert.strictEqual(p.split('\n').filter(s => s === '- ' + l.text).length, want.filter(x => x.text === l.text).length, l.id);
+  const heads = p.split('\n').filter(s => !s.startsWith('- '));
+  for (const h of heads) assert.ok(/^For (project .*|all sessions):$/.test(h) || CATEGORIES.includes(h.slice(0, -1)), h);
+  if (process.env.HQ_SHOW) console.log(now.lessons.map(l => `${l.category.padEnd(17)} ${l.status === 'approved' ? '' : '(' + l.status + ') '}${l.scope === 'all' ? 'all' : path.basename(l.folder)} ${l.id} ${l.title || ''}`).join('\n'));
+});

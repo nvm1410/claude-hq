@@ -17,6 +17,34 @@ const PROMPT_CAP = 24000; // characters of lessons put into a system prompt (wri
 
 function norm(p) { return path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase(); }
 
+// Categories (since 0.12.0): a short fixed list, in the order the Playbook and system prompts show them. A lesson
+// proposed without one gets a guess from its words (guessCategory); the Team Lead (lessons_update) or the manager
+// (Edit) corrects it.
+const CATEGORIES = ['Git', 'Testing', 'Browser', 'Secrets & keys', 'Deploy', 'On-chain & money', 'Windows & shell', 'Claude HQ', 'Other'];
+// a category name as a session may type it: any case, "&" or "and", or just its first word ("secrets", "on-chain")
+function categoryOf(v) {
+  const k = String(v || '').toLowerCase().replace(/\band\b/g, '&').replace(/[^a-z&-]+/g, '');
+  if (!k) return null;
+  return CATEGORIES.find(c => c.toLowerCase().replace(/[^a-z&-]+/g, '') === k)
+    || CATEGORIES.find(c => c.toLowerCase().split(/[ &]+/)[0] === k) || null;
+}
+// first match wins, so the order matters: the specific topics before the broad ones (Testing, Claude HQ)
+const GUESS = [
+  ['Secrets & keys', /\bsecrets?\b|api keys?|private keys?|\btokens?\b(?! use)|\.env\b|keys_run|passwords?|credentials?|\bssh\b|public key/i],
+  ['Claude HQ', /claude hq|\bHQ\b|HQ_DEV|hq\.log|claude code|claude's input|xterm|\bpty\b|electron|permission prompt|ui automation/i],
+  ['On-chain & money', /on-chain|wallet|\bfund(s|ing|ed)?\b|liquidity|\bmarkets?\b(?! about)|transaction|\bgas\b|costs? money|\bpaid\b|\bseed(s|ing)?\b/i],
+  ['Deploy', /\bdeploy|netlify|vercel|\bcron\b|production/i],
+  ['Browser', /browser|\bselectors?\b|website|\bsites?\b|page source|\bcss\b|\bclass\b/i],
+  ['Git', /\bgit\b(?! bash)|\bbranch|\bcommit|rebase|force-push|\bPRs?\b|pull request|worktree|working copy|github actions|gh run/i],
+  ['Windows & shell', /windows|powershell|git bash|backslash|heredoc|tasklist|\bports?\b|node process|\bshell\b|line endings|environment variables?/i],
+  ['Testing', /\btest|\bcheck|verify|\bproves?\b|control run|review|audit|real data|\brule\b/i],
+];
+function guessCategory(l) {
+  const s = [l.title, l.text].filter(Boolean).join(' ');
+  for (const [c, re] of GUESS) if (re.test(s)) return c;
+  return 'Other';
+}
+
 // Short titles (since 0.7.0) for what the manager sees in the Playbook: one line per lesson. Sessions give one with
 // propose_lesson; a lesson without one (the manager's own, older ones) gets its first words. The full text is what
 // sessions read (lessons_read, briefs, system prompts), unchanged.
@@ -71,6 +99,15 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   // approved merges no longer point at the lessons they replaced (those are gone)
   let cleared = 0;
   for (const l of data.lessons) if (l.status === 'approved' && l.replaces && l.replaces.length) { l.replaces = []; cleared++; }
+  // since 0.12.0 every lesson has a category: the ones without one get a guess from their words, marked
+  // categoryGuessed until the Team Lead or the manager sets one. The file as it was is copied once to
+  // lessons.before-categories.json first.
+  const uncategorized = data.lessons.filter(l => !CATEGORIES.includes(l.category));
+  if (uncategorized.length && raw != null) {
+    const BACKUP = path.join(dataDir, 'lessons.before-categories.json');
+    try { if (!fs.existsSync(BACKUP)) fs.writeFileSync(BACKUP, raw); } catch (e) { log('lessons backup', e.message); }
+  }
+  for (const l of uncategorized) { l.category = guessCategory(l); l.categoryGuessed = true; }
 
   function save() {
     if (locked) { log('lessons save refused: lessons.json could not be read at start, so it is not written over'); throw new Error('The Playbook file could not be read when Claude HQ started, so nothing is saved to it. Restart Claude HQ.'); }
@@ -78,7 +115,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
       atomicWrite(FILE, JSON.stringify(data, null, 2));
       const ap = data.lessons.filter(l => l.status === 'approved');
       const md = ['# Claude HQ Playbook', '', 'Approved lessons (by the manager, or by the Team Lead where noted). Claude HQ keeps this file in sync with lessons.json; edit lessons in the app.', '']
-        .concat(ap.map(l => `- ${l.text}  _(${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)}${l.decidedBy && l.decidedBy !== 'manager' ? ' by ' + l.decidedBy : ''})_`));
+        .concat(ap.map(l => `- ${l.text}  _(${l.category}; ${scopeLabel(l)}; ${sourceLabel(l)}${l.from ? ', from ' + l.from : ''}; approved ${day(l.decidedAt)}${l.decidedBy && l.decidedBy !== 'manager' ? ' by ' + l.decidedBy : ''})_`));
       fs.writeFileSync(MD, md.join('\n') + '\n');
     } catch (e) { log('lessons save', e.message); }
   }
@@ -106,6 +143,25 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     data.lessons = data.lessons.filter(x => x !== l);
     log('lesson deleted', l.id, why);
   }
+  // a category given by a session or the manager: one of CATEGORIES, or nothing (then Claude HQ guesses)
+  function pickCategory(v) {
+    if (v == null || String(v).trim() === '') return null;
+    const c = categoryOf(v);
+    if (!c) throw new Error(`Unknown category "${v}". Use one of: ${CATEGORIES.join(', ')}.`);
+    return c;
+  }
+  // scope and category changes are kept on the lesson (history), with who made them, so the Playbook shows them
+  function noteChange(l, was, by) {
+    const parts = [];
+    if (was.category !== l.category) parts.push(`category ${was.category || 'none'} → ${l.category}`);
+    if (was.scope !== l.scope || (l.scope === 'project' && norm(was.folder || '') !== norm(l.folder || ''))) parts.push(`scope ${scopeText(was)} → ${scopeText(l)}`);
+    if (!parts.length) return '';
+    const change = parts.join('; ');
+    (l.history = l.history || []).push({ at: Date.now(), by, change });
+    if (l.history.length > 20) l.history = l.history.slice(-20);
+    log('lesson changed', l.id, 'by', by + ':', change);
+    return change;
+  }
 
   function propose(p) {
     writable();
@@ -117,6 +173,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     const folder = scope === 'project' ? path.resolve(p.folder) : null;
     const replaces = Array.isArray(p.replaces) ? [...new Set(p.replaces.map(id => String(id || '').trim()).filter(Boolean))] : [];
     if (replaces.length) checkMerge({ scope, folder }, replaces);
+    const category = pickCategory(p.category);
     // a merge may keep the exact wording of one of the lessons it replaces
     const same = data.lessons.find(l => l.text.toLowerCase() === text.toLowerCase() && sameScope(l, { scope, folder }) && !replaces.includes(l.id));
     if (same) return { lesson: same, duplicate: true };
@@ -124,6 +181,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
       id: 'L' + crypto.randomBytes(3).toString('hex'),
       title: cleanTitle(p.title) || autoTitle(text),
       text, scope, folder,
+      category: category || guessCategory({ title: p.title, text }), categoryGuessed: !category,
       status: p.approved ? 'approved' : 'proposed',
       source: p.source || 'manager', from: cleanCtl(String(p.from || '')).replace(/\s+/g, ' ').slice(0, 120), why: p.why ? cleanCtl(String(p.why)).trim().slice(0, 600) : '',
       context: p.context ? cleanCtl(String(p.context)).slice(0, 300) : '',
@@ -141,8 +199,11 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     const l = byId(id); if (!l) return null;
     if (typeof patch.text === 'string' && cleanCtl(patch.text).trim()) l.text = cleanCtl(patch.text).trim().replace(/\s+/g, ' ');
     if (typeof patch.title === 'string') l.title = cleanTitle(patch.title) || autoTitle(l.text);
+    const was = { scope: l.scope, folder: l.folder, category: l.category };
     if (patch.scope === 'all') { l.scope = 'all'; l.folder = null; }
     if (patch.scope === 'project' && patch.folder) { l.scope = 'project'; l.folder = path.resolve(patch.folder); }
+    if (patch.category != null && patch.category !== '') { l.category = pickCategory(patch.category); l.categoryGuessed = false; }
+    noteChange(l, was, 'manager');
     l.editedAt = Date.now();
     l.check = false; // the manager edited it: they have read it
     save(); return l;
@@ -154,6 +215,38 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     for (const r of reps) remove(r, 'merged into ' + l.id);
     l.replaces = [];
   }
+  // the Team Lead's lessons_update: change an approved lesson's category and/or scope; id, text, title, why and who
+  // approved it stay. A change to "all sessions" (or to a folder of projects) puts the "check" badge back, so the
+  // manager sees that it now reaches more sessions. Returns { lesson, change } (change '' when nothing changed).
+  function relabel(id, p, by) {
+    writable();
+    const l = byId(String(id || '').trim());
+    if (!l) throw new Error('No lesson has id ' + id + '. Call lessons_read for the current ids.');
+    if (l.status !== 'approved') throw new Error(`Lesson ${l.id} is ${l.status}, not approved. Decide it with lessons_decide first (or let the manager decide it if it is flagged).`);
+    const category = pickCategory(p.category);
+    let scope = null, folder = null;
+    if (p.scope != null && p.scope !== '') {
+      if (p.scope !== 'all' && p.scope !== 'project') throw new Error('scope must be "all" or "project".');
+      scope = p.scope;
+      if (scope === 'project') { if (!p.folder) throw new Error('A project lesson needs a folder.'); folder = path.resolve(p.folder); }
+    } else if (p.folder) throw new Error('Give scope "project" together with folder.');
+    if (!category && !scope) throw new Error('Nothing to change: give category, or scope (and folder for "project").');
+    if (scope) {
+      const same = data.lessons.find(x => x !== l && x.text.toLowerCase() === l.text.toLowerCase() && sameScope(x, { scope, folder }));
+      if (same) throw new Error(`Lesson ${same.id} already says the same for ${scopeText({ scope, folder })}. Retire one of them instead (ask the manager) or merge them.`);
+    }
+    const was = { scope: l.scope, folder: l.folder, category: l.category };
+    if (category) { l.category = category; l.categoryGuessed = false; }
+    if (scope) { l.scope = scope; l.folder = folder; }
+    const change = noteChange(l, was, by);
+    if (!change) { save(); return { lesson: l, change: '' }; }
+    if (scope && (was.scope !== l.scope || norm(was.folder || '') !== norm(l.folder || ''))) {
+      l.check = l.scope === 'all' || !!isWide(l.folder) || needsCheck(l, isWide); // wider now: the manager takes a look
+    }
+    l.changedAt = Date.now();
+    save(); return { lesson: l, change };
+  }
+
   // who decides: 'manager' (the Playbook buttons) or 'Team Lead' (lessons_decide); kept on an approved lesson so the
   // manager can see the lead's decisions. 'rejected' and 'retired' delete the lesson; approving a merge deletes the
   // lessons it replaces, and throws (nothing changes) if they are gone, not approved, or of another scope or folder.
@@ -220,7 +313,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     if (!p.length) return 'No lessons are waiting for a decision.';
     const src = (l) => sourceLabel(l) + (l.from ? ', proposed by ' + l.from : '');
     const one = (l) => [
-      `- [${l.id}] (${l.scope === 'all' ? 'all sessions' : 'only project ' + l.folder}) ${l.text}`,
+      `- [${l.id}] (${l.scope === 'all' ? 'all sessions' : 'only project ' + l.folder}; ${l.category}${l.categoryGuessed ? ', guessed' : ''}) ${l.text}`,
       `  why: ${l.why || '(none given)'}`,
       `  from: ${src(l)}, ${day(l.createdAt)}`,
       l.context ? `  on: ${l.context}` : '',
@@ -252,7 +345,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     return tab.role === 'lead' ? ap : ap.filter(l => appliesTo(l, tab.cwd) || (!!tab.lessonCwd && appliesTo(l, tab.lessonCwd)));
   }
   // Grouped for prompts and lessons_read: project lessons first (one heading per folder), then the ones for all
-  // sessions; newest first inside each group, so a cap drops the oldest.
+  // sessions; inside each, one list per category (CATEGORIES order), newest first, so a cap drops the oldest.
   function grouped(list) {
     const at = (l) => l.decidedAt || l.createdAt || 0;
     const byNew = (x, y) => at(y) - at(x);
@@ -262,21 +355,29 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
       if (!folders.has(k)) folders.set(k, { folder: l.folder || '?', items: [] });
       folders.get(k).items.push(l);
     }
-    const groups = [...folders.values()].map(g => ({ head: `For project ${g.folder}:`, items: g.items.sort(byNew) }));
-    const all = list.filter(l => l.scope === 'all').sort(byNew);
-    if (all.length) groups.push({ head: 'For all sessions:', items: all });
+    const byCat = (items) => CATEGORIES.map(c => ({ head: c + ':', items: items.filter(l => catOf(l) === c).sort(byNew) })).filter(c => c.items.length);
+    const groups = [...folders.values()].map(g => ({ head: `For project ${g.folder}:`, cats: byCat(g.items) }));
+    const all = list.filter(l => l.scope === 'all');
+    if (all.length) groups.push({ head: 'For all sessions:', cats: byCat(all) });
     return groups;
   }
+  function catOf(l) { return CATEGORIES.includes(l.category) ? l.category : 'Other'; }
+  // a heading per scope ("For project <folder>:", "For all sessions:"), then a short list per category
+  // ("Testing:" and its "- lesson" lines); no reasons
   function groupedText(list, withIds, cap = Infinity) {
     const out = []; let n = 0, left = 0;
     for (const g of grouped(list)) {
-      const lines = [];
-      for (const l of g.items) {
-        const s = `- ${withIds ? `[${l.id}] ` : ''}${l.text}`;
-        if (n + s.length > cap) { left++; continue; }
-        lines.push(s); n += s.length + 1;
+      const block = [];
+      for (const c of g.cats) {
+        const lines = [];
+        for (const l of c.items) {
+          const s = `- ${withIds ? `[${l.id}] ` : ''}${l.text}`;
+          if (n + s.length > cap) { left++; continue; }
+          lines.push(s); n += s.length + 1;
+        }
+        if (lines.length) { block.push(c.head, ...lines); n += c.head.length + 1; }
       }
-      if (lines.length) { out.push(g.head, ...lines); n += g.head.length + 1; }
+      if (block.length) { out.push(g.head, ...block); n += g.head.length + 1; }
     }
     return out.join('\n') + (left > 0 ? `\n- …and ${left} older ones: call hq lessons_read to see them all.` : '');
   }
@@ -315,7 +416,8 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   }
 
   if (loaded.status === 'damaged' && !locked) { try { save(); } catch {} } // a fresh file at once, so the bad one is set aside only once
-  if (marked || purged || cleared) { try { save(); } catch {} }
+  if (marked || purged || cleared || uncategorized.length) { try { save(); } catch {} }
+  if (uncategorized.length) log('lessons: guessed a category for', uncategorized.length, 'lessons (copy kept in lessons.before-categories.json)');
   if (marked) log('lessons: marked', marked, 'all-sessions lessons approved by the Team Lead for the manager to check');
   if (purged) log('lessons: deleted', purged, 'rejected, retired or merged lessons (copy kept in lessons.before-purge.json)');
 
@@ -326,7 +428,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   function compactDue() { return data.approvedSinceCompact >= COMPACT_EVERY; }
   function compactSent() { if (locked) return; data.approvedSinceCompact = 0; data.compactAskedAt = Date.now(); save(); }
   function approvedCount() { return data.lessons.filter(l => l.status === 'approved').length; }
-  return { propose, update, setStatus, checked, checkedAll, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
+  return { propose, update, relabel, setStatus, checked, checkedAll, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
     sinceCompact, compactDue, compactSent, approvedCount, file: FILE, md: MD };
 }
 
@@ -334,4 +436,4 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
 // resumed from an older conversation (whose prompt said to flag merges) still gets the current rule.
 const MERGE_RULE = 'Merging lessons: you compact the Playbook yourself (Claude HQ asks you after every ' + COMPACT_EVERY + ' approvals, or the manager asks). Group lessons that overlap AND have the same scope and folder (never mix scopes or folders in one merge). For each group, propose ONE merged lesson with propose_lesson (same scope and folder, replaces = the ids of the group), then approve it yourself with lessons_decide; approving deletes the lessons it replaces. A merge must keep every instruction from the lessons it replaces: shorter wording is fine, dropping a rule is not. Leave lessons that do not overlap alone.';
 
-module.exports = { createLessons, COMPACT_EVERY, MERGE_RULE };
+module.exports = { createLessons, COMPACT_EVERY, MERGE_RULE, CATEGORIES, categoryOf, guessCategory };

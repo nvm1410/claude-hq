@@ -14,7 +14,7 @@ const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const worktree = require('./worktree');
 const { createNotes } = require('./notes');
-const { createLessons, COMPACT_EVERY, MERGE_RULE } = require('./lessons');
+const { createLessons, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
@@ -191,7 +191,7 @@ function publicState() {
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
     tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t) })),
-    lessons: lessons.snapshot(), lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
+    lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remote.snapshot(), armed: rcSwitch.isArmed() },
@@ -867,6 +867,7 @@ const T = {
       scope: { type: 'string', enum: ['all', 'project'], description: '"all": every session should follow it; "project": only one project folder.' },
       folder: { type: 'string', description: 'For "project": the folder (default: yours).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
+      category: { type: 'string', enum: CATEGORIES, description: 'Optional: the Playbook heading it goes under. Left out, Claude HQ guesses one from its words (the Team Lead can correct it).' },
       replaces: { type: 'array', items: { type: 'string' }, description: 'Merging only: ids (from lessons_read) of the approved lessons this replaces. All must have this lesson\'s scope and folder, and the merge must keep every instruction they give. Approving the merge deletes them.' },
     }, required: ['title', 'lesson', 'scope'] },
   },
@@ -920,6 +921,15 @@ const LEAD_T = {
       decision: { type: 'string', enum: ['approve', 'reject', 'flag'] },
       note: { type: 'string', description: 'Short reason; required for reject and flag (what the manager should weigh).' },
     }, required: ['id', 'decision'] },
+  },
+  lessons_update: {
+    description: 'Change an approved Playbook lesson\'s category and/or scope (all sessions <-> one project folder). Its id, text, title, why and who approved it stay; the change is recorded on the lesson with "Team Lead" as who made it, and shown in the manager\'s Playbook. Widening a lesson (to all sessions, or to a folder of projects) puts the "check" badge on it for the manager. Use it to fix a guessed category or a lesson filed under the wrong scope; it never edits the text (propose a merge for that) and cannot retire a lesson (only the manager can).',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'Lesson id from lessons_read.' },
+      category: { type: 'string', enum: CATEGORIES, description: 'The new category.' },
+      scope: { type: 'string', enum: ['all', 'project'], description: 'The new scope.' },
+      folder: { type: 'string', description: 'For scope "project": the project folder (absolute, or a folder name under a code root).' },
+    }, required: ['id'] },
   },
   send_to_session: {
     description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused.',
@@ -1028,11 +1038,11 @@ async function callTool(tab, name, a = {}) {
         const wide = wideFolder(folder, state.roots, os.homedir());
         if (wide) throw new Error(`${folder} is ${wide}, not one project. Give one project's folder, or use scope "all" if every session should follow it.`);
       }
-      const r = lessons.propose({ title, text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, source: lead ? 'lead-review' : 'self-review', from: tab.name });
+      const r = lessons.propose({ title, text: a.lesson, scope: a.scope, folder, why: a.why, replaces: a.replaces, category: a.category, source: lead ? 'lead-review' : 'self-review', from: tab.name });
       changed();
       if (r.duplicate) return `That lesson already exists (${r.lesson.status}, id ${r.lesson.id}). Nothing added.`;
-      log('lesson proposed', tab.name, r.lesson.id);
-      return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}). It waits in the Playbook for the Team Lead or the manager, and applies only once approved.`;
+      log('lesson proposed', tab.name, r.lesson.id, r.lesson.category);
+      return `Proposed lesson ${r.lesson.id} (${lessons.scopeLabel(r.lesson)}; category ${r.lesson.category}${r.lesson.categoryGuessed ? ', guessed' : ''}). It waits in the Playbook for the Team Lead or the manager, and applies only once approved.`;
     }
     case 'keys_list':
       return keys.listText(tab);
@@ -1117,6 +1127,21 @@ async function callTool(tab, name, a = {}) {
       if (d === 'flag') return `Flagged ${l.id} for the manager. It stays pending and shows at the top of the Playbook with your note.`;
       if (d === 'reject') return `Rejected ${l.id}: it is deleted from the Playbook.`;
       return `Approved ${l.id} (recorded as approved by Team Lead; the manager can edit or retire it in the Playbook).${l.mergedFrom && l.mergedFrom.length ? ` It replaces ${l.mergedFrom.length} lesson${l.mergedFrom.length > 1 ? 's' : ''}, now deleted.` : ''}`;
+    }
+    case 'lessons_update': {
+      if (!lead) break;
+      let folder = null;
+      if (a.scope === 'project') {
+        if (!a.folder) throw new Error('Give the folder of the project this lesson should be for.');
+        folder = resolveFolder(a.folder);
+        if (!folder) throw new Error('Folder not found: ' + a.folder);
+        const wide = wideFolder(folder, state.roots, os.homedir());
+        if (wide) throw new Error(`${folder} is ${wide}, not one project. Give one project's folder, or use scope "all".`);
+      }
+      const r = lessons.relabel(a.id, { category: a.category, scope: a.scope, folder: folder || (a.scope ? null : a.folder) }, 'Team Lead');
+      changed();
+      if (!r.change) return `Lesson ${r.lesson.id} already has that (${r.lesson.category}; ${lessons.scopeLabel(r.lesson)}). Nothing changed.`;
+      return `Changed lesson ${r.lesson.id}: ${r.change}. Recorded as changed by Team Lead; the manager sees it in the Playbook.${r.lesson.check ? ' It now reaches more sessions, so it has the "check" badge for the manager.' : ''}`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -1561,7 +1586,7 @@ function promoteFile() {
 }
 ipcMain.handle('lessons:propose', (_e, p) => {
   try {
-    const r = lessons.propose({ text: p.text, scope: p.scope, folder: p.folder, source: p.source || 'manager', from: p.from, context: p.context, approved: !!p.approved });
+    const r = lessons.propose({ text: p.text, scope: p.scope, folder: p.folder, source: p.source || 'manager', from: p.from, context: p.context, category: p.category, approved: !!p.approved });
     changed();
     maybeCompact();
     return { ok: true, id: r.lesson.id, duplicate: r.duplicate };
