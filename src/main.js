@@ -191,7 +191,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t) })),
+    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -604,9 +604,16 @@ setInterval(() => {
   pendingRestart.busy = busy;
   try { restartNote.writeMarker(DATA, pendingRestart); } catch (e) { log('auto-resume: marker update failed', e.code || e.message); }
 }, 2000).unref();
-// HQ_DEV only: a fake "seconds since the PC was last used" (dev-cmd idle; HQ_DEV_IDLE sets it from the start)
+// HQ_DEV only: a fake "seconds since the PC was last used" (dev-cmd idle; HQ_DEV_IDLE sets it from the start).
+// Auto-resume no longer looks at it (since 0.12.2); it is only logged, so a test can show it does not block the note.
 let devIdle = DEV && /^\d+$/.test(process.env.HQ_DEV_IDLE || '') ? Number(process.env.HQ_DEV_IDLE) : null;
 function pcIdleSec() { return devIdle !== null ? devIdle : powerMonitor.getSystemIdleTime(); }
+// HQ_DEV only: a fake "HQ's window has the focus" (dev-cmd focus; a hidden test window never has it)
+let devFocus = null;
+// is the manager looking at the lead's terminal (window focused, lead tab active)?
+function leadFocused(lead) { return (devFocus !== null ? devFocus : !!(win && !win.isDestroyed() && win.isFocused())) && state.activeTabId === lead.id; }
+// auto-resume gave up: a small hint on the lead's tab until the manager dismisses it (or the next restart)
+let resumeMissed = null;
 let resumeRun = null;
 function resumeAfterRestart() {
   const got = restartNote.takeMarker(DATA, { version: app.getVersion(), pid: process.pid });
@@ -619,7 +626,10 @@ function resumeAfterRestart() {
   let upAt = 0, lastWhy = '', timer = null, done = false;
   log('auto-resume: HQ restarted after', got.marker.reason, got.marker.version, '(announced by', got.marker.by + '); waiting to type the note into', lead.name);
   if (!R(lead.id).proc) startPty(lead);
-  const stop = (why) => { if (done) return; done = true; clearTimeout(timer); resumeRun = null; log('auto-resume: note not typed:', why); };
+  const stop = (why, hint = true) => {
+    if (done) return; done = true; clearTimeout(timer); resumeRun = null; log('auto-resume: note not typed:', why);
+    if (hint) { resumeMissed = { at: Date.now(), why, busy: got.marker.busy || [] }; push(); }
+  };
   const tick = async () => {
     timer = null;
     if (done) return;
@@ -627,13 +637,14 @@ function resumeAfterRestart() {
     if (!t || t.id !== lead.id) return stop('the Team Lead tab changed');
     const r = R(t.id);
     if (r.proc && r.ready && !upAt) upAt = Date.now();
-    const deadline = (upAt || t0) + restartNote.WAIT_MS;
+    // HQ_DEV_RESUME_WAIT (dev only): seconds instead of 30 minutes, to test the give-up and its hint
+    const deadline = (upAt || t0) + (DEV && /^\d+$/.test(process.env.HQ_DEV_RESUME_WAIT || '') ? Number(process.env.HQ_DEV_RESUME_WAIT) * 1000 : restartNote.WAIT_MS);
     let screenEmpty = false;
     if (r.screen) { await r.screen.settle(); if (done) return; screenEmpty = atEmptyPrompt(r.screen.snap()); }
-    const why = restartNote.leadGate(r, { screenEmpty, idleSec: pcIdleSec() });
+    const why = restartNote.leadGate(r, { screenEmpty, leadFocused: leadFocused(t) });
     if (why === 'ok') {
       done = true; resumeRun = null;
-      log('auto-resume: typing the note into', t.name, 'after', Math.round((Date.now() - t0) / 1000), 's');
+      log('auto-resume: typing the note into', t.name, 'after', Math.round((Date.now() - t0) / 1000), 's (PC idle', pcIdleSec(), 's, lead tab focused', leadFocused(t) + ')');
       sendText(t, text);
       return;
     }
@@ -642,7 +653,9 @@ function resumeAfterRestart() {
     timer = setTimeout(tick, 1000);
   };
   resumeRun = { stop };
-  timer = setTimeout(tick, 1000);
+  // HQ_DEV_RESUME_DELAY (dev only): seconds before the first look, so a test can set up the lead's state first
+  const first = DEV && /^\d+$/.test(process.env.HQ_DEV_RESUME_DELAY || '') ? Number(process.env.HQ_DEV_RESUME_DELAY) * 1000 : 1000;
+  timer = setTimeout(tick, first);
 }
 
 function closeTab(tabId) {
@@ -1445,7 +1458,7 @@ ipcMain.on('ui:set', (_e, patch) => {
   if ('autoResumeLead' in patch) {
     state.autoResumeLead = !!patch.autoResumeLead;
     log('auto-resume: the manager turned it', state.autoResumeLead ? 'on' : 'off');
-    if (!state.autoResumeLead && resumeRun) { resumeRun.stop('turned off'); }
+    if (!state.autoResumeLead && resumeRun) { resumeRun.stop('turned off', false); }
     return changed();
   }
   save();
@@ -1457,6 +1470,7 @@ ipcMain.handle('roots:add', async () => {
   changed();
 });
 ipcMain.on('roots:remove', (_e, p) => { if (state.roots.length > 1) { state.roots = state.roots.filter(x => x !== p); changed(); } });
+ipcMain.on('resume:dismiss', () => { if (resumeMissed) { resumeMissed = null; log('auto-resume: the manager dismissed the "not sent" hint'); push(); } });
 ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; changed(); } });
 // opening files never runs a program or script: only folders and harmless kinds open, the rest is revealed in
 // Explorer (src/open-path.js)
@@ -1883,6 +1897,7 @@ function devControl() {
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
     if (c.type === 'idle') { devIdle = typeof c.sec === 'number' ? c.sec : null; log('dev idle', devIdle); } // fake PC idle seconds (null = real)
+    if (c.type === 'focus') { devFocus = typeof c.on === 'boolean' ? c.on : null; log('dev focus', devFocus); } // fake window focus (null = real)
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
     const wc = win && win.webContents;

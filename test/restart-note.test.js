@@ -80,10 +80,10 @@ test('noteText: the fixed wording; names cleaned of control characters and cut s
   assert.ok(!evil.includes('x'.repeat(61)));
 });
 
-test('leadGate: types only into an idle lead with an empty box, no prompt, while the PC is idle', () => {
+test('leadGate: types only into an idle lead with an empty box and no prompt, unless the manager is typing in it', () => {
   const now = T0;
   const idle = () => ({ proc: {}, ready: true, live: 'waiting', queue: [], lastOut: now - 1000, lastHookAt: now - 1000 });
-  const ok = { screenEmpty: true, idleSec: 10, now };
+  const ok = { screenEmpty: true, leadFocused: false, now };
   assert.strictEqual(N.leadGate(idle(), ok), 'ok');
   assert.match(N.leadGate({ ...idle(), proc: null }, ok), /not running/);
   assert.match(N.leadGate({ ...idle(), ready: false }, ok), /starting/);
@@ -96,6 +96,12 @@ test('leadGate: types only into an idle lead with an empty box, no prompt, while
   assert.strictEqual(N.leadGate({ ...idle(), live: 'working', lastOut: now - 11_000, lastHookAt: now - 11_000 }, ok), 'ok');
   assert.match(N.leadGate({ ...idle(), live: 'working', lastOut: now - 11_000, lastHookAt: now - 11_000, approvalAnswered: true }, ok), /busy/);
   assert.match(N.leadGate(idle(), { ...ok, screenEmpty: false }), /not empty/);
-  assert.match(N.leadGate(idle(), { ...ok, idleSec: 2 }), /PC is in use/);
-  assert.match(N.leadGate(idle(), { ...ok, idleSec: undefined }), /PC is in use/);
+  // the manager's keys into the lead's terminal block it while the lead tab is the one in front, for 5 s
+  const typed = { ...idle(), lastManagerInput: now - 2000 };
+  assert.match(N.leadGate(typed, { ...ok, leadFocused: true }), /typing in the Team Lead tab/);
+  assert.strictEqual(N.leadGate(typed, ok), 'ok'); // they moved to another tab or app
+  assert.strictEqual(N.leadGate({ ...idle(), lastManagerInput: now - 6000 }, { ...ok, leadFocused: true }), 'ok');
+  // the PC being in use elsewhere is not a condition any more (0.12.1 waited on it and never typed)
+  assert.ok(!('PC_IDLE_S' in N));
+  assert.strictEqual(N.WAIT_MS, 30 * 60_000);
 });

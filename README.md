@@ -33,8 +33,11 @@ is the one it named. A crash, a manual start, a failed install or an old marker 
 Team Lead and types one note into it, and into no worker: *"[Claude HQ, automatic] HQ restarted after installing
 0.12.1. These workers were busy: A, B. Resume them (tell each to check its state first)."* It types only when the
 lead is idle (also after an Esc: 10 s with no output), no prompt or question is open, its input box is empty (no
-draft) and the PC has not been used for 5 s. Otherwise it waits, and gives up after 2 minutes. hq.log has an
-`auto-resume:` line for each step and for why it waited or gave up. **To turn it off:** right-click the Team Lead tab
+draft), and the manager has not typed into the Team Lead tab in the last 5 s while it was the tab in front. Typing in
+other apps or other tabs does not hold it back (0.12.1 waited for the whole PC to be idle, which almost never happened;
+fixed in 0.12.2). Otherwise it keeps checking every second for up to 30 minutes, then gives up and shows a small
+*⟳ not sent* hint on the Team Lead's tab (its tooltip says why and names the busy workers; a click dismisses it).
+hq.log has an `auto-resume:` line for each step and for why it waited or gave up. **To turn it off:** right-click the Team Lead tab
 > *Auto-resume: after HQ restarts itself, tell the lead who was busy* (a ✓ means on; on by default).
 
 **Starting without taking the focus (`--background`)**: `"Claude HQ.exe" --background` starts the app minimized on the
@@ -481,7 +484,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; `HQ_DEV_LEAD_CHEAP=1` runs the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

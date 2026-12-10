@@ -14,8 +14,13 @@ const { cleanCtl } = require('./safe-text');
 const FILE = 'restart-pending.json';
 const MAX_AGE = { install: 10 * 60_000, relaunch: 3 * 60_000 };
 const VERSION_RX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,20})?$/;
-const WAIT_MS = 120_000;     // give up this long after the lead is up (or after starting it, if it never comes up)
-const PC_IDLE_S = 5;         // the manager has not touched keyboard or mouse for this long
+// give up this long after the lead is up (or after starting it, if it never comes up); 2 minutes was too short in
+// real use (0.12.1): the manager is often busy elsewhere, and the lead can be mid-turn for a long time
+const WAIT_MS = 30 * 60_000;
+// The note must not mix with the manager's typing in the lead's box: no key from them into the lead's terminal for
+// this long while the lead tab is the one they look at. Typing in other apps or other tabs does not count (0.12.1
+// used the PC's idle time, which almost never held: the manager uses this PC all the time).
+const TYPED_MS = 5_000;
 const QUIET_MS = 10_000;     // "working" with no output and no hook this long = idle in fact (after an Esc)
 
 function markerPath(dir) { return path.join(dir, FILE); }
@@ -66,9 +71,9 @@ function noteText(m) {
 }
 
 // Can the note be typed into the lead now? r = the lead's runtime record. Returns 'ok' or why not.
-// screenEmpty / idleSec are read by the caller (the screen shows an empty input box; seconds since the last key or
-// mouse move on this PC).
-function leadGate(r, { screenEmpty, idleSec, now = Date.now() }) {
+// screenEmpty / leadFocused are read by the caller (the screen shows an empty input box; HQ's window has the focus
+// with the lead's tab active). r.lastManagerInput = when the manager last typed into the lead's terminal.
+function leadGate(r, { screenEmpty, leadFocused, now = Date.now() }) {
   if (!r || !r.proc) return 'the lead is not running';
   if (!r.ready) return 'the lead is starting';
   if (r.live === 'needs_approval') return 'a prompt is open in the lead';
@@ -78,8 +83,8 @@ function leadGate(r, { screenEmpty, idleSec, now = Date.now() }) {
     now - (r.lastOut || 0) >= QUIET_MS && now - (r.lastHookAt || 0) >= QUIET_MS;
   if (r.live !== 'waiting' && !quiet) return 'the lead is busy';
   if (!screenEmpty) return 'the lead\'s input box is not empty (a draft, or a question on screen)';
-  if (!(idleSec >= PC_IDLE_S)) return 'the PC is in use';
+  if (leadFocused && now - (r.lastManagerInput || 0) < TYPED_MS) return 'the manager is typing in the Team Lead tab';
   return 'ok';
 }
 
-module.exports = { FILE, MAX_AGE, WAIT_MS, PC_IDLE_S, markerPath, busyNames, makeMarker, writeMarker, takeMarker, noteText, leadGate };
+module.exports = { FILE, MAX_AGE, WAIT_MS, TYPED_MS, markerPath, busyNames, makeMarker, writeMarker, takeMarker, noteText, leadGate };
