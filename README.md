@@ -373,6 +373,32 @@ between your devices): no public port, no password page. It is **off until you s
 - **Phone**: install the Tailscale app, sign in with the same account and open the server's Tailscale name in the
   browser (e.g. `http://hq-phone`). Add `#running` or `#lessons` to the address to open that tab directly.
 
+## Plan usage meter (since 0.12.4)
+
+The top bar (left of the Remote switch) shows how much of your Claude plan limits is used, the same numbers as Claude
+Code's `/usage`: `5h 42% · 16:00 | Week 35% · Wed` (the 5-hour session limit and the all-models weekly limit, with
+when each resets: the time if within a day, else the weekday). A per-model weekly limit (e.g. Opus) joins the bar once
+it reaches 80 %. Amber from 80 %, red from 95 %. A narrow top bar drops the reset times.
+
+- **Details**: hover the meter, or click it to keep the panel open (click again, Escape or a click elsewhere closes it;
+  that Escape never reaches the terminal). It lists every limit Claude Code reports with its percentage, a bar and the
+  exact local reset time, says when the 5-hour window is not reported right now, and when the numbers were last read.
+  *Read now* reads them again.
+- **Where the numbers come from**: Claude Code itself. Claude HQ starts a short-lived `claude -p` (stream-json) and
+  sends it Claude Code's own `get_usage` request (with `skip_behaviors`, which its schema describes as being for a
+  usage meter). Claude Code reads its own sign-in and asks claude.ai; **Claude HQ never reads or sees a token**. The
+  reader keeps nothing: no transcript (`--no-session-persistence`), no MCP servers, no plugins or hooks (it runs in an
+  empty folder with `--setting-sources project`). It answers in about a second and exits.
+- **When**: 5 s after start, every 5 minutes while you are around (window focused, or the PC used in the last 15
+  minutes), when the window gets the focus (at most once a minute), and just after a window resets. `hq.log` has a
+  `usage:` line for each read (the percentages, or why it failed).
+- **Never a wrong number**: the bar shows `Usage —` with the reason in the details when nothing was read yet, the read
+  failed, plan limits do not apply (API key, Bedrock, Vertex), or the last reading is over 15 minutes old (the details
+  then say what it said). A limit whose reset time has passed shows `—` until the next reading.
+- **Dev**: dev-cmd `usage`: `{"type":"usage","fake":{"at":-60000,"payload":<a get_usage answer>}}` shows a made-up
+  state (`"at":-N` = N ms ago; `error`, `reading`, `lastTry` too), `{"fake":null}` goes back to the real one,
+  `{"refresh":true}` reads now. `HQ_DEV_NO_USAGE=1` turns the reads off in a dev instance.
+
 ## Remote Control for the Team Lead (since 0.9.0)
 
 The **Remote** switch at the right end of the top bar (next to the tabs) keeps Claude Code's
@@ -444,6 +470,8 @@ active one start when you first click them.
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
+| Plan usage meter: parsing Claude Code's `get_usage` answer and what the bar shows (main and page) | `src/usage.js` |
+| Plan usage meter: asking a short-lived `claude -p` for it over stream-json | `src/usage-read.js` |
 | Remote switch: Remote Control on the Team Lead, read on a headless copy of its screen (`@xterm/headless`) | `src/remote.js` |
 | Remote switch presses: two clicks to turn off, the wake guard, where each press came from | `src/remote-switch.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |

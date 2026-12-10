@@ -720,6 +720,7 @@ function render() {
   applyLayout();
   if (tabsSig() !== tabsKey) renderTabs();
   renderRemote();
+  if (window.renderUsage) window.renderUsage(); // the plan usage meter (usage-meter.js)
   actBadges();
   for (const t of S.tabs) { ensureTerm(t.id); closedTerms.delete(t.id); }
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); closedTerms.add(id); }

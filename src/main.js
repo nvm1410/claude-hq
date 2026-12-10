@@ -30,6 +30,8 @@ const restartNote = require('./restart-note');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
+const Usage = require('./usage');
+const { readUsage } = require('./usage-read');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -197,6 +199,7 @@ function publicState() {
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remote.snapshot(), armed: rcSwitch.isArmed() },
+    usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
@@ -289,6 +292,56 @@ function activate(tabId) {
 // started directly, never through cmd.exe (src/claude-bin.js)
 const CLAUDE = findClaude();
 log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
+
+// ---------------------------------------------------------------- plan usage meter (0.12.x)
+// The 5-hour and weekly plan limits, as Claude Code's /usage shows them, for the meter in the top bar. A short-lived
+// `claude -p` answers Claude Code's own get_usage request (src/usage-read.js): Claude Code reads its sign-in and calls
+// the usage endpoint itself, HQ never sees a token. Read 5 s after start, every 5 minutes while the manager is around
+// (window focused, or the PC used in the last 15 minutes), when the window gets the focus (at most once a minute),
+// and just after a window resets. A failed read keeps the last numbers; the meter blanks them once they are 15
+// minutes old (src/usage.js, view).
+const USAGE_EVERY = 5 * 60e3, USAGE_MIN_GAP = 60e3, USAGE_AWAY_SEC = 15 * 60;
+const usageState = { at: null, data: null, error: null, reading: false, lastTry: null };
+let devUsage = null; // HQ_DEV only: a fake meter state (dev-cmd usage)
+let usageResetTimer = null;
+function usageEnv() {
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // always the subscription, as in the tabs
+  delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ATTACH_CONSOLE;
+  for (const k of TAB_ENV_DROP) delete env[k];
+  return env;
+}
+async function refreshUsage(why) {
+  if (usageState.reading) return;
+  const forced = why === 'timer' || why === 'reset' || why === 'start' || why === 'dev';
+  if (!forced && usageState.lastTry && Date.now() - usageState.lastTry < (why === 'click' ? 10e3 : USAGE_MIN_GAP)) return;
+  usageState.reading = true; usageState.lastTry = Date.now(); push();
+  const t0 = Date.now();
+  try {
+    const cwd = path.join(DATA, 'usage-probe'); // an empty folder: no project settings, nothing written there
+    fs.mkdirSync(cwd, { recursive: true });
+    const data = Usage.parse(await readUsage({ file: CLAUDE.file, pre: CLAUDE.pre, cwd, env: usageEnv() }));
+    Object.assign(usageState, { at: Date.now(), data, error: null });
+    log('usage:', why, Date.now() - t0, 'ms -', !data.available ? 'plan limits not available' : data.limits.map((r) => `${r.short} ${r.percent}%`).join(', ') || 'no limits');
+  } catch (e) {
+    usageState.error = String((e && e.message) || e).slice(0, 200);
+    log('usage:', why, Date.now() - t0, 'ms - failed:', usageState.error);
+  }
+  usageState.reading = false;
+  // read again just after the next window resets (if that comes before the next regular read)
+  clearTimeout(usageResetTimer);
+  const next = Usage.nextReset(usageState.data, Date.now());
+  if (next && next - Date.now() < USAGE_EVERY) usageResetTimer = setTimeout(() => refreshUsage('reset'), next - Date.now() + 20e3);
+  push();
+}
+function startUsage() {
+  if (DEV && process.env.HQ_DEV_NO_USAGE === '1') { log('usage: not read (HQ_DEV_NO_USAGE)'); return; }
+  setTimeout(() => refreshUsage('start'), 5000).unref();
+  setInterval(() => {
+    const here = (win && !win.isDestroyed() && win.isFocused()) || pcIdleSec() < USAGE_AWAY_SEC;
+    if (here) refreshUsage('timer');
+  }, USAGE_EVERY).unref();
+}
 
 // ---------------------------------------------------------------- model, effort and advisor per session (0.11.0)
 // The Team Lead always runs on Opus at high effort with the advisor on, whatever the global settings say. A worker
@@ -1671,6 +1724,7 @@ function pruneTemp() {
   }
   if (failed) log('temp: could not remove', failed, 'old file(s)');
 }
+ipcMain.on('usage:refresh', () => refreshUsage('click'));
 ipcMain.on('devtools', () => win && win.webContents.toggleDevTools());
 
 // Playbook. Promote appends to <first code root>\CLAUDE.md (D:\Code\CLAUDE.md), and only on the manager's click.
@@ -1827,7 +1881,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: !DEV },
   });
   // in hq.log, so a test can tell whether anything brought the window up (and whether it was a restore from the taskbar)
-  win.on('focus', () => log('window focused')); win.on('restore', () => log('window restored'));
+  win.on('focus', () => { log('window focused'); refreshUsage('focus'); }); win.on('restore', () => log('window restored'));
   if (!QUIET) { if (b.maximized) win.maximize(); }
   else if (DEV) { if (process.env.HQ_DEV_SHOW === '1') win.showInactive(); }
   else {
@@ -1897,6 +1951,18 @@ function devControl() {
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
     if (c.type === 'idle') { devIdle = typeof c.sec === 'number' ? c.sec : null; log('dev idle', devIdle); } // fake PC idle seconds (null = real)
+    // the usage meter: {"type":"usage","fake":{at,data,error,reading,lastTry}} shows a made-up state ("at": -N = N ms
+    // ago; data as src/usage.js parse returns it, or "payload" = a raw get_usage answer); {"fake":null} goes back to
+    // the real one; {"refresh":true} reads now
+    if (c.type === 'usage') {
+      if (c.refresh) refreshUsage('dev');
+      if ('fake' in c) {
+        const f = c.fake;
+        devUsage = f ? { reading: false, error: null, lastTry: null, ...f, at: typeof f.at === 'number' && f.at <= 0 ? Date.now() + f.at : (f.at ?? null),
+          data: f.payload ? Usage.parse(f.payload) : (f.data ?? null) } : null;
+        log('dev usage', devUsage ? 'fake' : 'real'); push();
+      }
+    }
     if (c.type === 'focus') { devFocus = typeof c.on === 'boolean' ? c.on : null; log('dev focus', devFocus); } // fake window focus (null = real)
     if (c.type === 'size' && win) { if (win.isMaximized()) win.unmaximize(); win.setSize(c.width, c.height); }
     // real (trusted) keyboard / mouse input, for testing the notes editor
@@ -1964,6 +2030,7 @@ app.whenReady().then(() => {
     remote.start();
     watchPower();
     resumeAfterRestart();
+    startUsage();
   });
 });
 

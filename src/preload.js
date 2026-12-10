@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('hq', {
   nativePaste: () => ipcRenderer.send('clip:nativePaste'),
   saveClipboardImage: (name, traceId) => ipcRenderer.invoke('paste:clipImage', name, traceId),
   devtools: () => ipcRenderer.send('devtools'),
+  usageRefresh: () => ipcRenderer.send('usage:refresh'), // the plan usage meter: read it again now
   // notes
   notesInit: () => ipcRenderer.invoke('notes:init'),
   notesSet: (id, text) => ipcRenderer.send('notes:set', id, text),

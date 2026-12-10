@@ -81,6 +81,37 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #tabs.more-l.more-r, .ntscroll.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent); }
 #newTab { flex: none; }
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
+/* the plan usage meter in the top bar (usage-meter.js): amber from 80 %, red from 95 %; "—" when there is no good reading */
+#usage { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: transparent; padding: 0 11px; color: var(--dim); white-space: nowrap; overflow: hidden; font-size: 12px; font-variant-numeric: tabular-nums; }
+#usage:hover, #usage.pinned { background: #1e2227; color: var(--text); }
+#usage:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#usage .segs { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#usage .seg b { font-weight: 600; color: var(--faint); margin-right: 1px; }
+#usage .seg i { font-style: normal; color: var(--faint); }
+#usage .sep { color: var(--line); margin: 0 7px; }
+#usage .seg.lv-ok { color: var(--text); }
+#usage .seg.lv-warn, #usage .seg.lv-warn b, #usage .seg.lv-warn i { color: var(--need); }
+#usage .seg.lv-crit, #usage .seg.lv-crit b, #usage .seg.lv-crit i { color: var(--bad); font-weight: 600; }
+#usage.tight .seg i { display: none; }
+#usagePop { position: fixed; z-index: 50; width: 330px; max-width: calc(100vw - 16px); box-sizing: border-box; background: #22262c; border: 1px solid #353b44; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.45); padding: 10px 12px 10px; font-size: 12px; overflow-wrap: anywhere; }
+#usagePop.hidden { display: none; }
+#usagePop .uhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+#usagePop .utitle { font-weight: 600; font-size: 12.5px; }
+#usagePop .grow { flex: 1; }
+#usagePop .uagain { font-size: 11.5px; padding: 2px 8px; }
+#usagePop .urow { margin: 0 0 10px; }
+#usagePop .utop { display: flex; gap: 8px; align-items: baseline; }
+#usagePop .ulabel { min-width: 0; }
+#usagePop .upct { font-variant-numeric: tabular-nums; font-weight: 600; }
+#usagePop .ubar { height: 5px; border-radius: 3px; background: #333941; margin: 4px 0 3px; overflow: hidden; }
+#usagePop .ufill { height: 100%; background: var(--work); }
+#usagePop .urow.lv-warn .ufill { background: var(--need); }
+#usagePop .urow.lv-warn .upct { color: var(--need); }
+#usagePop .urow.lv-crit .ufill { background: var(--bad); }
+#usagePop .urow.lv-crit .upct { color: var(--bad); }
+#usagePop .ureset { color: var(--dim); font-size: 11.5px; }
+#usagePop .unote { color: var(--dim); margin-top: 4px; }
+#usagePop .usrc { color: var(--faint); margin-top: 8px; padding-top: 7px; border-top: 1px solid #353b44; font-size: 11px; }
 /* the Remote switch at the right end of the top bar: Remote Control on the Team Lead (off / connecting / active / failed) */
 #rcSwitch { flex: none; display: flex; align-items: center; gap: 7px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: transparent; padding: 0 12px; color: var(--dim); white-space: nowrap; }
 #rcSwitch:hover { background: #1e2227; color: var(--text); }
