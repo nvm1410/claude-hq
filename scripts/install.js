@@ -6,15 +6,15 @@
 //    on-chain run) are named so the report can list them.
 // 2. calls hq announce_restart (install, version), so after the restart HQ types one note into the Team Lead naming
 //    the busy workers (auto-resume, src/restart-note.js).
-// 3. starts scripts/install-hq.ps1 detached and hidden, with none of the Claude shell's variables (NO_COLOR,
-//    CLAUDECODE, CLAUDE_CODE_ENTRYPOINT...): it closes HQ, runs the installer silently into the installed folder,
+// 3. starts scripts/install-hq.ps1 hidden and outside the calling shell (through WMI, see startOutside), with none
+//    of the Claude shell's variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT...): it closes HQ, runs the installer silently into the installed folder,
 //    relaunches HQ (--background) and then checks hq.log: grey text drawn ("colours:" line) and the auto-resume
 //    outcome. Its log: %TEMP%\claude-hq-install.log (path printed below).
 // The session that runs this is restarted too: read the log when it comes back.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFileSync } = require('child_process');
 const D = require('./dev-lib');
 
 const HQ_DATA = path.join(process.env.APPDATA || '', 'Claude HQ');
@@ -65,15 +65,34 @@ async function main() {
   for (const s of waitingOn) console.log(`idle, but its card says ${s.board}: ${s.name} (list it in your report)`);
   if (active.length && !argv.includes('--yes')) throw new Error(`${active.length} session(s) are busy; wait for them, or pass --yes if the Team Lead said to install anyway.`);
 
-  if (argv.includes('--dry-run')) return console.log(`dry run: would announce and install ${version} from ${installer}`);
+  if (argv.includes('--dry-run')) {
+    // the risky part, tried for real: a harmless process started outside this shell must outlive it
+    const pid = startOutside(['powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-Command', 'Start-Sleep -Seconds 20']);
+    return console.log(`dry run: would announce and install ${version} from ${installer}. Test process started outside this shell: pid ${pid} (sleeps 20 s; check it outlives this command)`);
+  }
   console.log(await hqTool('announce_restart', { reason: 'install', version }));
 
   const log = path.join(os.tmpdir(), 'claude-hq-install.log');
-  const ps1 = path.join(__dirname, 'install-hq.ps1');
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1,
-    '-Version', version, '-Installer', installer, '-Log', log],
-  { env: D.cleanEnv(), detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
-  console.log(`installing ${version} in about 30 s (HQ closes and comes back). Log: ${log}`);
+  try { fs.unlinkSync(log); } catch {}
+  const pid = startOutside(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', path.join(__dirname, 'install-hq.ps1'), '-Version', version, '-Installer', installer, '-Log', log]);
+  // proof it runs on its own: alive, and its log started, a few seconds after this script's own shell could be gone
+  await new Promise((r) => setTimeout(r, 4000));
+  if (!D.pidAlive(pid) || !fs.existsSync(log)) throw new Error(`the installer process (pid ${pid}) is not running or wrote no log: nothing was installed. The restart marker expires by itself in 10 minutes.`);
+  console.log(`installing ${version} in about 30 s (HQ closes and comes back). Installer pid ${pid}, log: ${log}`);
+}
+
+// Start a command OUTSIDE the calling shell's process tree and job: through WMI (Win32_Process.Create), so the
+// WMI service is its parent. A child spawned normally, even detached, belongs to the shell's job, and Claude Code's
+// Bash tool ends the whole job when the command returns (the first real install with this script, of 0.12.4, died that way). A WMI process
+// (hidden: ShowWindow 0, nothing flashes on the manager's screen) also starts with the user's own environment, not this shell's (no NO_COLOR, CLAUDECODE...).
+function startOutside(argv) {
+  const q = (a) => (/[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
+  const cmdline = argv.map(q).join(' ');
+  const ps = `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:HQ_CMDLINE; ProcessStartupInformation = $si }; "$($r.ReturnValue) $($r.ProcessId)"`;
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8', windowsHide: true, env: { ...D.cleanEnv(), HQ_CMDLINE: cmdline } }).trim();
+  const [rv, pid] = out.split(/\s+/).map(Number);
+  if (rv !== 0 || !pid) throw new Error('Win32_Process.Create failed: ' + out);
+  return pid;
 }
 main().catch((e) => { console.error('install:hq: ' + e.message); process.exit(1); });
