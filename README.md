@@ -508,6 +508,13 @@ Playbook lessons are in `%APPDATA%\Claude HQ\lessons.json` (the pending and appr
 ones are mirrored to `playbook.md` in the same folder for reading. The Running register is `running.json` in the same
 folder (a damaged file is kept aside as `running.json.bad-<time>`, never silently replaced).
 
+**Developers: read [CLAUDE.md](CLAUDE.md) first.** It holds this repo's rules (line endings, CSS scoping, secrets,
+testing Claude's terminal, clipboard, transcripts, installing) and points to the scripts that do the risky steps:
+`npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
+install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
+auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data),
+`scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
+
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,

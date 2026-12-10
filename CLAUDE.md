@@ -1,0 +1,111 @@
+# Working on Claude HQ
+
+Rules for anyone changing this repo. Most old Playbook lessons for this folder are now scripts and tests, listed first.
+Use them instead of doing the steps by hand. What can't be code is below them, grouped by topic.
+
+## Scripts and checks (use these)
+
+| Need | Use |
+|---|---|
+| Start a hidden dev instance | `npm run dev:hidden -- [--data <dir>] [--cheap-lead] [--env HQ_DEV_X=v]`: runs npm ci if packages are missing, checks electron.exe and node-pty, strips the Claude shell's variables, hidden only |
+| Drive it | `npm run dev:cmd -- [--data <dir>] '<json>'`, `shot <file.png>` (two shots, keeps the second), `stop` (quits it, ends leftover claude.exe) |
+| Install a build over the running HQ | `npm run dist`, then `npm run install:hq` from an HQ session (`--dry-run` first): refuses while others are busy, calls `announce_restart`, relaunches without Claude shell variables, checks grey text and auto-resume in hq.log |
+| Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
+| Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
+| Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
+| Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
+| Tests that put data on the clipboard | `test/helpers/clipboard.js` `withSavedClipboard(fn)` (saves and restores text, HTML, RTF, image and files) |
+
+## Repo facts
+
+- **Line endings:** the working copy is CRLF (`core.autocrlf=true`, the index is LF). A script that edits files must
+  match on text with CRLF turned into LF and write CRLF back, or use the Edit tool. `npm test` fails on mixed endings.
+- **Electron 45:** check an API in `node_modules/electron/electron.d.ts` before calling it. Its clipboard is async and
+  has no `readImage`.
+- **CSS:** scope new rules under their component's id (`#actbar .act`), and grep `src/renderer` for a class name before
+  reusing a short one. `test/fixtures/css-unscoped.json` lists old unscoped selectors; never add to it.
+- **Text boxes** (board cards, needs box, Playbook and Running rows, Keys) get `overflow-wrap: anywhere`. Add new ones to
+  `WRAPPING` in `test/repo-rules.test.js` and check them with `npm run test:ui`.
+- **Secrets in the environment:** HQ's main process passes its whole environment to every tab and `keys_run` command
+  (startPty copies `process.env`). Read a secret once at startup and `delete process.env.NAME`; the tests enforce it.
+- **Rules that shorten or fold text:** check them against copies of the real data files (`lessons.json`,
+  `running.json` in `%APPDATA%\Claude HQ`), never made-up samples. Never copy `state.json`: it would resume the
+  manager's sessions.
+
+## Hidden dev instance (HQ_DEV)
+
+- **Hidden only:** never `HQ_DEV_SHOW`, UI Automation, SendKeys, real clicks or focus changes. List any test that needs
+  the visible window or real input for the manager.
+- **Restart, don't reload, after a CSS change** (`dev:cmd stop`, then `dev:hidden`).
+- **Clicking by position:** get coordinates from `getBoundingClientRect` in a `js` command. Screenshots are about 1.5
+  times CSS pixels.
+- **Painting:** don't time it with `requestAnimationFrame` in a hidden window (it rarely fires). Log when the DOM changed
+  instead. `dev:cmd shot` already keeps the second of two shots.
+- **Commands:** `dev:cmd` checks the JSON and waits for HQ's `dev <type>` line in hq.log. Write paths with forward
+  slashes: a backslash path is bad JSON and HQ drops it silently.
+- **Testing hq tools:** use `{"type":"tool","name":...,"tab":...}` and `{"type":"reopen"}`. Put test workers in a
+  trusted folder on Sonnet, low effort (`--cheap-lead` does that for the Team Lead). Take results from the transcripts,
+  not the screen.
+- **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, and the dev commands
+  `idle`, `focus`, `power`, `size`.
+
+## Testing session states and timing
+
+- **An action that waits for a hook-reported state** (idle, done): test live that the state is also reached after an Esc
+  interrupt and after a denied prompt, not only after a normal turn.
+- **An on/off switch for something in a session:** test turning it off while the session is busy, while it is closed,
+  and across an app restart. A resumed Claude session can bring the old state back by itself.
+- **A feature that waits on the manager or on timing** (not typing, the moment a session starts):
+  - First add a dev-only knob: an `HQ_DEV_*` variable that sets it from the start, plus a dev command that changes it.
+    Don't race timers.
+  - Test with the PC in use the whole time, as it is while the manager works.
+  - Block only on activity that could really clash (keys into that one tab), never on the whole PC being idle.
+  - Give up after tens of minutes, not seconds, and show that it gave up.
+- **A real permission prompt in a test session:** start it with `--permission-mode default` and ask for a Write outside
+  its folder. The manager's settings run auto mode, and `echo` needs no approval even in default mode.
+- **Telling a UI Automation click from a real one:** don't use event fields. Chromium delivers a Toggle/Invoke as a
+  trusted mouse click (pointerdown, pointerType mouse, detail 1, at the element's centre). Use the system idle time
+  (`powerMonitor.getSystemIdleTime`).
+- **Leftover child processes:** before claiming a fix stops them, run the same check without the fix and keep the parent
+  alive while counting. The Bash tool can kill children by itself, which makes "nothing left running" meaningless.
+  `dev:cmd stop` lists claude.exe processes by the dev data folder in their command line.
+
+## Claude Code's terminal
+
+- Never regex raw pty bytes. Replay them through `@xterm/headless` (`screenOf`). Claude redraws only the characters
+  that changed, draws spaces as cursor-right moves (`ESC[1C`), draws the prompt as `>` or `❯`, writes the session name
+  into the input box's rule, and reuses `[Image #N]` numbers after a resume.
+- To drive the input box with keys, send each step as ONE pty write that visibly moves the cursor (Home = start of the
+  visual row). Read the screen once after Claude's redraw plus 15 ms of quiet (`createDriver().step`). Claude redraws
+  once per write and draws nothing when nothing changed, and a read mid-redraw can show the cursor elsewhere.
+- Before code that moves the cursor or maps screen columns to it, capture the real cursor walk (wraps, multi-line, wide
+  and accented letters) with `scripts/capture-walk.js` and use it as the fake Claude. After an emoji, don't trust
+  columns: xterm (Unicode 6 widths) draws most emoji one cell wide while Claude Code counts two, so the rest of that
+  row is off by one. Check the box for emoji.
+
+## Clipboard
+
+- Tests that put data on the clipboard: wrap them in `withSavedClipboard`. The manager's clipboard may hold an image or
+  files.
+- Test clipboard-image paste with an image the source app produces on request (WinRT `Clipboard.SetContent` with a
+  bitmap, as the Snipping Tool does), never a ready-made one, in the place the manager actually pastes.
+- A fix that can't be tried with the manager's real action ships with a timing line in hq.log, so the first real use
+  proves it.
+
+## Reading Claude Code transcripts
+
+- To check a setting (advisor, model, tools), read the transcript's own fields: `advisorModel` on assistant entries
+  (null = off) and `message.model`. Never trust the model's answer or the settings file.
+- Token use:
+  - Filter entries by their timestamp, not the file date.
+  - For spend, also add `usage.iterations` entries of type `advisor_message`.
+  - For context size, use the last `usage.iterations` entry of type `message` when iterations exist (the top-level
+    usage sums every pass of an advisor step).
+
+## Installing and restarting HQ
+
+- An install restarts HQ and every tab comes back paused. `npm run install:hq` lists busy sessions, and idle ones whose
+  card still says working (waiting on a cloud or on-chain run). Wait for them, or name them in your report.
+  `announce_restart` makes HQ tell the Team Lead after the restart.
+- A relaunch from a Claude Code shell must not inherit its variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and
+  similar). After the restart, check that tabs draw grey text: the `colours:` line in hq.log (install:hq reports it).

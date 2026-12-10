@@ -9,6 +9,7 @@ const assert = require('node:assert');
 const S = require('../src/screen');
 const IB = require('../src/inputbox');
 const FX = require('./fixtures/claude-select.json');
+const { cursorWalkClaude } = require('./helpers/fake-claude');
 
 const seg = new Intl.Segmenter();
 const chars = (s) => [...seg.segment(s)].map((x) => x.segment);
@@ -22,47 +23,15 @@ async function screenAt(k) {
   sc.dispose();
   return s;
 }
-// a Claude whose cursor moves over the case's text as the real one did; Backspaces delete for real
+// a Claude whose cursor moves over the case's text as the real one did; Backspaces delete for real (test/helpers/fake-claude.js)
 function fakeClaude(k, snap, opt = {}) {
   const text = chars(k.text);
-  const walk = k.walk;
-  assert.strictEqual(walk.length, text.length + 1, `${k.name}: one cursor position per character, and the end`);
+  assert.strictEqual(k.walk.length, text.length + 1, `${k.name}: one cursor position per character, and the end`);
   let at = text.length;
   const before = k.name === 'cursor-at-start' || k.name === 'cursor-in-middle-wrapped';
   if (before) at -= (k.name === 'cursor-at-start' ? 16 : 40);
-  assert.deepStrictEqual([snap.cursorX, snap.cursorY], walk[at], `${k.name}: the captured cursor is where the walk puts it`);
-  const st = { text, at, backspaces: [], reads: 0, sends: [], unmoved: 0, shown: null, sentSinceRead: false };
-  // Home: to the first character of the cursor's row, as Claude Code 2.1.337 does; a space drawn at a row's start
-  // (the next position is drawn there too) belongs to the row above
-  const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
-  const rowOf = (u) => (walk[u][0] === 2 && same(walk[u], walk[u + 1]) ? walk[u][1] - 1 : walk[u][1]);
-  const home = (u) => { let v = u; while (v > 0 && rowOf(v - 1) === rowOf(u)) v--; return v; };
-  st.io = {
-    send(keys) {
-      st.sends.push(keys); st.sentSinceRead = true;
-      let rest = keys;
-      while (rest.length) {
-        if (rest.startsWith('\x1b[D')) { st.at = Math.max(0, st.at - 1); rest = rest.slice(3); }
-        else if (rest.startsWith('\x1b[C')) { st.at = Math.min(st.text.length, st.at + 1); rest = rest.slice(3); }
-        else if (rest.startsWith('\x1b[H')) { st.at = home(st.at); rest = rest.slice(3); }
-        else if (rest[0] === '\x7f') { st.backspaces.push(st.at); if (st.at > 0) { st.text.splice(st.at - 1, 1); st.at--; } rest = rest.slice(1); }
-        else throw new Error('unexpected key ' + JSON.stringify(rest));
-      }
-    },
-    async read() {
-      st.reads++;
-      const s = { ...snap };
-      if (opt.changeAfter && st.reads > opt.changeAfter) s.typed = s.typed.map((t, i) => (i === snap.cursorY ? t + 'x' : t));
-      // after a Backspace the screen would be redrawn; the driver never reads then
-      const p = opt.cursor ? opt.cursor(st.at, walk) : walk[st.at];
-      s.cursorX = p[0]; s.cursorY = p[1];
-      // Claude draws nothing when a write changes nothing: the driver must never depend on such a read
-      if (st.sentSinceRead && same(st.shown, p)) st.unmoved++;
-      st.shown = p; st.sentSinceRead = false;
-      return s;
-    },
-  };
-  return st;
+  assert.deepStrictEqual([snap.cursorX, snap.cursorY], k.walk[at], `${k.name}: the captured cursor is where the walk puts it`);
+  return cursorWalkClaude({ text, walk: k.walk, at, snap, changeAfter: opt.changeAfter, cursor: opt.cursor });
 }
 
 for (const k of FX.cases) {

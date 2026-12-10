@@ -7,7 +7,11 @@
     "start": "electron .",
     "test": "node --test",
     "dist": "electron-builder --win nsis",
-    "icon": "electron tools/render-icon.js"
+    "icon": "electron tools/render-icon.js",
+    "dev:hidden": "node scripts/dev-hidden.js",
+    "dev:cmd": "node scripts/dev-cmd.js",
+    "install:hq": "node scripts/install.js",
+    "test:ui": "node scripts/ui-check.js"
   },
   "keywords": [],
   "author": "Claude HQ",
