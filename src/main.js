@@ -481,6 +481,7 @@ function startPty(tab, cols, rows) {
     r.lastOut = Date.now();
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
     if (r.screen) r.screen.write(d);
+    colourCheck(tab, d);
     remote.data(tab.id, proc, d);
     emit(tab.id, d);
   });
@@ -522,6 +523,19 @@ function startPty(tab, cols, rows) {
 }
 // questions Claude Code asks before its prompt comes up (texts as in Claude Code 2.1.x)
 const START_PROMPT_RX = /Quick\s*safety\s*check|Yes,\s*I\s*trust|trust\s*this\s*folder|MCP\s*servers?\s*found\s*in\s*this\s*project|Do\s*you\s*want\s*to\s*(proceed|use\s*this\s*API\s*key)/i;
+
+// Once per HQ start: does Claude draw colour (and so grey text) in the first tab that printed enough? A NO_COLOR that
+// reached the tabs makes every tab draw without colour or dim, and Claude's grey suggestion looks like typed text.
+// scripts/install.js reads this line after a restart.
+const COLOUR_RX = /\[[0-9;]*(?:3[0-79]|9[0-7]|38;[25];)[0-9;]*m/;
+let colourDone = false;
+function colourCheck(tab, d) {
+  if (colourDone) return;
+  const r = R(tab.id);
+  if (COLOUR_RX.test(d)) { colourDone = true; log('colours:', tab.name, 'draws colour (grey text shows)'); return; }
+  r.plainBytes = (r.plainBytes || 0) + d.length;
+  if (r.plainBytes > 20000) { colourDone = true; log('colours:', tab.name, 'printed', r.plainBytes, 'bytes with no colour codes: NO_COLOR (or similar) reached Claude, grey text will not show'); }
+}
 
 function emit(tabId, d) {
   const r = R(tabId);
