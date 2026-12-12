@@ -456,15 +456,32 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
 folders, the side panel's section, widths and whether it is collapsed, window size, and the board. Each tab is tied to a Claude session id, and reopening a tab runs
-`claude --resume <id>`, so the conversation is restored. **Running work stops when you close the app.** The
+`claude --resume <id>`, so the conversation is restored.
+
+**The X only hides HQ (since 0.13.0).** Closing the window (X or Alt+F4) keeps everything running: HQ goes to its icon
+in the tray, next to the clock, and says so once, the first time. Click the icon (or start Claude HQ again) to bring
+the window back. If Windows gives HQ no tray icon, the X minimizes the window instead.
+
+**To really quit:** right-click the tray icon > *Quit Claude HQ*, or the ☰ menu at the bottom of the activity bar. HQ
+asks first when a session is working, is at a prompt, or is idle while its card says working or blocked (it waits on a
+run or on a wake-up, which a quit cancels). Windows shutting down, an installer and `"Claude HQ.exe" --quit` (clean
+quit without asking, used by `npm run install:hq`) are never held up by this.
+
+**Running work stops when you quit the app.** The
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
+
+## Changes
+
+- **0.13.0** The window's X hides HQ to a tray icon instead of quitting; quitting is in the tray menu and the ☰ menu,
+  and asks first while sessions are busy.
 
 ## How it works
 
 | Piece | File |
 |---|---|
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
+| The X hides to the tray, quitting asks first | `src/closing.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |

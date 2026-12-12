@@ -3,7 +3,7 @@
 // (your logged-in subscription), a local MCP server the sessions use to talk to the board and
 // to each other, and an HTTP hook endpoint that tells us live status (working / waiting / needs approval).
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, clipboard, safeStorage, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, Tray, nativeImage, clipboard, safeStorage, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -27,6 +27,7 @@ const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
 const { createTyping, quietIdle } = require('./typing');
 const { createScreen, atEmptyPrompt, promptHoldsText } = require('./screen');
 const restartNote = require('./restart-note');
+const closing = require('./closing');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
@@ -52,6 +53,8 @@ const STATE_FILE = path.join(DATA, 'state.json');
 
 const GOT_LOCK = app.requestSingleInstanceLock();
 if (!GOT_LOCK) { app.exit(0); process.exit(0); }
+// `"Claude HQ.exe" --quit` asks the running HQ to quit cleanly (see second-instance); with none running it just ends
+if (process.argv.includes('--quit')) { app.exit(0); process.exit(0); }
 fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
 function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
@@ -279,7 +282,7 @@ function notify(title, body, tabId) {
   if (!Notification.isSupported() || DEV) return; // a test instance never pops notifications at the manager
   const n = new Notification({ title, body, silent: false });
   // only the manager's own click on the notification brings the window up
-  n.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); activate(tabId); } });
+  n.on('click', () => { if (win) { bringUp(); activate(tabId); } });
   n.show();
 }
 function activate(tabId) {
@@ -1915,13 +1918,81 @@ function createWindow() {
   win.on('resize', remember); win.on('move', remember);
   // Windows shutdown or logoff: before-quit does not run then, so save here (synchronously, while Windows waits)
   win.on('session-end', () => {
+    quitting = true; // a close that follows must go through, never hide
     log('windows session ending: saving');
-    try { saveNow(); } catch {}
-    try { notes.flush(); } catch {}
+    saveAll();
+  });
+  // the X (and Alt+F4) only hides HQ: every session keeps running (src/closing.js)
+  win.on('close', (e) => {
+    const how = closing.closeAction({ quitting, tray: !!tray, dev: DEV });
+    if (how === 'close') return;
+    e.preventDefault();
+    saveAll(); // an installer that closes HQ ends it right after this: nothing typed may be lost
+    log('window closed with the X:', how === 'hide' ? 'hidden to the tray, sessions keep running' : 'minimized (no tray icon)');
+    if (how === 'hide') win.hide(); else win.minimize();
+    if (!state.trayHint) {
+      state.trayHint = true; save();
+      log('tray: first-time hint');
+      notify(...closing.HINT, null);
+    }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) openLink(url, 'window.open'); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
+
+// ---------------------------------------------------------------- tray and quitting (src/closing.js)
+let quitting = false; // a real quit is under way: the window may close
+let tray = null;
+function saveAll() {
+  try { saveNow(); } catch {}
+  try { notes.flush(); } catch {}
+}
+// the manager asked for the window (tray, notification, launching HQ again). A dev instance is never shown.
+function bringUp() {
+  if (!win || win.isDestroyed() || DEV) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+}
+function createTray() {
+  if (DEV && process.env.HQ_DEV_TRAY !== '1') return; // no second icon in the manager's tray from a test
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    tray = new Tray(img.resize({ width: 32, height: 32, quality: 'best' }));
+    tray.setToolTip(DEV ? 'Claude HQ (test)' : 'Claude HQ');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open Claude HQ', click: bringUp },
+      { type: 'separator' },
+      { label: 'Quit Claude HQ', click: () => requestQuit('tray menu') },
+    ]));
+    tray.on('click', bringUp); tray.on('double-click', bringUp);
+    log('tray: icon ready');
+  } catch (e) { tray = null; log('tray: no icon (' + e.message + '); the X minimizes instead'); }
+}
+// A quit the manager chose (tray menu, the menu at the bottom of the activity bar): asks first when a session is busy
+// or waiting on something. The question is HQ's own dialog; if the page does not show it within 2.5 s (hung), Windows' own.
+let quitAsk = null;
+function requestQuit(from) {
+  const b = closing.quitBusy(state.tabs.map(t => ({ name: t.name, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+  log('quit asked from the', from + ':', b.active.length, 'working,', b.waiting.length, 'waiting on something');
+  if (!b.active.length && !b.waiting.length) return app.quit();
+  bringUp();
+  if (quitAsk) return; // already on screen
+  const text = closing.quitText(b);
+  const done = (yes) => { if (!quitAsk) return; clearTimeout(quitAsk.timer); quitAsk = null; log('quit', yes ? 'confirmed' : 'cancelled'); if (yes) app.quit(); };
+  quitAsk = { done, timer: setTimeout(() => {
+    log('quit: the page did not show the question');
+    if (DEV) return done(false);
+    dialog.showMessageBox({ type: 'question', title: 'Claude HQ', message: text.title, detail: text.body, buttons: ['Quit', 'Keep running'], defaultId: 1, cancelId: 1 })
+      .then((r) => done(r.response === 0), () => done(false));
+  }, 2500) };
+  if (win && !win.isDestroyed()) win.webContents.send('quit:ask', text);
+}
+ipcMain.on('quit:reply', (_e, what) => {
+  if (!quitAsk) return;
+  if (what === 'shown') clearTimeout(quitAsk.timer); else quitAsk.done(what === 'quit');
+});
+ipcMain.on('app:quit', () => requestQuit('HQ menu'));
+ipcMain.on('app:hide', () => { if (win && !win.isDestroyed()) win.close(); }); // the same as the X
 
 function stripAnsi(s) { return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]/g, ''); }
 // dev-only control: drop JSON into <userData>/dev-cmd.json (only when HQ_DEV=1)
@@ -1964,6 +2035,9 @@ function devControl() {
     if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
+    if (c.type === 'close' && win) win.close(); // what the X does
+    if (c.type === 'quitask') requestQuit('dev'); // what the tray's Quit does
+    if (c.type === 'winstate' && win) log('dev winstate visible', win.isVisible(), 'minimized', win.isMinimized(), 'tray', !!tray);
     if (c.type === 'idle') { devIdle = typeof c.sec === 'number' ? c.sec : null; log('dev idle', devIdle); } // fake PC idle seconds (null = real)
     // the usage meter: {"type":"usage","fake":{at,data,error,reading,lastTry}} shows a made-up state ("at": -N = N ms
     // ago; data as src/usage.js parse returns it, or "payload" = a raw get_usage answer); {"fake":null} goes back to
@@ -2022,10 +2096,12 @@ function watchPower() {
   if (t.unref) t.unref();
 }
 
-// launching Claude HQ again brings the running window up; a dev instance, or a second launch with --background, never does
+// launching Claude HQ again brings the running window up; a dev instance, or a second launch with --background, never
+// does. With --quit (scripts/install-hq.ps1, before it installs) the running HQ quits cleanly, without asking.
 app.on('second-instance', (_e, argv) => {
-  if (DEV || (argv || []).includes('--background')) return;
-  if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+  if ((argv || []).includes('--quit')) { log('quit: asked by a second launch with --quit'); return app.quit(); }
+  if ((argv || []).includes('--background')) return;
+  bringUp();
 });
 
 app.whenReady().then(() => {
@@ -2036,6 +2112,7 @@ app.whenReady().then(() => {
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();
+    createTray();
     createWindow();
     for (const [title, body] of startNotices) { log(title + ':', body); notify(title, body, null); }
     devControl();
@@ -2058,11 +2135,13 @@ app.on('before-quit', (e) => {
     Promise.race([Promise.all([...keysClipPending].map((f) => f())), new Promise((r) => setTimeout(r, 4000))]).finally(() => app.quit());
     return;
   }
+  quitting = true; // from here on the window really closes (its X otherwise only hides it)
+  log('quitting: saving');
   for (const id of rt.keys()) killPty(id);
   phone.stop();
   remote.stop();
   clipHelper.stop();
-  try { saveNow(); } catch {}
-  try { notes.flush(); } catch {}
+  saveAll();
+  if (tray) { tray.destroy(); tray = null; }
 });
 app.on('window-all-closed', () => app.quit());

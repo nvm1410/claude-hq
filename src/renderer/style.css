@@ -28,6 +28,9 @@ button.primary:hover { background: var(--accent2); }
 #actbar .act svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 #actbar .act.on { color: #eef0f2; }
 #actbar .act.on::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+#actbar #appMenu { margin-top: auto; height: 44px; border: 0; border-radius: 0; background: transparent; padding: 0; display: grid; place-items: center; color: #6c737d; }
+#actbar #appMenu:hover { color: #c5cad1; }
+#actbar #appMenu svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 #actbar .act:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .abadge { position: absolute; right: 5px; bottom: 7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 9.5px; line-height: 16px; font-weight: 700; text-align: center; color: #1a1310; background: var(--need); box-shadow: 0 0 0 2px #111317; pointer-events: none; }
 .abadge.flag { background: #f0aa3c; }
@@ -371,7 +374,7 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .modal-back { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.45); display: grid; place-items: center; }
 .modal { width: min(440px, 90vw); background: #22262c; border: 1px solid #3a414b; border-radius: 10px; padding: 16px 18px; box-shadow: 0 16px 48px rgba(0,0,0,.6); }
 .modal .mtitle { font-size: 15px; font-weight: 650; margin-bottom: 8px; }
-.modal .mbody { color: #b6bcc4; line-height: 1.5; }
+.modal .mbody { color: #b6bcc4; line-height: 1.5; overflow-wrap: anywhere; }
 .modal .mrow { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 .tab.lead.closed .nm { padding-right: 3px; }
 

@@ -107,5 +107,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - An install restarts HQ and every tab comes back paused. `npm run install:hq` lists busy sessions, and idle ones whose
   card still says working (waiting on a cloud or on-chain run). Wait for them, or name them in your report.
   `announce_restart` makes HQ tell the Team Lead after the restart.
+- The window's X only hides HQ (src/closing.js). To end HQ from a script, start `"Claude HQ.exe" --quit` (clean quit, no
+  question, 0.13.0 and later), as install-hq.ps1 does; closing its window does not end it.
 - A relaunch from a Claude Code shell must not inherit its variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and
   similar). After the restart, check that tabs draw grey text: the `colours:` line in hq.log (install:hq reports it).

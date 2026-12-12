@@ -42,6 +42,11 @@ contextBridge.exposeInMainWorld('hq', {
   pasteWatch: (traceId, tabId) => ipcRenderer.send('paste:watch', traceId, tabId),
   nativePaste: () => ipcRenderer.send('clip:nativePaste'),
   saveClipboardImage: (name, traceId) => ipcRenderer.invoke('paste:clipImage', name, traceId),
+  // closing: the X hides to the tray; a real quit may need a confirm (main asks, the page shows it and answers)
+  onQuitAsk: (fn) => ipcRenderer.on('quit:ask', (_e, t) => fn(t)),
+  quitReply: (what) => ipcRenderer.send('quit:reply', what),
+  quitApp: () => ipcRenderer.send('app:quit'),
+  hideApp: () => ipcRenderer.send('app:hide'),
   devtools: () => ipcRenderer.send('devtools'),
   usageRefresh: () => ipcRenderer.send('usage:refresh'), // the plan usage meter: read it again now
   // notes

@@ -187,6 +187,20 @@ for (const a of document.querySelectorAll('#actbar .act')) {
   a.onmousedown = (e) => e.preventDefault(); // keep the focus where it was (a note, a terminal)
   a.onclick = (e) => { e.stopPropagation(); clickSection(a.dataset.sec); };
 }
+// the app's own menu, at the bottom of the activity bar. The window's X hides HQ to the tray (src/closing.js), so a
+// real quit is here and in the tray icon's menu; main asks first when a session is busy
+$('#appMenu').onclick = (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  showMenu(r.right + 2, r.top, [
+    ['Hide to the tray (everything keeps running)', () => hq.hideApp()],
+    ['Quit Claude HQ', () => hq.quitApp()],
+  ]);
+};
+hq.onQuitAsk(async (t) => {
+  const asked = modal(t.title, t.body, ['Quit', 'Keep running']);
+  hq.quitReply('shown');
+  hq.quitReply((await asked) === 0 ? 'quit' : 'stay');
+});
 for (const b of document.querySelectorAll('.panel-hide')) b.onclick = () => hidePanel();
 addEventListener('mousedown', (e) => {
   if (overlay && !e.target.closest('#panel, #actbar, #menu, #toast, #capture, .modal-back')) { overlay = false; applyLayout(); }

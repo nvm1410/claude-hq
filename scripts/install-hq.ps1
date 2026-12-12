@@ -16,6 +16,15 @@ function Get-HqProcs { Get-CimInstance Win32_Process -Filter "Name='Claude HQ.ex
 $procs = @(Get-HqProcs)
 $all = @(Get-CimInstance Win32_Process -Filter "Name='Claude HQ.exe'")
 Write-Log ("closing: " + (($procs | ForEach-Object { $_.ProcessId }) -join ',') + " (Claude HQ.exe running: $($all.Count))")
+# since 0.13.0 a running HQ quits cleanly when asked (it saves, and takes its tray icon away); an older one does not
+# know --quit and would bring its window up instead, so it is only asked from that version on
+$old = $null
+if ($procs.Count -and [version]::TryParse([string]$reg.DisplayVersion, [ref]$old) -and $old -ge [version]'0.13.0') {
+  Start-Process -FilePath "$dir\Claude HQ.exe" -ArgumentList '--quit' -WindowStyle Hidden
+  for ($i = 0; $i -lt 30 -and @(Get-HqProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }
+  $procs = @(Get-HqProcs)
+  Write-Log $(if ($procs.Count) { "asked HQ to quit, still running after 15 s: ending it" } else { "HQ quit by itself" })
+}
 foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 for ($i = 0; $i -lt 40 -and @(Get-HqProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }
 Start-Sleep -Seconds 3
