@@ -161,9 +161,35 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 @keyframes pulse { 50% { opacity: .35; } }
 
 #terms { flex: 1; position: relative; min-height: 0; }
-.term { position: absolute; inset: 0; padding: 6px 0 0 10px; visibility: hidden; }
+.term { position: absolute; inset: 0; padding: 6px 0 0 10px; visibility: hidden; box-sizing: content-box; }
 .term.active { visibility: visible; }
 .term.drop::after { content: "Drop to insert path"; position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 8px; display: grid; place-items: center; color: var(--accent); background: rgba(217,119,87,.06); pointer-events: none; font-size: 15px; }
+/* the manager's to-do list, at the top of the Team Lead tab (todo.js); the Team Lead's terminal starts under it */
+#todo { position: absolute; left: 0; right: 0; top: 0; z-index: 3; visibility: hidden; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12.5px; }
+#todo.hidden { display: none; }
+#todo.on { visibility: visible; }
+#todo .thead { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 12px 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--dim); text-align: left; white-space: nowrap; overflow: hidden; }
+#todo .thead:hover { background: #1e2227; color: var(--text); }
+#todo .thead:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#todo .chev { flex: none; width: 12px; text-align: center; color: var(--faint); }
+#todo .ttl { flex: none; font-weight: 600; }
+#todo .cnt { flex: none; color: var(--faint); }
+#todo .cnt.wait { flex: 0 1 auto; color: var(--need); overflow: hidden; text-overflow: ellipsis; }
+#todo .tbody { max-height: 210px; overflow-y: auto; padding: 0 10px 6px 12px; }
+#todo .tbody.hidden { display: none; }
+#todo .trow { display: flex; align-items: flex-start; gap: 9px; padding: 5px 0 5px 8px; border-top: 1px solid var(--line); }
+#todo .trow.wait { border-left: 2px solid var(--need); padding-left: 8px; }
+#todo .tt { flex: 1; min-width: 0; line-height: 1.4; }
+#todo .ttext { display: block; overflow-wrap: anywhere; }
+#todo .item .ttext { cursor: pointer; }
+#todo .item input { flex: none; margin: 2px 0 0; width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
+#todo .item.ticked .ttext { color: var(--faint); text-decoration: line-through; }
+#todo .tic { flex: none; width: 14px; text-align: center; color: var(--need); font-weight: 700; }
+#todo .twho { color: var(--need); font-weight: 600; overflow-wrap: anywhere; }
+#todo .tq { overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+#todo .topts { color: var(--dim); overflow-wrap: anywhere; white-space: pre-wrap; }
+#todo .tmeta { color: var(--faint); font-weight: 400; font-size: 11.5px; overflow-wrap: anywhere; }
+#todo .go { flex: none; align-self: center; font-size: 11.5px; padding: 2px 9px; }
 #termInfo { flex: none; font-size: 11px; color: var(--faint); padding: 3px 12px; border-top: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; }
 

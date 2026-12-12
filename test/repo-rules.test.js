@@ -39,7 +39,7 @@ test('new CSS rules are scoped under their component\'s id (#actbar .act), never
 // copies of the real lessons.json and running.json at the narrowest width.
 const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next',
   '#pbView .lesson .ltext', '#pbView .lesson .lwhy', '#pbView .lmeta .lfolder', '.rline .rv', '.rhrow .rhy',
-  '#keysView .kname', '#keysView .kprojs', '.modal .mbody'];
+  '#todo .ttext', '#todo .twho', '#todo .tq', '#todo .topts', '#todo .tmeta', '#keysView .kname', '#keysView .kprojs', '.modal .mbody'];
 test('text boxes with the manager\'s text wrap long unbroken strings (overflow-wrap: anywhere)', () => {
   const css = read('src/renderer/style.css');
   for (const sel of WRAPPING) assert.match(declsFor(css, sel), /overflow-wrap:\s*anywhere|word-break:\s*break-(all|word)/, sel);

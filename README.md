@@ -466,6 +466,22 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
   the same), so the app probably lists a new entry; and Claude Code may ask a one-time question the very first time
   Remote Control is used on an account (answer it in the lead's tab; until then the switch stays amber, then red).
 
+## Your to-do list (since 0.16.0)
+
+The panel at the top of the **Team Lead** tab has everything only you can do, in one place. Click its title to fold it to
+one line. It takes its room from the Team Lead's terminal only, so it never covers it. Three kinds of lines:
+
+- **☐ Items the Team Lead added** (`todo_add`, `todo_update`, `todo_list`, `todo_finish`; no other session has these). Tick
+  one when it is done: the Team Lead is told 7 s later, so *Undo* in the toast tells it nothing. A tick you take back later
+  is told too. Kept in `todos.json`; the last 100 finished ones stay there.
+- **! What a board card needs from you** (its *Needs you* line). It goes away when the card no longer needs anything.
+- **A session that waits for your answer** at a Claude Code prompt (trust this folder, a permission, a question): who, the
+  prompt's text as read from its screen, the answers, and **Go to it**, which opens that tab at the prompt. This includes
+  the Assistant. If it still waits after 20 s the Team Lead gets one note about it. **HQ never answers, pre-accepts or skips a
+  prompt**, and changes no permission setting: you answer in the session's own terminal.
+
+Code: `src/todos.js`, `src/prompt-watch.js` (reads the prompt), `src/renderer/todo.js` (the panel).
+
 ## What HQ types into a session (since 0.15.0)
 
 Worker reports to the Team Lead, messages between sessions, *Ask the Team Lead* and a note's *Send to…* are typed into
@@ -497,6 +513,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.16.0** Your to-do list at the top of the Team Lead tab: items from the Team Lead with a checkbox, what board cards
+  need from you, and every session that waits for your answer, with a button that opens it.
 - **0.15.0** HQ's own messages never mix with what you are typing: they wait until the session's input box is empty,
   with a *1 note waiting* hint on the tab, and none is lost in a restart.
 - **0.14.0** Remote Control for the Assistant, with its own switch next to the Team Lead's. Turning Remote Control off
@@ -566,7 +584,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do panel's checkbox: `{"type":"tick","text":"…","on":false}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

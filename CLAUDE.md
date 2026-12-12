@@ -75,6 +75,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - Everything HQ types into a session goes through `sendText` (main.js, src/typing.js): it waits for an empty input box and
   keeps the manager's draft. Never write a message to a pty directly. `test/draft.test.js` and `test/remotes.test.js` have
   fake Claudes on a real headless screen.
+- HQ shows waiting prompts (src/prompt-watch.js) and never answers one: no code may send a key to a permission, trust or
+  question prompt, pre-accept it, or change permission settings. `test/fixtures/prompt-screens.json` has real prompt
+  screens; take new ones with `dev:cmd '{"type":"screen","tab":...}'` after a Claude Code update.
 - Claude Code rewords its menus between versions ("Enter to select" became "enter to select"): match them ignoring case,
   and after a Claude Code update try both Remote switches off and on in a dev instance.
 - Never regex raw pty bytes. Replay them through `@xterm/headless` (`screenOf`). Claude redraws only the characters

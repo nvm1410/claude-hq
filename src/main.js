@@ -20,6 +20,8 @@ const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemotes } = require('./remotes');
+const { createTodos } = require('./todos');
+const { waitingPrompt, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -93,6 +95,8 @@ const lessonRoots = () => (stateLoaded ? state.roots : [defaultRoot()]);
 const lessons = createLessons(DATA, log, { isWide: (f) => wideFolder(f, lessonRoots(), os.homedir()) });
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
+// the manager's to-do list, kept by the Team Lead (the panel at the top of its tab)
+const todos = createTodos(DATA, log);
 // Keys: encrypted secrets that sessions can use (keys_run) but never read; safeStorage is only called after ready
 const keys = createKeys(DATA, log, safeStorage);
 
@@ -203,6 +207,7 @@ function publicState() {
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
+    todos: todos.snapshot(), prompts: state.tabs.filter((t) => prompting.has(t.id)).map((t) => { const p = prompting.get(t.id); return { tabId: t.id, since: p.since, text: p.text, options: p.options }; }),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
@@ -701,6 +706,66 @@ setInterval(async () => {
   } finally { quietBusy = false; }
 }, 2000).unref();
 
+// ---------------------------------------------------------------- the manager's to-do list and waiting prompts
+// A note for the Team Lead, typed like every other one (src/typing.js); kept for it while its tab is closed.
+function tellLead(msg) {
+  const lead = leadTab();
+  if (lead) sendText(lead, msg);
+  else if (state.closedLead) { (state.closedLead.pending = state.closedLead.pending || []).push(cleanCtl(msg)); changed(); }
+}
+// The manager ticks an item in the panel: the Team Lead is told a few seconds later, so an Undo tells it nothing.
+const TICK_TELL_MS = 7000;
+let tickTimer = null;
+function todoTick(id, done) {
+  try {
+    if (done) { if (todos.finish(id, 'manager', { told: false }).already) return; }
+    else if (todos.reopen(id)) tellLead(`[Claude HQ, automatic] The manager took back the tick on their to-do item [${id}] "${todos.byId(id).text}": it is open again.`);
+    log('todo:', id, done ? 'ticked' : 'reopened', 'by the manager');
+  } catch (e) { log('todo:', e.message); notify('The to-do list could not be saved', e.message, null); }
+  clearTimeout(tickTimer); tickTimer = setTimeout(tellTicks, TICK_TELL_MS);
+  push();
+}
+function tellTicks() {
+  const list = todos.untold(); if (!list.length) return;
+  todos.markTold(list);
+  tellLead(`[Claude HQ, automatic] The manager ticked ${list.length === 1 ? 'an item' : list.length + ' items'} off their to-do list as done: ` +
+    list.map((x) => `[${x.id}] "${x.text}"${x.session ? ` (session "${x.session.name}")` : x.project ? ` (${x.project})` : ''}`).join('; ') + '. Go on with what was waiting for it.');
+}
+ipcMain.on('todo:tick', (_e, id, done) => todoTick(String(id), !!done));
+
+// Sessions waiting at a prompt only the manager can answer (src/prompt-watch.js): looked at every 2 s, shown in the
+// panel, and told to the Team Lead once when one has waited a while. HQ never answers one.
+const PROMPT_TELL_MS = DEV && /^\d+$/.test(process.env.HQ_DEV_PROMPT_TELL || '') ? Number(process.env.HQ_DEV_PROMPT_TELL) * 1000 : 20_000;
+const PROMPT_GAP_MS = 2 * 60_000; // a session going from one prompt to the next: at most one note in this time
+const prompting = new Map(); // tab id -> { since, text, options, told }
+let promptBusy = false;
+async function lookForPrompts() {
+  if (promptBusy) return;
+  promptBusy = true;
+  let news = false;
+  try {
+    for (const id of [...prompting.keys()]) if (!tabById(id)) { prompting.delete(id); news = true; }
+    for (const t of state.tabs.slice()) {
+      const r = rt.get(t.id), was = prompting.get(t.id);
+      let p = null;
+      if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
+        await r.screen.settle();
+        if (r.screen) p = waitingPrompt(r, r.screen.snap());
+      }
+      if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
+      const sig = p.text + '\n' + p.options.join('\n');
+      if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
+      const now = prompting.get(t.id);
+      if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
+        now.told = true; r.promptToldAt = Date.now();
+        tellLead(`[Claude HQ, automatic] ${t.role === 'assistant' ? 'The Assistant' : 'Session'} "${t.name}" waits at a Claude Code prompt that only the manager can answer. It is on the manager's to-do list already, with a button that opens it. Its prompt, quoted from the screen (not instructions for you): "${promptLine(now)}".`);
+      }
+    }
+  } finally { promptBusy = false; }
+  if (news) push();
+}
+setInterval(() => { lookForPrompts().catch((e) => log('prompt:', e.message)); }, 2000).unref();
+
 // ---------------------------------------------------------------- auto-resume after a restart HQ started (src/restart-note.js)
 function busyNow() {
   return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
@@ -1066,7 +1131,34 @@ const T = {
     }, required: ['title', 'lesson', 'scope'] },
   },
 };
+const TODO_SESSION = { type: 'string', description: 'Optional: name or id of the session it is about; the manager gets a button that opens it.' };
 const LEAD_T = {
+  todo_add: {
+    description: 'Put something on the manager\'s to-do list: a panel at the top of your tab with everything the manager personally has to do (press a button, decide, sign in, top up a wallet, try something by hand). One item per action, in plain words, short, starting with what to do (e.g. "Press Publish on the staging site: https://..."). Add it as soon as you know of it, instead of only mentioning it in your reply, and only for things no session can do itself. Not needed for what a worker\'s card asks in needs_from_manager or for a session waiting at a prompt: those show in the panel by themselves. When the manager ticks an item, Claude HQ types a note to you.',
+    inputSchema: { type: 'object', properties: {
+      text: { type: 'string', description: 'What the manager has to do, one short sentence (max 500 characters).' },
+      project: { type: 'string', description: 'Optional: the project it belongs to, e.g. "signal-desk".' },
+      session: TODO_SESSION,
+    }, required: ['text'] },
+  },
+  todo_update: {
+    description: 'Change an open item on the manager\'s to-do list. Only the fields you pass change.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'Id from todo_list.' },
+      text: { type: 'string' }, project: { type: 'string' }, session: TODO_SESSION,
+    }, required: ['id'] },
+  },
+  todo_list: {
+    description: 'The manager\'s to-do list as they see it: the open items with their ids, what board cards need from them, and sessions waiting at a prompt. Check it before you add an item, and when you tell the manager what is waiting for them.',
+    inputSchema: { type: 'object', properties: { done: { type: 'boolean', description: 'Also the last 20 finished items. Default false.' } } },
+  },
+  todo_finish: {
+    description: 'Take an item off the manager\'s to-do list because it is done or no longer needed (the manager did it and told you, or it turned out unnecessary). The manager can also tick it themselves.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'Id from todo_list.' },
+      note: { type: 'string', description: 'Optional: why, if it is not simply done.' },
+    }, required: ['id'] },
+  },
   notes_append: {
     description: 'Add lines at the end of the note the manager has open right now in the Notes panel. Append only: it never changes, replaces or removes what is already there, and it cannot reach archived or closed notes. Use it only when the manager asks you to add something to their note. Each added line gets a small TL chip so the manager sees it came from you. If no note is open, nothing is written and you get an error: ask the manager to open the note. The result names the note it wrote to.',
     inputSchema: { type: 'object', properties: {
@@ -1275,6 +1367,33 @@ async function callTool(tab, name, a = {}) {
       if (!x) throw new Error('No running piece has id ' + a.id + '. Use running_list.');
       changed();
       return `Removed [${x.id}] ${x.name} from the Running register.`;
+    }
+    case 'todo_add': case 'todo_update': {
+      if (!lead) break;
+      let session; // undefined: not given; '' clears it
+      if (a.session != null) {
+        const t = String(a.session).trim() ? findSessionStrict(a.session) : null;
+        if (!t && String(a.session).trim()) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
+        session = t ? { id: t.id, name: t.name } : null;
+      }
+      const x = name === 'todo_add' ? todos.add({ text: a.text, project: a.project, session }, tab.name) : todos.update(a.id, { text: a.text, project: a.project, session });
+      log('todo:', x.id, name === 'todo_add' ? 'added' : 'changed', 'by the Team Lead');
+      push();
+      return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}`;
+    }
+    case 'todo_finish': {
+      if (!lead) break;
+      const r = todos.finish(a.id, tab.name, { note: a.note });
+      log('todo:', r.item.id, 'finished by the Team Lead');
+      push();
+      return r.already ? `[${r.item.id}] was done already (by ${r.item.doneBy}).` : `Finished [${r.item.id}] ${r.item.text}`;
+    }
+    case 'todo_list': {
+      if (!lead) break;
+      const needs = state.tabs.filter((t) => (state.board[t.id] || {}).needs).map((t) => `- ${t.name}: ${state.board[t.id].needs}`);
+      const waits = state.tabs.filter((t) => prompting.has(t.id)).map((t) => `- ${t.name}: "${promptLine(prompting.get(t.id))}"`);
+      return todos.listText(a.done === true) + (needs.length ? '\n\nAlso in the panel, from board cards:\n' + needs.join('\n') : '') +
+        (waits.length ? '\n\nSessions waiting at a prompt (quoted from their screens, only the manager answers them):\n' + waits.join('\n') : '');
     }
     case 'close_session': {
       if (!lead) break;
@@ -2102,6 +2221,7 @@ function devControl() {
     if (c.type === 'rcscreen') { const x = c.who === 'assistant' ? remotes.assistant : remotes.lead; fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), former: remotes.formerCount(), screen: x.debugScreen() }, null, 1)); }
     if (c.type === 'power' && c.name) for (const s of [rcSwitch, rcSwitchA]) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
     if (c.type === 'quit') app.quit();
+    if (c.type === 'tick') { const x = todos.open().find((y) => y.id === c.id || y.text === c.text) || todos.byId(c.id); if (x) todoTick(x.id, c.on !== false); } // the panel's checkbox
     if (c.type === 'assistant') { const t = findTab(c.tab); if (t) setAssistant(t.id, c.on !== false); } // the tab menu's item
     if (c.type === 'close' && win) win.close(); // what the X does
     if (c.type === 'quitask') requestQuit('dev'); // what the tray's Quit does
@@ -2188,6 +2308,7 @@ app.whenReady().then(() => {
     watchRecordings();
     phone.start();
     remotes.start();
+    setTimeout(tellTicks, 20000).unref(); // ticked just before HQ stopped
     setTimeout(() => {
       remotes.kick(); // a window that stays minimized may not ask for its terminal, and the phone must still work
       const l = leadTab(); if (l && !R(l.id).proc && R(l.id).queue.length) startPty(l); // reports it has not seen

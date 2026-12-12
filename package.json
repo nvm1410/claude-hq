@@ -1,6 +1,6 @@
 {
   "name": "claude-hq",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Claude HQ: a desktop home for a team of Claude Code sessions",
   "main": "src/main.js",
   "scripts": {

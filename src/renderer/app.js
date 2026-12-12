@@ -80,7 +80,7 @@ const sectionViews = {};   // sections that draw themselves (Playbook, Running, 
 function migrateLayout(raw) {
   const o = raw && typeof raw === 'object' ? raw : {};
   const num = (v, d, lo, hi) => (v != null && Number.isFinite(+v) && +v > 0 ? Math.round(Math.max(lo, Math.min(hi, +v))) : d);
-  const L = { section: 'folders', collapsed: false, widths: {}, board: num(o.board, 380, 240, 760) };
+  const L = { section: 'folders', collapsed: false, widths: {}, board: num(o.board, 380, 240, 760), todoFolded: !!o.todoFolded };
   if (SECTIONS.includes(o.section)) { L.section = o.section; L.collapsed = !!o.collapsed; }
   else if ('sideHidden' in o || 'notesHidden' in o) {
     L.collapsed = !!o.sideHidden && !!o.notesHidden;
@@ -740,6 +740,7 @@ function render() {
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); closedTerms.add(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
   if (window.Notes) Notes.refresh();
+  if (window.renderTodo) window.renderTodo(); // the manager's to-do list in the Team Lead tab (todo.js)
   renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
