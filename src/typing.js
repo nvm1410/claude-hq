@@ -10,18 +10,28 @@
 //   its place.
 // - Text is cleaned of control characters (ESC and the rest) before it is typed, so a message can never end the
 //   bracketed paste early and type keys of its own.
-// - A session that is "waiting" only because it went quiet (quietIdle below, r.quietIdle set by main) gets one more
-//   check: its screen (src/screen.js) must show the empty input box before the paste, and the input box with the
-//   paste in it (that very text; grey example text and suggestions do not count) before the Enter. Any question or dialog replaces the input box, and some of them send no hook.
+// - The manager's own draft is never touched (since 0.15.0). Before every paste the session's screen (src/screen.js)
+//   must show an empty input box, and the manager must not have typed there for TYPED_MS; else the message keeps its
+//   place and main tries again every 2 s. Any question or dialog replaces the input box, and some send no hook. Before
+//   the Enter the box must hold HQ's paste. Grey example text and suggestions do not count as text.
+// - What the manager types between that look at the screen and the Enter (about 0.4 s) is held and passed on right
+//   after the Enter, so it can not get into HQ's message.
+// - Nothing is lost: pending(r) is every message not sent yet, also one pasted without its Enter; main saves it at
+//   every change (onQueue), and a session that stops before the Enter gets the message again.
 // - When the manager typed into a session after HQ's paste, the Enter is left to them and nothing more is typed there
 //   until their input box is empty again (main clears r.leftToManager), so the next message is not joined to theirs.
 // r is the tab's runtime record: { proc, ready, live, rcTyping, queue[], typingUntil, permSeq, lastManagerInput,
-// quietIdle, approvalAnswered, leftToManager }.
+// quietIdle, approvalAnswered, leftToManager, inFlight, holding, held, waitWhy }.
 const { cleanCtl } = require('./safe-text');
 
 const FIRST_MS = 600;   // before the first paste
 const ENTER_MS = 250;   // paste -> Enter
 const NEXT_MS = 1200;   // Enter -> next paste
+const TYPED_MS = 5000;  // the manager typed in that tab less than this ago: wait
+const AGAIN_MS = 250;   // the paste is not drawn yet: look again...
+const AGAIN_MAX = 10;   // ...this many times before the Enter is held
+const HOLD_MAX_MS = 5000; // never hold the manager's keys longer than this
+const GIVE_MS = 80;     // Enter -> the held keys, so Claude does not read both as one paste
 
 // A session still marked "working" with a message waiting, that has printed nothing and sent no hook for QUIET_MS,
 // is idle in fact: while Claude Code works its spinner and timer redraw all the time, and a permission prompt always
@@ -40,14 +50,38 @@ function quietIdle(r, now = Date.now()) {
 function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager; }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
-// screenOk(r, phase, message): for a session idle only by quietIdle, does its screen allow the 'paste' / the 'enter'
-// (for the Enter: does the input box show this message, HQ's own paste)? May return a promise.
-// onNotIdle(r, label): the screen says it is not idle after all.
-function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, screenOk = null, onNotIdle = () => {} } = {}) {
-  // runs cb(true) when the session needs no screen check, else cb(the screen's answer)
+// every message not sent yet, in order: the one pasted without its Enter first
+function pending(r) {
+  const first = r.inFlight != null ? [r.inFlight] : r.enterOwed && r.enterOwed.text != null ? [r.enterOwed.text] : [];
+  return [...first, ...r.queue];
+}
+
+// screenOk(r, phase, message): does its screen allow the 'paste' / the 'enter' (for the Enter: does the input box show
+// this message, HQ's own paste)? true, or { why, notIdle: it is at a question or at work, empty: the box is there but
+// empty }. May return a promise.
+// onNotIdle(r, label): a session idle only by quietIdle is not idle after all, says its screen.
+// onQueue(r, label): pending(r) changed.
+function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, screenOk = null, onNotIdle = () => {}, onQueue = () => {} } = {}) {
   function screenCheck(r, phase, cb, message) {
-    if (!r.quietIdle || !screenOk) return cb(true);
-    Promise.resolve().then(() => screenOk(r, phase, message)).then((ok) => cb(!!ok), () => cb(false));
+    if (!screenOk) return cb(true, {});
+    const no = (a) => (a && typeof a === 'object' ? a : { why: 'the screen shows no input box to type into', notIdle: true });
+    Promise.resolve().then(() => screenOk(r, phase, message)).then((a) => cb(a === true, a === true ? {} : no(a)), () => cb(false, no()));
+  }
+  // not now: the message keeps its place, main tries again
+  function wait(r, label, why) {
+    r.flushing = false; r.typingUntil = 0;
+    if (r.waitWhy !== why) { r.waitWhy = why; log('typing:', label, '-', r.queue.length, 'waiting:', why); }
+  }
+  // ---- the manager's keys, held from the look at the screen to the Enter
+  function hold(r, d) {
+    if (!r.holding) return false;
+    if (Date.now() - r.holding > HOLD_MAX_MS) { giveBack(r); return false; }
+    r.held = (r.held || '') + d;
+    return true;
+  }
+  function giveBack(r) {
+    const d = r.held; r.held = ''; r.holding = 0;
+    if (d && r.proc) r.proc.write(d);
   }
   // start (or keep going): returns true if a typing run was started now
   function flush(r, label = '') {
@@ -60,29 +94,40 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
   }
   function step(r, label) {
     if (!r.queue.length || !canType(r)) { r.flushing = false; r.typingUntil = 0; return; }
-    screenCheck(r, 'paste', (ok) => {
+    if (Date.now() - (r.lastManagerInput || 0) < TYPED_MS) return wait(r, label, 'you are typing there');
+    r.holding = Date.now(); r.held = '';
+    screenCheck(r, 'paste', (ok, no) => {
       if (ok) return paste(r, label);
-      r.flushing = false; r.typingUntil = 0;
-      log('typing: not typed, the screen shows no empty input box (a question or dialog is open)', label);
-      onNotIdle(r, label);
+      giveBack(r);
+      wait(r, label, no.why);
+      if (no.notIdle && r.quietIdle) onNotIdle(r, label);
     });
   }
   function paste(r, label) {
-    if (!r.queue.length || !canType(r)) { r.flushing = false; r.typingUntil = 0; return; }
+    if (!r.queue.length || !canType(r)) { giveBack(r); r.flushing = false; r.typingUntil = 0; return; }
     const proc = r.proc;
     const m = r.queue.shift();
     const perm = r.permSeq || 0;
     const at = Date.now();
+    r.inFlight = m;
+    if (r.waitWhy) { log('typing:', label, '- typed now, it waited because', r.waitWhy); r.waitWhy = ''; }
     proc.write(pasteOf(m));
     r.typingUntil = at + ENTER_MS + 100;
-    timers.setTimeout(() => screenCheck(r, 'enter', (screenOk) => {
+    let looks = 0;
+    const look = () => screenCheck(r, 'enter', (screenOk, no) => {
       if (r.proc !== proc) { // the session stopped before the Enter: the message was never sent, keep it first in line
+        r.inFlight = null; r.holding = 0; r.held = '';
         r.queue.unshift(m); r.flushing = false; r.typingUntil = 0;
         log('typing: session stopped before Enter, message kept', label);
         return;
       }
-      if (screenOk && canType(r) && (r.permSeq || 0) === perm) {
+      const same = canType(r) && (r.permSeq || 0) === perm;
+      if (!screenOk && no.empty && same && ++looks <= AGAIN_MAX) { r.typingUntil = Date.now() + AGAIN_MS + 100; timers.setTimeout(look, AGAIN_MS); return; }
+      r.inFlight = null;
+      if (screenOk && same) {
         proc.write('\r');
+        if (r.held) timers.setTimeout(() => giveBack(r), GIVE_MS); else r.holding = 0;
+        onQueue(r, label);
         if (r.queue.length) { r.typingUntil = Date.now() + NEXT_MS + ENTER_MS + 100; timers.setTimeout(() => step(r, label), NEXT_MS); }
         else { r.flushing = false; r.typingUntil = 0; }
         return;
@@ -90,34 +135,51 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
       // something came up between the paste and the Enter: never press Enter on it
       r.enterOwed = { at, proc, text: m };
       r.flushing = false; r.typingUntil = 0;
-      log('typing: Enter held, the session is', r.live, (r.permSeq || 0) !== perm ? '(permission prompt since the paste)' : '', !screenOk ? '(no input box with the paste on screen)' : '', label);
-      if (!screenOk) onNotIdle(r, label);
-    }, m), ENTER_MS);
+      if (r.held) r.lastManagerInput = Date.now() + 1; // their keys go in behind the paste: that Enter is theirs now
+      giveBack(r);
+      log('typing: Enter held, the session is', r.live, (r.permSeq || 0) !== perm ? '(permission prompt since the paste)' : '', !screenOk ? '(' + no.why + ')' : '', label);
+      if (!screenOk && no.notIdle && r.quietIdle) onNotIdle(r, label);
+    }, m);
+    timers.setTimeout(look, ENTER_MS);
   }
   // an Enter held after a paste: sent once the session is idle again (same process, manager has not typed since)
   function settleEnter(r, label) {
     const o = r.enterOwed;
     if (!o || r.flushing) return false;
-    if (r.proc !== o.proc) { r.enterOwed = null; log('typing: held Enter dropped (the session restarted)', label); return flush(r, label); }
+    if (r.proc !== o.proc) { // the session restarted, its input box is gone: type the message again
+      r.enterOwed = null;
+      if (o.text != null) r.queue.unshift(o.text);
+      log('typing: held Enter dropped (the session restarted), message typed again', label);
+      return flush(r, label);
+    }
     if ((r.lastManagerInput || 0) > o.at) {
       // their input box holds HQ's paste plus what they typed: wait until it is empty again before the next message
-      r.enterOwed = null; r.leftToManager = true;
+      r.enterOwed = null; r.leftToManager = true; onQueue(r, label);
       log('typing: held Enter left to the manager (they typed in the session); next message waits for an empty input box', label);
       return false;
     }
     if (!(o.proc === r.proc && r.ready && r.live === 'waiting' && !r.rcTyping)) return false;
     r.flushing = true;
-    timers.setTimeout(() => screenCheck(r, 'enter', (screenOk) => {
+    timers.setTimeout(() => screenCheck(r, 'enter', (screenOk, no) => {
       r.flushing = false;
-      if (!screenOk) { log('typing: held Enter kept, no input box with the paste on screen', label); onNotIdle(r, label); return; }
+      if (!screenOk && no.empty && r.enterOwed === o && r.proc === o.proc && o.text != null && !((r.lastManagerInput || 0) > o.at)) {
+        r.enterOwed = null; r.queue.unshift(o.text); // the paste is gone and nobody sent it
+        log('typing: the paste is no longer in the input box, message typed again', label);
+        return;
+      }
+      if (!screenOk) {
+        if (r.waitWhy !== no.why) { r.waitWhy = no.why; log('typing: held Enter kept:', no.why, label); }
+        if (no.notIdle && r.quietIdle) onNotIdle(r, label);
+        return;
+      }
       const ok = r.enterOwed === o && r.proc === o.proc && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at);
-      r.enterOwed = null;
-      if (ok) { o.proc.write('\r'); log('typing: held Enter sent', label); }
+      if (ok) { r.enterOwed = null; r.waitWhy = ''; o.proc.write('\r'); log('typing: held Enter sent', label); onQueue(r, label); }
+      else return; // looked at again at the next try
       if (r.queue.length) timers.setTimeout(() => flush(r, label), NEXT_MS);
     }, o.text), FIRST_MS);
     return true;
   }
-  return { flush, canType };
+  return { flush, canType, hold };
 }
 
-module.exports = { createTyping, canType, pasteOf, quietIdle, QUIET_MS };
+module.exports = { createTyping, canType, pasteOf, quietIdle, pending, QUIET_MS, TYPED_MS };

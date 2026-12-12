@@ -24,8 +24,8 @@ const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
-const { createTyping, quietIdle } = require('./typing');
-const { createScreen, atEmptyPrompt, promptHoldsText } = require('./screen');
+const { createTyping, quietIdle, pending } = require('./typing');
+const { createScreen, atEmptyPrompt, inputText, working, looksLikeMessage } = require('./screen');
 const restartNote = require('./restart-note');
 const closing = require('./closing');
 const roles = require('./roles');
@@ -199,7 +199,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
+    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -609,26 +609,64 @@ function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.
 
 // type a message into a session as if the manager typed it (src/typing.js: only while it is idle, one message at a
 // time and in order, cleaned of control characters, and never an Enter on a prompt that came up after the paste)
-// A session that is "waiting" only because it went quiet gets a look at its screen before each paste and Enter.
+// A look at the session's screen before each paste (an empty input box) and each Enter (HQ's paste in it).
 async function screenAllows(r, phase, message) {
-  if (!r.screen) return false;
+  if (!r.screen) return { why: 'its screen is not known yet' };
   await r.screen.settle();
-  const snap = r.screen.snap();
-  return phase === 'paste' ? atEmptyPrompt(snap) : promptHoldsText(snap, message);
+  if (!r.screen) return { why: 'the session stopped' };
+  const snap = r.screen.snap(), text = inputText(snap);
+  if (text === null) return { why: 'a question, a menu or another screen is open there', notIdle: true };
+  // a real Stop hook said it is idle; only an idle guessed from silence needs this too (a conversation may quote it)
+  if (r.quietIdle && working(snap)) return { why: 'Claude is working there', notIdle: true };
+  if (phase === 'paste') return text === '' || { why: 'there is unsent text in its input box' };
+  if (text === '') return { why: 'the paste is not in the input box', empty: true };
+  return looksLikeMessage(text, message) || { why: 'the input box shows something else' };
 }
 const typing = createTyping({
   log,
   screenOk: screenAllows,
-  onNotIdle: (r) => { const t = state.tabs.find(x => rt.get(x.id) === r); if (t && r.live === 'waiting') setLive(t, 'working'); },
+  onNotIdle: (r) => { const t = tabOfRun(r); if (t && r.live === 'waiting') setLive(t, 'working'); },
+  onQueue: (r) => { const t = tabOfRun(r); if (t) queueChanged(t); },
 });
+const tabOfRun = (r) => state.tabs.find((x) => rt.get(x.id) === r);
 const canType = typing.canType;
 function sendText(tab, text) {
   const r = R(tab.id);
   r.queue.push(cleanCtl(String(text)));
+  queueChanged(tab);
   if (!r.proc) startPty(tab);
   else flushQueue(tab);
 }
 function flushQueue(tab) { typing.flush(R(tab.id), tab.name); }
+// Messages not typed yet are kept in state.json (state.queues, by tab id) at every change, so a restart of HQ or of the
+// session loses none. After a restart the Team Lead's are typed once it is up; a worker's when its session next starts.
+function queueChanged(tab) {
+  const r = R(tab.id), list = pending(r);
+  if (list.length) (state.queues = state.queues || {})[tab.id] = list; else if (state.queues) delete state.queues[tab.id];
+  save();
+  if (!list.length) r.waitSince = 0; else if (!r.waitSince) r.waitSince = Date.now();
+  waitingHint(tab);
+}
+// the "1 note waiting" hint on the tab: only for a message that could not go in at once
+const HINT_AFTER_MS = 2500;
+function waitingHint(tab) {
+  const r = R(tab.id), n = pending(r).length;
+  const show = n && r.waitSince && Date.now() - r.waitSince >= HINT_AFTER_MS ? n : 0;
+  const why = show ? (!r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? 'it waits for your answer' : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '')) : '';
+  if (show === (r.hint ? r.hint.n : 0) && why === (r.hint ? r.hint.why : '')) return;
+  r.hint = show ? { n: show, why } : null;
+  push();
+}
+function pruneQueues() { // of tabs that are gone for good
+  const known = new Set([...state.tabs, ...(state.closedWorkers || []).map((c) => c.tab)].map((t) => t.id));
+  for (const id of Object.keys(state.queues || {})) if (!known.has(id)) delete state.queues[id];
+}
+function loadQueue(tab) {
+  const saved = state.queues && state.queues[tab.id], r = R(tab.id);
+  if (!Array.isArray(saved) || r.queue.length) return;
+  r.queue = saved.filter((m) => typeof m === 'string').map(cleanCtl);
+  if (r.queue.length) { r.waitSince = Date.now(); log('typing:', tab.name, '-', r.queue.length, 'kept from before'); }
+}
 // a "working" session with a message waiting that has gone quiet (no output, no hook for 10 s) is idle: e.g. after
 // the manager pressed Esc mid-turn, which sends no Stop hook (src/typing.js, quietIdle)
 // It must also show the empty input box on screen: a question or dialog that sends no hook replaces it.
@@ -640,7 +678,10 @@ setInterval(async () => {
   try {
     for (const t of state.tabs) {
       const r = rt.get(t.id);
-      if (!r || !r.screen) continue;
+      if (!r) continue;
+      waitingHint(t);
+      if (!r.screen) continue;
+      if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
       if (!quiet && !r.leftToManager) continue;
       await r.screen.settle();
@@ -649,7 +690,7 @@ setInterval(async () => {
       const empty = atEmptyPrompt(snap);
       if (quiet && quietIdle(r)) {
         // a held Enter: the box holds HQ's paste, so that is what must be on screen
-        const ready = r.enterOwed ? promptHoldsText(snap, r.enterOwed.text) : empty;
+        const ready = r.enterOwed ? !working(snap) && !!inputText(snap) && looksLikeMessage(inputText(snap), r.enterOwed.text) : empty;
         if (!ready) { if (!r.quietLogged) { r.quietLogged = true; log('typing:', t.name, 'quiet for 10 s but no empty input box on screen: still not idle'); } continue; }
         r.quietLogged = false;
         log('typing:', t.name, 'quiet for 10 s while "working" with a message waiting, empty input box on screen: taken as idle');
@@ -731,9 +772,12 @@ function resumeAfterRestart() {
 function closeTab(tabId) {
   const closing = tabById(tabId);
   // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
-  // it is needed. Worker reports that arrive meanwhile wait for it.
+  // it is needed. Worker reports that arrive meanwhile wait for it, and so do those not typed yet.
+  const unsent = closing && rt.has(tabId) ? pending(R(tabId)) : [];
+  if (unsent.length) log('typing:', closing.name, 'closed with', unsent.length, 'waiting (kept for when it is reopened)');
   if (closing && closing.role === 'lead') {
-    state.closedLead = { tab: { ...closing }, card: state.board[tabId] || null, closedAt: Date.now(), pending: [] };
+    if (state.queues) delete state.queues[tabId];
+    state.closedLead = { tab: { ...closing }, card: state.board[tabId] || null, closedAt: Date.now(), pending: unsent };
     log('lead closed', closing.sessionId);
   }
   killPty(tabId);
@@ -792,6 +836,7 @@ function reopenWorker(id) {
   state.board[tab.id] = c.card || { status: 'idle', headline: 'Reopened', summary: '', needs: '', next: '', progress: null, updatedAt: Date.now(), history: [] };
   state.activeTabId = tab.id;
   changed();
+  loadQueue(tab);
   startPty(tab); // a kept transcript means `claude --resume <same session>`
   log('worker reopened', tab.name, tab.sessionId);
   return tab;
@@ -843,7 +888,7 @@ function newLeadConversation(swapBack) {
   const target = swapBack ? prev[0] : null;
   if (swapBack && !target) return;
   killPty(t.id);
-  const r = R(t.id); r.buf = ''; r.queue = []; r.ready = false;
+  const r = R(t.id); r.buf = ''; r.ready = false; // messages still waiting go to the new conversation
   const cur = { sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() };
   state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)].slice(0, 5);
   if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
@@ -1331,8 +1376,8 @@ async function callTool(tab, name, a = {}) {
       const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
       const was = liveLabel(tr.live);
       sendText(t, String(a.message));
-      // HQ types only into an idle session: say so when the message has to wait
-      return queued ? `Queued for ${t.name} (now ${was}): Claude HQ types it in as soon as it is idle at its prompt.` : `Message sent to ${t.name}.`;
+      // HQ types only into an idle session with an empty input box: say so when the message has to wait
+      return queued ? `Queued for ${t.name} (now ${was}): Claude HQ types it in as soon as it is idle at its prompt, with nothing unsent in its input box.` : `Message handed to ${t.name}. If the manager has unsent text in its input box, it waits for that first.`;
     }
   }
   throw new Error('Unknown tool: ' + name);
@@ -1489,12 +1534,16 @@ ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
   remotes.kick(); // Remote switch on (or a disconnect still owed): the lead / the Assistant runs even when another tab is shown
 });
 ipcMain.on('pty:input', (_e, tabId, data) => managerInput(tabId, data));
+// what the terminal itself sends: focus and mouse reports, and its answers to Claude's questions (device, cursor,
+// mode, colour)
+const notTyping = (d) => /^(?:\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3}|[?>][\d;]*c|\??\d+;\d+R|0n|\?[\d;]+(?:\$y|u))|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/.test(d);
 // what the manager types into a terminal (also the dev control file's "input", which goes the same way)
 function managerInput(tabId, data) {
   const t = tabById(tabId); if (!t) return;
   const r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
-  if (!/^\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3})$/.test(data)) r.lastManagerInput = Date.now(); // focus / mouse reports are not typing
+  if (!notTyping(data)) r.lastManagerInput = Date.now();
+  if (typing.hold(r, data)) return; // HQ is pasting a message there (about 0.4 s): given back right after its Enter
   if (remotes.hold(tabId, data)) return; // HQ is typing /remote-control into the tab: given back right after
   r.proc.write(data);
   // the manager answering an approval prompt: leave the amber state right away
@@ -2127,7 +2176,8 @@ app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
     port = server.address().port;
     ensureLead();
-    for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); } // context size; worktree lessons
+    for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); loadQueue(t); } // context size; worktree lessons; messages not typed before the restart
+    pruneQueues();
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();
@@ -2138,6 +2188,10 @@ app.whenReady().then(() => {
     watchRecordings();
     phone.start();
     remotes.start();
+    setTimeout(() => {
+      remotes.kick(); // a window that stays minimized may not ask for its terminal, and the phone must still work
+      const l = leadTab(); if (l && !R(l.id).proc && R(l.id).queue.length) startPty(l); // reports it has not seen
+    }, 15000).unref();
     watchPower();
     resumeAfterRestart();
     startUsage();

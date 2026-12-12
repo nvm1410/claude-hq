@@ -726,7 +726,7 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 // what the tab strip, the folder tree and the board show: a state push that changes none of it (most hook events)
 // rebuilds nothing, so a click or double-click never lands on a replaced element
 let tabsKey = '', treeKey = '', boardKey = '';
-const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0]), S.activeTabId, S.closedLead, S.prevLeads]);
+const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
 const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
 const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.cwd]), S.board, S.activeTabId, S.closedWorkers,
   (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
@@ -851,6 +851,13 @@ function renderTabs() {
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.id); };
     el.append(dot, nm);
     if (typeof t.ctx === 'number') el.append(h('span', 'ctx' + (big ? ' big' : ''), Math.round(t.ctx / 1000) + 'k'));
+    // messages HQ has not typed yet (src/typing.js): it waits until the input box is empty and the session idle
+    if (t.waitingNotes) {
+      const { n, why } = t.waitingNotes, hint = h('span', 'qwait', `${n} note${n > 1 ? 's' : ''} waiting`);
+      hint.title = `Claude HQ has ${n} message${n > 1 ? 's' : ''} for this session and types ${n > 1 ? 'them' : 'it'} in as soon as the session is idle and its input box is empty.` + (why ? `\nWaiting now: ${why}.` : '');
+      el.append(hint);
+      el.classList.add('wide');
+    }
     // auto-resume gave up after a restart HQ started (src/restart-note.js): say so on the lead's tab; a click dismisses it
     if (t.resumeMissed) {
       const m = t.resumeMissed, hint = h('span', 'rmiss', '⟳ not sent');

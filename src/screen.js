@@ -25,4 +25,4 @@ function createScreen(cols, rows) {
 }
 
 module.exports = { createScreen, inputBox: IB.inputBox, inputText: IB.inputText, working: IB.working,
-  atEmptyPrompt: IB.atEmptyPrompt, promptHoldsText: IB.promptHoldsText, showsMessage: IB.showsMessage };
+  atEmptyPrompt: IB.atEmptyPrompt, promptHoldsText: IB.promptHoldsText, showsMessage: IB.showsMessage, looksLikeMessage: IB.looksLikeMessage };

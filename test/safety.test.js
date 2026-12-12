@@ -152,11 +152,13 @@ test('typing: a session idle only by the quiet rule is typed into only when its 
   T.step(); await tick();
   assert.deepStrictEqual(proc.out.filter((s) => s === '\r'), []);
   assert.ok(r.enterOwed);
-  // a session made idle by a real Stop hook (quietIdle not set) is not held up by the screen
-  const p2 = fakeProc();
+  // a session made idle by a real Stop hook is looked at too: nothing typed, and it stays idle (no onNotIdle)
+  const before = notIdle.length, p2 = fakeProc();
   const r2 = { proc: p2, ready: true, live: 'waiting', queue: ['m'] };
   ty.flush(r2); T.run(); await tick();
-  assert.deepStrictEqual(p2.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['m', '\r']);
+  assert.deepStrictEqual(p2.out, []);
+  assert.deepStrictEqual(r2.queue, ['m']);
+  assert.strictEqual(notIdle.length, before);
 });
 
 test('typing: a held Enter on a session idle only by the quiet rule is sent when the box shows the paste', async () => {
@@ -191,12 +193,12 @@ test('typing: after a held Enter is left to the manager, the next message is not
   const r = { proc, ready: true, live: 'waiting', queue: ['first', 'second'] };
   ty.flush(r); T.step(); r.live = 'working'; T.step(); // paste first; Enter held
   assert.ok(r.enterOwed);
-  r.lastManagerInput = Date.now() + 1; r.live = 'waiting';
+  r.lastManagerInput = r.enterOwed.at + 1; r.live = 'waiting';
   ty.flush(r); T.run();
   assert.ok(r.leftToManager);
   assert.deepStrictEqual(proc.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['first'], 'second is not pasted into their box');
   assert.strictEqual(ty.canType(r), false);
-  r.leftToManager = false; // main: their input box is empty again (or they sent it)
+  r.leftToManager = false; r.lastManagerInput = 0; // main: their input box is empty again (or they sent it), a while ago
   ty.flush(r); T.run();
   assert.deepStrictEqual(proc.out.map((s) => s.replace(/\u001b\[20[01]~/g, '')), ['first', 'second', '\r']);
 });

@@ -466,6 +466,16 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
   the same), so the app probably lists a new entry; and Claude Code may ask a one-time question the very first time
   Remote Control is used on an account (answer it in the lead's tab; until then the switch stays amber, then red).
 
+## What HQ types into a session (since 0.15.0)
+
+Worker reports to the Team Lead, messages between sessions, *Ask the Team Lead* and a note's *Send to…* are typed into
+the session's input box for you. Each one waits until **the session is idle, its input box is empty, no question is open,
+and you have not typed in that tab for 5 s**; HQ looks again every 2 s. So a half-typed prompt stays as it is, and the
+messages go in, in order, after you sent or cleared it. A message that has to wait shows as *1 note waiting* on the tab
+(the tooltip says why) and as a `typing:` line in `hq.log`. If you start typing in the half second HQ needs to put a
+message in, your keys come right after it. Waiting messages are saved (`queues` in `state.json`): after a restart the
+Team Lead gets them once it is up, another session when it next starts. Code: `src/typing.js`.
+
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
@@ -487,6 +497,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.15.0** HQ's own messages never mix with what you are typing: they wait until the session's input box is empty,
+  with a *1 note waiting* hint on the tab, and none is lost in a restart.
 - **0.14.0** Remote Control for the Assistant, with its own switch next to the Team Lead's. Turning Remote Control off
   works again with Claude Code 2.1.346, which words its panel differently (HQ left that panel open before).
 - **0.13.1** The Assistant: a session that works for you directly (tab menu), pinned under the Team Lead, with access to

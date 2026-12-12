@@ -72,6 +72,11 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 ## Claude Code's terminal
 
+- Everything HQ types into a session goes through `sendText` (main.js, src/typing.js): it waits for an empty input box and
+  keeps the manager's draft. Never write a message to a pty directly. `test/draft.test.js` and `test/remotes.test.js` have
+  fake Claudes on a real headless screen.
+- Claude Code rewords its menus between versions ("Enter to select" became "enter to select"): match them ignoring case,
+  and after a Claude Code update try both Remote switches off and on in a dev instance.
 - Never regex raw pty bytes. Replay them through `@xterm/headless` (`screenOf`). Claude redraws only the characters
   that changed, draws spaces as cursor-right moves (`ESC[1C`), draws the prompt as `>` or `❯`, writes the session name
   into the input box's rule, and reuses `[Image #N]` numbers after a resume.

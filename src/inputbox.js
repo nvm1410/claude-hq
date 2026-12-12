@@ -100,6 +100,14 @@
   // multi-line paste shows as "[Pasted text #1 +4 lines]"
   const squash = (t) => String(t).replace(/\s+/g, '');
   function showsMessage(text, message) { return COLLAPSED.test(text.trim()) || squash(text) === squash(message); }
+  // the same for HQ's own paste into a box that was empty just before: an emoji shifts what is drawn after it, and a
+  // long text can be taller than the box, so part of the message or its first letters are enough
+  const letters = (t) => String(t).replace(/[^\p{L}\p{N}]+/gu, '');
+  function looksLikeMessage(text, message) {
+    if (showsMessage(text, message)) return true;
+    const a = letters(text), b = letters(message);
+    return a ? b.includes(a) || a.slice(0, 10) === b.slice(0, 10) : !b;
+  }
   // safe to press Enter after a paste: the input box is still on screen and holds the paste (message: what HQ pasted;
   // without it, any text that is not dim)
   function promptHoldsText(s, message) {
@@ -302,6 +310,6 @@
     return { ok: true, deleted: count, writes, way };
   }
 
-  return { snapOf, inputBox, inputText, working, atEmptyPrompt, promptHoldsText, showsMessage,
+  return { snapOf, inputBox, inputText, working, atEmptyPrompt, promptHoldsText, showsMessage, looksLikeMessage,
     boxModel, selectionStops, pressesTo, deleteSelection, keys: { LEFT, RIGHT, HOME, BACKSPACE } };
 }));
