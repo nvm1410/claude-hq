@@ -93,8 +93,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   and accented letters) with `scripts/capture-walk.js` and use it as the fake Claude. After an emoji, don't trust
   columns: xterm (Unicode 6 widths) draws most emoji one cell wide while Claude Code counts two, so the rest of that
   row is off by one. Check the box for emoji.
-- Claude Code draws on the terminal's alternate screen: xterm has no scrollback then, only the rows on screen. To show
-  older text, read the transcript (src/search-read.js says which entries are messages), not the terminal.
+- Claude's tabs use the terminal's alternate screen and keep no scrollback, only the rows on screen. Before building on a
+  terminal's history, read xterm's `buffer.active.type` and `buffer.active.length` on a live session. To show older text,
+  read the transcript (src/search-read.js says which entries are messages), not the terminal.
 
 ## Search
 
