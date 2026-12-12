@@ -678,7 +678,7 @@ function fitActive() {
   cancelAnimationFrame(fitRaf);
   fitRaf = requestAnimationFrame(() => { for (const x of terms.values()) fitTerm(x); });
 }
-function focusTerm(id) { const x = terms.get(id); if (x) x.term.focus(); }
+function focusTerm(id) { if (window.Search) Search.toTerminal(); const x = terms.get(id); if (x) x.term.focus(); }
 
 function appShortcut(e) {
   // Ctrl+B shows / hides the side panel with its last section, like VS Code (in a note, Ctrl+B is still bold: the
@@ -740,6 +740,7 @@ function render() {
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); closedTerms.add(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
   if (window.Notes) Notes.refresh();
+  if (window.Search) Search.refresh(); // its read-only conversation closes when another tab comes to the front (search.js)
   if (window.renderTodo) window.renderTodo(); // the manager's to-do list in the Team Lead tab (todo.js)
   renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');

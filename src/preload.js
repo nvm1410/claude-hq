@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld('hq', {
     let r; try { r = await fn(p); } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
     ipcRenderer.send('renderer:answer', id, r);
   }),
+  // search: conversations and notes (src/search.js)
+  search: (q, opts) => ipcRenderer.invoke('search:run', q, opts),
+  searchPage: (key, i, dir) => ipcRenderer.invoke('search:page', key, i, dir),
   // playbook
   lessonPropose: (p) => ipcRenderer.invoke('lessons:propose', p),
   lessonUpdate: (id, patch) => ipcRenderer.invoke('lessons:update', id, patch),

@@ -466,7 +466,14 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     return `${head}\n--- output (stdout and stderr) ---\n${text || '(no output)'}`;
   }
 
-  return { meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, byName };
+  // every value that can be read, for the search's worker to hide (src/search.js): in memory only, and not a use
+  async function secrets() {
+    const out = [];
+    for (const k of data.keys) { try { const value = await decrypt(k); if (value && value.length >= MIN_VALUE) out.push({ name: k.name, value }); } catch { /* no value, or another Windows user's */ } }
+    return out;
+  }
+  const version = () => data.keys.map((k) => `${k.name}:${k.updatedAt}`).join();
+  return { secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, byName };
 }
 
 module.exports = { createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };

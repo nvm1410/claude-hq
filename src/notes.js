@@ -194,6 +194,11 @@ function createNotes(dataDir, log = () => {}) {
     };
   }
 
+  // for the search (src/search.js): a note that could not be read has nothing to search
+  function searchable() {
+    return Object.entries(idx.notes).filter(([id]) => !unreadable.has(id)).map(([id, n]) => ({ id, title: n.title, archived: !!n.archived, file: fileOf(n), text: text.get(id) || '' }));
+  }
+
   function find(name) {
     const r = String(name || '').trim().toLowerCase().replace(/\.md$/, '');
     const all = Object.entries(idx.notes);
@@ -241,7 +246,7 @@ function createNotes(dataDir, log = () => {}) {
   }
 
   load();
-  return { snapshot, setText, create, rename, move, archive, restore, remove, clearArchived, setActive, setCursor, flush, listText, read, tick, inboxAppend, dir: DIR };
+  return { snapshot, searchable, setText, create, rename, move, archive, restore, remove, clearArchived, setActive, setCursor, flush, listText, read, tick, inboxAppend, dir: DIR };
 }
 
 const TASK_OPEN = /^(\s*[-*+] )\[ \]( .*)$/;

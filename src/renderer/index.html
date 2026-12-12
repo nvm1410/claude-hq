@@ -68,6 +68,8 @@
   </main>
   <div class="split" data-split="board"></div>
   <aside id="board">
+    <!-- search in all conversations and notes (src/renderer/search.js); level with the tab bar -->
+    <button id="searchBar" title="Search all sessions and notes (Ctrl+Shift+F)"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg><span class="st">Search sessions and notes</span><span class="sk">Ctrl+Shift+F</span></button>
     <div class="pane-head"><span>Board</span><span class="grow"></span><a id="runLink" title="Open Running: everything that keeps running on its own"></a><a id="pbLink" title="Open the Playbook"></a><span id="boardCounts"></span></div>
     <form id="ask">
       <textarea id="askText" rows="3" placeholder="Ask the Team Lead for something… (Ctrl+Enter)"></textarea>
@@ -83,6 +85,7 @@
 <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
 <script src="../inputbox.js"></script>
 <script src="../usage.js"></script>
+<script src="../search-text.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
 <script src="notes.js"></script>
@@ -91,5 +94,6 @@
 <script src="keys.js"></script>
 <script src="usage-meter.js"></script>
 <script src="todo.js"></script>
+<script src="search.js"></script>
 </body>
 </html>

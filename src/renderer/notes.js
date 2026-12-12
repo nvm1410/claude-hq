@@ -334,8 +334,29 @@ const Notes = (() => {
   function info() { return N ? `Notes are plain .md files in ${N.dir}   ·   Ctrl+Shift+N quick capture · select text and ▶ sends it to a session` : ''; }
   function refresh() { if (booted) renderBar(); }
 
+  // from the search (search.js): open a note at its i-th match of q. The caret goes after the match and the text is
+  // tinted for a few seconds; it is not selected, or the next key would replace it
+  function openAt(id, q, i) {
+    const n = N && N.notes.get(id); if (!n || n.archived) return false;
+    if (id !== N.active) openNote(id, false, true);
+    ed.focus();
+    const m = i >= 0 && SearchText.findAll(ed.text(), SearchText.query(q), i + 1).pop();
+    if (!m) return true;
+    ed.setSel(m[1], m[1]); ed.updateActive();
+    requestAnimationFrame(() => {
+      ed.setSel(m[1], m[1]);
+      const ln = ed.root.children[ed.lc(m[0]).li]; if (ln) ln.scrollIntoView({ block: 'center' });
+      const a = ed.point(m[0]), b = ed.point(m[1]), r = new Range();
+      try { r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset); } catch { return; }
+      const hl = new Highlight(r); CSS.highlights.set('hq-found', hl);
+      setTimeout(() => { if (CSS.highlights.get('hq-found') === hl) CSS.highlights.delete('hq-found'); }, 5000);
+    });
+    return true;
+  }
+  const get = (id) => N && N.notes.get(id);
+
   init();
-  return { show, focus, info, capture, refresh };
+  return { openAt, get, restore, show, focus, info, capture, refresh };
 })();
 
 window.Notes = Notes;

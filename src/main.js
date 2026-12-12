@@ -36,6 +36,7 @@ const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
 const Usage = require('./usage');
 const { readUsage } = require('./usage-read');
+const { createSearch, sourcesOf, rememberPast } = require('./search');
 
 app.setName('Claude HQ');
 // A dev instance (HQ_DEV=1) never shares the installed app's data folder: its own state, tabs, board,
@@ -152,6 +153,8 @@ function checkState(st) {
   if (st.closedLead) fix(st.closedLead.tab, 'closed lead');
   for (const c of st.closedWorkers || []) fix(c.tab, 'closed ' + (c.tab && c.tab.id));
   for (const p of st.prevLeadSessions || []) fix(p, 'previous lead conversation');
+  if (st.pastChats && !Array.isArray(st.pastChats)) delete st.pastChats;
+  for (const p of st.pastChats || []) fix(p, 'past conversation');
   const marked = roles.migrate(st);
   if (marked) log('assistant: marked', marked, '(once, at the first start of 0.13.1)');
   // up to 0.10.x the app's secret was kept here (and copied into every session's settings): dropped, see SECRET
@@ -851,6 +854,7 @@ function closeTab(tabId) {
   state.tabs = state.tabs.filter(t => t.id !== tabId);
   delete state.board[tabId];
   if (state.activeTabId === tabId) state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
+  if (closing && closing.role !== 'lead' && !(state.closedWorkers || []).some(c => c.tab.id === tabId)) rememberPast(state, closing); // still found by the search
   if (!closing || closing.role !== 'lead') fs.rm(path.join(SESS_DIR, tabId), { recursive: true, force: true }, () => {});
   changed();
 }
@@ -864,7 +868,9 @@ function closeTab(tabId) {
 const CLOSED_SHOWN_MAX = 40, CLOSED_HIDDEN_MAX = 60;
 function capClosed(list) {
   let shown = 0, hidden = 0;
-  return list.filter(c => c.cleared ? ++hidden <= CLOSED_HIDDEN_MAX : ++shown <= CLOSED_SHOWN_MAX);
+  const keep = list.filter(c => c.cleared ? ++hidden <= CLOSED_HIDDEN_MAX : ++shown <= CLOSED_SHOWN_MAX);
+  for (const c of list) if (!keep.includes(c)) rememberPast(state, c.tab);
+  return keep;
 }
 function closeWorker(tab, by, summary, { keepCard = false } = {}) {
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
@@ -936,7 +942,12 @@ function restoreLead() {
 // keep the lead's current conversation in the "Switch back to the previous conversation" list
 function rememberLeadSession(t) {
   const prev = (state.prevLeadSessions || []).filter(p => p.sessionId !== t.sessionId);
-  state.prevLeadSessions = [{ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() }, ...prev].slice(0, 5);
+  state.prevLeadSessions = [{ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() }, ...prev];
+  capPrevLeads();
+}
+function capPrevLeads() {
+  for (const p of state.prevLeadSessions.slice(5)) rememberPast(state, { name: 'Team Lead', ...p }, 'lead');
+  state.prevLeadSessions = state.prevLeadSessions.slice(0, 5);
 }
 function freshCard(tab, prev, note) {
   const at = Date.now();
@@ -955,7 +966,8 @@ function newLeadConversation(swapBack) {
   killPty(t.id);
   const r = R(t.id); r.buf = ''; r.ready = false; // messages still waiting go to the new conversation
   const cur = { sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() };
-  state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)].slice(0, 5);
+  state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)];
+  capPrevLeads();
   if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
   else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
   state.board[t.id] = (target && target.card) || freshCard(t);
@@ -1561,7 +1573,7 @@ function onHook(tab, ev) {
   // only a UUID is taken as a session id (it is later passed to --resume), and only a transcript under Claude Code's
   // projects folder (it is the file read_session reads)
   if (ev.session_id && ev.session_id !== tab.sessionId) {
-    if (isUuid(ev.session_id)) { tab.sessionId = ev.session_id; changed(); }
+    if (isUuid(ev.session_id)) { rememberPast(state, tab); tab.sessionId = ev.session_id; changed(); } // the old conversation stays searchable
     else log('hook: ignored a session id that is not a UUID', tab.name);
   }
   if (ev.transcript_path && ev.transcript_path !== tab.transcriptPath) {
@@ -2040,6 +2052,11 @@ ipcMain.handle('keys:copy', async (_e, name) => {
 ipcMain.on('board:feedback', (_e, id, kind) => { const c = state.board[id]; if (c) { c.feedback = { kind, at: Date.now() }; changed(); } });
 
 // notes (main owns the files; the renderer sends every edit)
+// the search (src/search.js): its worker thread reads the conversations; nothing here starts or types into a session
+const search = createSearch({ sources: () => sourcesOf(state), notes: () => notes.searchable(), keys: () => keys.secrets(), keysVersion: () => keys.version(), log });
+const searchAnswer = (p) => p.catch((e) => { log('search:', e.message); return { error: e.message }; });
+ipcMain.handle('search:run', (_e, q, o) => searchAnswer(search.run(q, o || {})));
+ipcMain.handle('search:page', (_e, key, i, dir) => searchAnswer(search.page(String(key), i | 0, ['at', 'before', 'after'].includes(dir) ? dir : 'at')));
 ipcMain.handle('notes:init', () => notes.snapshot());
 ipcMain.on('notes:set', (_e, id, text) => notes.setText(id, text));
 ipcMain.on('notes:cursor', (_e, id, pos) => notes.setCursor(id, pos));
@@ -2220,6 +2237,11 @@ function devControl() {
     // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the two Remote switches (default: the lead's)
     if (c.type === 'rcscreen') { const x = c.who === 'assistant' ? remotes.assistant : remotes.lead; fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), former: remotes.formerCount(), screen: x.debugScreen() }, null, 1)); }
     if (c.type === 'power' && c.name) for (const s of [rcSwitch, rcSwitchA]) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
+    // {"type":"search","q":"text"}: what the search answers, with timings; {"stats":true}: what it holds; {"stop":true}
+    if (c.type === 'search') {
+      const t0 = performance.now(), r = c.stop ? search.stop() : await searchAnswer(c.stats ? search.stats() : search.run(c.q, c));
+      fs.writeFileSync(path.join(DATA, 'search-out.json'), JSON.stringify({ tookMs: Math.round(performance.now() - t0), rssMB: Math.round(process.memoryUsage().rss / 1e6), ...r }, null, 1));
+    }
     if (c.type === 'quit') app.quit();
     if (c.type === 'tick') { const x = todos.open().find((y) => y.id === c.id || y.text === c.text) || todos.byId(c.id); if (x) todoTick(x.id, c.on !== false); } // the panel's checkbox
     if (c.type === 'assistant') { const t = findTab(c.tab); if (t) setAssistant(t.id, c.on !== false); } // the tab menu's item

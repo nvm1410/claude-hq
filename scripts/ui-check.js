@@ -4,7 +4,8 @@
 // manager's sessions; the tabs here point at a missing folder, so no claude starts), adds a 120-character URL to a
 // lesson, a Running piece and board cards through HQ's own tools, sets the narrowest panel and board widths, unfolds
 // every Playbook lesson and Running piece, and fails if any text sticks out of its panel. Screenshots go to the data
-// folder (two shots, the second kept). --keep leaves the instance running.
+// folder (two shots, the second kept). The search box and its read-only conversation are checked too, with a made-up
+// conversation and note, at the window's smallest size. --keep leaves the instance running.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -29,8 +30,15 @@ async function main() {
       { id: 'uiwork01', name: 'Worker ' + 'w'.repeat(40), cwd: nowhere, sessionId: '00000000-0000-4000-8000-000000000002' }],
     board: { uilead01: card('Lead ' + URL120), uiwork01: card('Worker ' + URL120) },
   }));
+  const line = (o) => JSON.stringify({ uuid: 'u' + Math.random(), timestamp: new Date().toISOString(), ...o });
+  const talk = path.join(dir, 'claude', 'projects', 'made-up');
+  fs.mkdirSync(talk, { recursive: true }); fs.mkdirSync(path.join(dir, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(talk, '00000000-0000-4000-8000-000000000002.jsonl'), [
+    line({ type: 'user', message: { role: 'user', content: 'needle ' + 'n'.repeat(300) } }),
+    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'needle ' + URL120 + ' ' + 'z'.repeat(300) }] } })].join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'notes', 'N' + 'o'.repeat(70) + '.md'), 'needle ' + URL120 + URL120 + '\n');
   const dd = ['--data', dir.replace(/\\/g, '/')];
-  console.log(run('dev-hidden.js', [...dd, '--no-ci']).trim().split('\n')[0]);
+  console.log(run('dev-hidden.js', [...dd, '--claude-dir', path.join(dir, 'claude'), '--no-ci']).trim().split('\n')[0]);
   try {
     const cmd = (j) => run('dev-cmd.js', [...dd, JSON.stringify(j)]);
     cmd({ type: 'tool', name: 'running_upsert', args: { name: 'Piece ' + URL120, kind: 'service', status: 'running', where: URL120, notes: URL120, schedule: URL120 } });
@@ -77,6 +85,41 @@ async function main() {
       run('dev-cmd.js', [...dd, 'shot', shot.replace(/\\/g, '/')]);
       console.log(`${sec}: panel ${r.panel}px, board ${r.board}px, ${r.open} rows and ${r.cards} cards unfolded, screenshot ${shot}`);
       for (const p of r.problems) { console.log('  OVERFLOW ' + p); fail++; }
+    }
+    // the search: results, a query of one long word, the read-only conversation
+    for (const [w, hgt] of [[640, 420], [1280, 860]]) {
+      cmd({ type: 'size', width: w, height: hgt });
+      const r = JSON.parse(JSON.parse(cmd({ type: 'js', code: `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms)), out = [];
+        const inp = document.querySelector('#search input');
+        const ask = async (q) => { Search.open(); inp.value = q; inp.dispatchEvent(new Event('input')); await wait(900); };
+        const check = (box) => {
+          const b = document.querySelector(box), r = b.getBoundingClientRect();
+          if (r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1) out.push(box + ' leaves the window');
+          for (const e of b.querySelectorAll('*')) {
+            const cs = getComputedStyle(e), p = e.getBoundingClientRect();
+            if (!p.width || cs.textOverflow === 'ellipsis') continue;
+            if (p.right > r.right + 1 || p.left < r.left - 1) out.push(box + ' ' + e.tagName.toLowerCase() + '.' + e.className + ' sticks out');
+            if (cs.display !== 'inline' && e.clientWidth && e.tagName !== 'INPUT' && e.scrollWidth > e.clientWidth + 1) out.push(box + ' ' + e.tagName.toLowerCase() + '.' + e.className + ' content wider than its box');
+          }
+        };
+        await wait(300);
+        check('#searchBar');
+        await ask('q'.repeat(300)); check('#search');
+        await ask('needle'); check('#search');
+        const n = document.querySelectorAll('#search .sres').length;
+        for (const e of [...document.querySelectorAll('#search .sres')]) if (!e.querySelector('.skind')) { e.click(); break; }
+        await wait(700);
+        const shown = !document.querySelector('#convo').classList.contains('hidden');
+        check('#convo');
+        return JSON.stringify({ n, shown, problems: [...new Set(out)].slice(0, 30) });
+      })()` })));
+      const shot = path.join(dir, `ui-search-${w}.png`);
+      run('dev-cmd.js', [...dd, 'shot', shot.replace(/\\/g, '/')]);
+      console.log(`search at ${w}x${hgt}: ${r.n} results, conversation ${r.shown ? 'shown' : 'NOT SHOWN'}, screenshot ${shot}`);
+      if (r.n !== 3 || !r.shown) { console.log('  expected 3 results and the conversation'); fail++; }
+      for (const p of r.problems) { console.log('  OVERFLOW ' + p); fail++; }
+      cmd({ type: 'js', code: "Search.toTerminal()" });
     }
     if (fail) throw new Error(fail + ' element(s) stick out of their panel');
     console.log('ui-check: ok, nothing sticks out');

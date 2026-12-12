@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const D = require('./dev-lib');
 
-const OUT = { tool: 'tool-out.txt', js: 'js-out.txt', screen: 'screen.txt', dump: 'dump.txt', rcscreen: 'rcscreen.json', shot: 'shot.png' };
+const OUT = { tool: 'tool-out.txt', js: 'js-out.txt', screen: 'screen.txt', dump: 'dump.txt', rcscreen: 'rcscreen.json', search: 'search-out.json', shot: 'shot.png' };
 
 async function send(dir, cmd) {
   const outFile = OUT[cmd.type] && path.join(dir, OUT[cmd.type]);

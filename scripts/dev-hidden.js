@@ -1,4 +1,4 @@
-// npm run dev:hidden -- [--data <dir>] [--cheap-lead] [--env NAME=value ...] [--no-ci]
+// npm run dev:hidden -- [--data <dir>] [--cheap-lead] [--claude-dir <dir>] [--env NAME=value ...] [--no-ci]
 // Starts a hidden HQ_DEV instance of this checkout, safely:
 // - runs npm ci when node_modules is missing or older than package-lock.json (a new worktree or copy);
 // - checks that Electron's binary exists (else runs its installer) and that @lydell/node-pty resolves: a failed start
@@ -50,6 +50,10 @@ async function main() {
     if (!/^HQ_DEV_[A-Z_]+$/.test(k) || k === 'HQ_DEV_SHOW') throw new Error('--env takes HQ_DEV_* knobs only (not HQ_DEV_SHOW): ' + k);
     env[k] = v.join('=');
   }
+  // --claude-dir <dir>: read conversations from <dir>/projects instead of ~/.claude (copies, for search tests). Claude
+  // is not logged in there, so use it only with tabs whose folder does not exist (no claude starts).
+  const ci = argv.indexOf('--claude-dir');
+  if (ci >= 0) env.CLAUDE_CONFIG_DIR = path.resolve(argv[ci + 1]);
   const t0 = Date.now();
   const out = fs.openSync(path.join(dir, 'out.log'), 'w');
   const child = spawn(exe, ['.'], { cwd: repo, env, detached: true, stdio: ['ignore', out, out], windowsHide: true });

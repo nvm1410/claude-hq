@@ -482,6 +482,31 @@ one line. It takes its room from the Team Lead's terminal only, so it never cove
 
 Code: `src/todos.js`, `src/prompt-watch.js` (reads the prompt), `src/renderer/todo.js` (the panel).
 
+## Search (since 0.17.0)
+
+The field above the board, or **Ctrl+Shift+F** from anywhere (a terminal, the note editor). It finds text in the whole of
+every conversation and in your notes. Escape closes it and the focus goes back where it was.
+
+- **Where it looks**: open tabs, closed sessions, the Assistant, the Team Lead's earlier conversations, and, for those
+  that end from 0.17.0 on, tabs closed with their X and conversations before a `/clear`. Open and archived notes. *All*,
+  *Sessions* and *Notes* narrow it.
+- **What it finds**: what you, Claude, the Team Lead and HQ's automatic notes said. Not: system reminders, subagents, the
+  output of tools, summaries after a compaction. Newest first, with the name, who said it and when.
+- **Matching**: capital letters don't matter, and a letter typed without its accent also finds the accented one (*tieng
+  viet* finds *tiếng Việt*; *tiếng* finds only *tiếng*). Special characters are taken literally. A space also matches a
+  line break or a Markdown mark.
+- **A click (or ↑ ↓ and Enter) takes you there**: a note opens at the match; a session's tab opens when its terminal still
+  holds the text. Otherwise the conversation opens **read only** at that message, over the terminals, with a button to go to
+  the tab or to reopen the closed session. Claude Code draws full screen, so a terminal holds little more than what you see on it: the
+  read-only view is the usual way. Opening a result never starts a session and never types into one; only those buttons
+  do, as a click on the tab or *Reopen closed session* would.
+- **Private**: everything stays on this PC, in memory; no index is written to disk. The Keys section is never searched, and
+  a stored key's value that slipped into a conversation or a note shows as `[KEY:NAME]` and cannot be found. Of ended
+  conversations HQ keeps the name and the session id in `state.json` (the last 400). Conversations Claude Code has
+  deleted are not found.
+- **How** (`src/search.js`, `src/search-worker.js`): a worker thread reads the conversations the first time you search and
+  later only what was added. It ends after 30 minutes without a search, which frees its memory.
+
 ## What HQ types into a session (since 0.15.0)
 
 Worker reports to the Team Lead, messages between sessions, *Ask the Team Lead* and a note's *Send to…* are typed into
@@ -513,6 +538,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.17.0** Search in all sessions and notes: the field above the board or Ctrl+Shift+F. A click on a result takes you
+  there, or opens the conversation read only when it is no longer on screen or the session is closed.
 - **0.16.0** Your to-do list at the top of the Team Lead tab: items from the Team Lead with a checkbox, what board cards
   need from you, and every session that waits for your answer, with a button that opens it.
 - **0.15.0** HQ's own messages never mix with what you are typing: they wait until the session's input box is empty,
@@ -584,7 +611,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do panel's checkbox: `{"type":"tick","text":"…","on":false}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do panel's checkbox: `{"type":"tick","text":"…","on":false}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

@@ -46,6 +46,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - **Testing hq tools:** use `{"type":"tool","name":...,"tab":...}` and `{"type":"reopen"}`. Put test workers in a
   trusted folder on Sonnet, low effort (`--cheap-lead` does that for the Team Lead). Take results from the transcripts,
   not the screen.
+- **Conversations in a dev instance:** `dev:hidden -- --claude-dir <dir>` reads `<dir>/projects` (copies or made-up
+  .jsonl files) instead of `~/.claude`; give those tabs a folder that does not exist, so no claude starts. Tab ids in a
+  made-up state.json must be hex: HQ's server takes no others, and the session then stays "starting".
 - **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, and the dev commands
   `idle`, `focus`, `power`, `size`.
 
@@ -90,6 +93,17 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   and accented letters) with `scripts/capture-walk.js` and use it as the fake Claude. After an emoji, don't trust
   columns: xterm (Unicode 6 widths) draws most emoji one cell wide while Claude Code counts two, so the rest of that
   row is off by one. Check the box for emoji.
+- Claude Code draws on the terminal's alternate screen: xterm has no scrollback then, only the rows on screen. To show
+  older text, read the transcript (src/search-read.js says which entries are messages), not the terminal.
+
+## Search
+
+- All reading is in the worker thread (src/search-worker.js); main only passes the list of conversations. Never read whole
+  transcripts on the main thread.
+- A result must never start or type into a session by itself: activating a paused or stopped tab starts Claude
+  (pty:ensure), so only a running tab is activated (`running()` in src/renderer/search.js).
+- A handler that moves the focus to a terminal acts on keyup: a held Enter or Escape would go on into Claude.
+- A list that drops a conversation (closed, cleared, capped) calls `rememberPast`, or the search loses it.
 
 ## Clipboard
 
