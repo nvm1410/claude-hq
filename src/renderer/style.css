@@ -358,6 +358,7 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .tab .nbadge { margin-left: 2px; }
 
 /* closed Team Lead slot */
+#tabs .tab.assistant .nm::before { content: "◆ "; color: var(--accent); }
 .tab.lead.closed { opacity: .55; font-style: italic; border-right-style: dashed; }
 .tab.lead.closed:hover { opacity: 1; }
 .tab.lead.closed .reopen { color: var(--accent2); font-style: normal; }

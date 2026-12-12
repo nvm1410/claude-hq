@@ -211,13 +211,19 @@ Notifications never take the focus either; only your click on one brings the win
     is no per-line ▶ button any more (removed in 0.6.0). A line sent from an earlier version shows **→ Session** (click
     it to open the session) and its ☐ still ticks itself when that session's board card turns *done*. That tick is the
     only change Claude HQ ever makes to a note on its own; sessions can read notes but never write them, except one:
-  - **The Team Lead can add lines to the note you have open** (since 0.7.0, `notes_append`, Team Lead only), when you
-    ask it to ("add these to my note"). It only appends at the end of the note open in the Notes panel right now; it
+  - **The Team Lead and the Assistant can add lines to the note you have open** (`notes_append`; Team Lead since 0.7.0,
+    Assistant since 0.13.1, no other session), when you ask them to ("add these to my note"). It only appends at the end of the note open in the Notes panel right now; it
     never edits, replaces or deletes text, and cannot reach an archived note. If the Notes panel is not showing, it
     writes nothing and asks you to open the note. Each added line ends with a small orange **TL** chip (click it to
-    open the Team Lead); the chip is dropped when you send the line to a session. The lines appear at once, a toast
+    open the Team Lead), or **AS** for the Assistant; the chip is dropped when you send the line to a session. The lines appear at once, a toast
     names the note, and your caret and anything you are typing stay where they are (it waits for an IME composition
     to finish).
+- **The Assistant** (since 0.13.1): a session that works for you directly, not for the Team Lead. Right-click a tab >
+  *Make this the Assistant* (one at a time; making another one the Assistant takes it over), and *Stop being the
+  Assistant* to undo it; it is remembered across restarts. Its tab and card show a ◆, and its card is always right under
+  the Team Lead's. It reads your notes like every session and can add lines to the note you have open, marked **AS**. A
+  session made the Assistant while it runs gets that tool when its Claude restarts (HQ offers *Restart now*). HQ never
+  types "worker finished / needs input" notes about it into the Team Lead, and the Team Lead cannot close it.
 - **Playbook** (the book icon, Ctrl+Shift+3): the team learns from your feedback and from its own mistakes. Each
   lesson is one row: a **short title** (sessions must give one with `propose_lesson`, about 8 words; lessons written
   before 0.7.0 got titles, and one without a title shows its first words) and its scope chip; a pending row keeps its
@@ -473,6 +479,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.13.1** The Assistant: a session that works for you directly (tab menu), pinned under the Team Lead, with access to
+  your open note.
 - **0.13.0** The window's X hides HQ to a tray icon instead of quitting; quitting is in the tray menu and the ☰ menu,
   and asks first while sessions are busy.
 
@@ -481,6 +489,7 @@ active one start when you first click them.
 | Piece | File |
 |---|---|
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
+| The Assistant role, who may add to notes | `src/roles.js` |
 | The X hides to the tray, quitting asks first | `src/closing.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |

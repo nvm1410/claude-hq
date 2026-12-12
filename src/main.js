@@ -28,6 +28,7 @@ const { createTyping, quietIdle } = require('./typing');
 const { createScreen, atEmptyPrompt, promptHoldsText } = require('./screen');
 const restartNote = require('./restart-note');
 const closing = require('./closing');
+const roles = require('./roles');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
 const { findClaude } = require('./claude-bin');
@@ -147,6 +148,8 @@ function checkState(st) {
   if (st.closedLead) fix(st.closedLead.tab, 'closed lead');
   for (const c of st.closedWorkers || []) fix(c.tab, 'closed ' + (c.tab && c.tab.id));
   for (const p of st.prevLeadSessions || []) fix(p, 'previous lead conversation');
+  const marked = roles.migrate(st);
+  if (marked) log('assistant: marked', marked, '(once, at the first start of 0.13.1)');
   // up to 0.10.x the app's secret was kept here (and copied into every session's settings): dropped, see SECRET
   if ('secret' in st) { delete st.secret; log('state: dropped the stored secret (a new one is made at every start)'); }
   return st;
@@ -899,7 +902,8 @@ function pendingLessonsNote() {
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
 // so it never has to poll or sleep.
 function reportToLead(tab) {
-  if (tab.role === 'lead' || !tab.assignedBy) return;
+  // the Assistant works for the manager directly, also when the lead opened it
+  if (tab.role === 'lead' || tab.role === 'assistant' || !tab.assignedBy) return;
   const lead = tabById(tab.assignedBy);
   const parked = !lead && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
   if (!lead && !parked) return;
@@ -1088,6 +1092,10 @@ const LEAD_T = {
 };
 function toolsFor(tab) {
   const all = { ...T, ...(tab.role === 'lead' ? LEAD_T : {}) };
+  if (tab.role === 'assistant') {
+    const d = LEAD_T.notes_append;
+    all.notes_append = { ...d, description: d.description.replace('a small TL chip', 'a small AS chip') };
+  }
   return Object.entries(all).map(([name, d]) => ({ name, ...d }));
 }
 
@@ -1165,7 +1173,7 @@ async function callTool(tab, name, a = {}) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
       }).join('\n') + recentlyClosed() || 'No sessions.';
     case 'read_session': {
       const t = findSessionStrict(a.session);
@@ -1231,6 +1239,7 @@ async function callTool(tab, name, a = {}) {
       const t = findSessionStrict(a.session);
       if (!t) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
       if (t.role === 'lead' || t.id === tab.id) throw new Error('The Team Lead cannot be closed with close_session.');
+      if (t.role === 'assistant') throw new Error(`"${t.name}" is the manager's Assistant: it works for the manager directly, so only the manager closes it.`);
       const summary = String(a.summary || '').trim();
       if (!summary) throw new Error('Give a one-line summary of what it delivered.');
       const live = R(t.id).live;
@@ -1243,7 +1252,8 @@ async function callTool(tab, name, a = {}) {
         : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`);
     }
     case 'notes_append': {
-      if (!lead) break;
+      const mark = roles.noteMark(tab);
+      if (!mark) break;
       const lines = (Array.isArray(a.lines) ? a.lines : [a.lines ?? a.text ?? ''])
         .flatMap(s => String(s ?? '').replace(/\r/g, '').split('\n')).map(s => s.replace(/\s+$/, ''));
       while (lines.length && !lines[0]) lines.shift();
@@ -1251,10 +1261,10 @@ async function callTool(tab, name, a = {}) {
       if (!lines.length) throw new Error('Nothing to add: give lines.');
       if (lines.length > 60) throw new Error('Too many lines (at most 60 at a time).');
       if (lines.some(s => s.length > 2000)) throw new Error('A line is too long (at most 2000 characters).');
-      const r = await askRenderer('notes:append', { lines }, 8000);
+      const r = await askRenderer('notes:append', { lines, mark }, 8000);
       if (!r || !r.ok) throw new Error((r && r.error) || 'The note could not be changed.');
       log('notes append by', tab.name, 'to', r.id, r.count, 'lines');
-      return `Added ${r.count} line${r.count === 1 ? '' : 's'} to the end of the note "${r.title}", marked with a TL chip. Nothing else in the note changed.`;
+      return `Added ${r.count} line${r.count === 1 ? '' : 's'} to the end of the note "${r.title}", marked with ${mark === 'AS' ? 'an' : 'a'} ${mark} chip. Nothing else in the note changed.`;
     }
     case 'clear_card': {
       if (!lead) break;
@@ -1514,6 +1524,14 @@ ipcMain.on('closed:reopen', (_e, id) => reopenWorker(id));
 ipcMain.on('closed:clear', (_e, id) => { if (clearClosedCard((state.closedWorkers || []).find(c => c.tab.id === id))) changed(); });
 ipcMain.on('tab:activate', (_e, id) => activate(id));
 ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); const n = cleanLine(String(name || '')).trim().slice(0, 80); if (t && n) { t.name = n; changed(); } });
+// "Make this the Assistant" / "Stop being the Assistant" (tab menu, src/roles.js)
+ipcMain.on('tab:assistant', (_e, id, on) => setAssistant(id, on));
+function setAssistant(id, on) {
+  const r = roles.setAssistant(state, id, on);
+  if (!r) return;
+  log('assistant:', r.now ? 'now ' + r.now : 'none', r.before ? '(was ' + r.before + ')' : '');
+  changed();
+}
 ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
 ipcMain.on('tab:move', (_e, id, toIndex) => {
   const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
@@ -2035,6 +2053,7 @@ function devControl() {
     if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
     if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
     if (c.type === 'quit') app.quit();
+    if (c.type === 'assistant') { const t = findTab(c.tab); if (t) setAssistant(t.id, c.on !== false); } // the tab menu's item
     if (c.type === 'close' && win) win.close(); // what the X does
     if (c.type === 'quitask') requestQuit('dev'); // what the tray's Quit does
     if (c.type === 'winstate' && win) log('dev winstate visible', win.isVisible(), 'minimized', win.isMinimized(), 'tray', !!tray);

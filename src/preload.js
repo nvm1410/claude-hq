@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('hq', {
   closeTab: (id) => ipcRenderer.send('tab:close', id),
   activate: (id) => ipcRenderer.send('tab:activate', id),
   rename: (id, name) => ipcRenderer.send('tab:rename', id, name),
+  setAssistant: (id, on) => ipcRenderer.send('tab:assistant', id, on),
   restart: (id) => ipcRenderer.send('tab:restart', id),
   moveTab: (id, to) => ipcRenderer.send('tab:move', id, to),
   askLead: (text) => ipcRenderer.send('lead:ask', text),

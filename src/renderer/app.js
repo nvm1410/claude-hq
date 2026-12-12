@@ -829,7 +829,7 @@ function renderTabs() {
   const keep = bar.scrollLeft;
   bar.replaceChildren();
   for (const t of S.tabs) {
-    const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : ''));
+    const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : t.role === 'assistant' ? ' assistant' : ''));
     const big = typeof t.ctx === 'number' && t.ctx > CTX_BIG;
     el.title = `${t.name}\n${t.cwd}\n${liveText(t.live)}\nRuns on: ${t.run || 'default model'}` +
       (typeof t.ctx === 'number' ? `\nContext: ${Math.round(t.ctx / 1000)}k tokens` + (big ? ' (large: /compact or a fresh session would make each step cheaper)' : '') : '');
@@ -871,6 +871,14 @@ Click to dismiss.`;
         ['Reveal folder', () => hq.openPath(t.cwd)],
         ['Copy session id', () => hq.clipWrite(t.sessionId)],
         ...leadItems,
+        // the manager's own assistant (src/roles.js): one at a time, its card right under the Team Lead's
+        ...(t.role === 'lead' ? [] : [null, t.role === 'assistant'
+          ? ['Stop being the Assistant', () => hq.setAssistant(t.id, false)]
+          : ['Make this the Assistant', () => {
+            hq.setAssistant(t.id, true);
+            // its tools are listed when its Claude starts, so a running one gets notes_append at its next start
+            if (!['paused', 'exited'].includes(t.live)) toast(`${t.name} is the Assistant. It can add to your notes after its Claude restarts.`, 'Restart now', () => hq.restart(t.id));
+          }]]),
         null,
         [t.role === 'lead' ? 'Close (the conversation is kept)' : 'Close', () => closeTab(t.id)],
       ]);
@@ -981,15 +989,17 @@ function renderBoard() {
   // the Team Lead's card is pinned on top, whatever its state, outside the groups and their counts (the summary
   // at the top of the Board still counts it)
   const lead = items.find((o) => o.t.role === 'lead');
-  const rest = items.filter((o) => o !== lead);
+  const asst = items.find((o) => o.t.role === 'assistant'); // and the Assistant's right under it
+  const pinned = [lead, asst].filter(Boolean);
+  const rest = items.filter((o) => !pinned.includes(o));
   const all = [0, 0, 0, 0]; items.forEach((o) => all[o.b]++);
   $('#boardCounts').textContent = all[0] ? `${all[0]} need you` : `${all[1]} working`;
   const counts = [0, 0, 0, 0]; rest.forEach((o) => counts[o.b]++);
   const frag = document.createDocumentFragment();
   let g = -1;
-  for (const o of lead ? [lead, ...rest] : rest) {
+  for (const o of [...pinned, ...rest]) {
     const { t, c, b } = o;
-    if (o !== lead && b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
+    if (!pinned.includes(o) && b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
     const st = t.live === 'needs_approval' ? 'needs' : c.status || 'idle';
     // folded (default): dot, name, one-line headline, thin progress bar, and "Needs you" only when there is something;
     // a click unfolds the rest (summary, next steps, folder, history, 👍/👎). The name opens the session's tab.
@@ -999,7 +1009,7 @@ function renderBoard() {
     const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting') ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
     const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
     const dot = h('span', 'dot ' + t.live); dot.title = pillText;
-    const who = h('span', 'who', (t.role === 'lead' ? '★ ' : '') + t.name); who.title = 'Open its tab';
+    const who = h('span', 'who', (t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : '') + t.name); who.title = 'Open its tab';
     who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     top.append(dot, who);
     // folded, only a state that asks for the manager gets a pill; the dot carries the rest

@@ -28,11 +28,12 @@
       else if (m[5] != null || m[6] != null) { const d = m[5] != null ? '*' : '_'; marker(out, d); const b = mk('span', 'i'); inline(m[5] ?? m[6], b); out.append(b); marker(out, d); }
       else if (m[7] != null) {
         const url = m[8];
-        const tab = url.match(/^hq:tab\/([0-9a-f]+)\/(\d+)$/), lead = url === 'hq:lead';
+        const tab = url.match(/^hq:tab\/([0-9a-f]+)\/(\d+)$/), lead = url === 'hq:lead', asst = url === 'hq:assistant';
         marker(out, '[');
-        const a = mk('span', tab ? 'a sent' : lead ? 'a sent tl' : 'a'); a.dataset.href = url;
+        const a = mk('span', tab ? 'a sent' : lead || asst ? 'a sent tl' : 'a'); a.dataset.href = url;
         if (tab) { a.dataset.tab = tab[1]; a.title = 'Sent to this session ' + new Date(+tab[2]).toLocaleString() + ' (click to open it)'; }
         else if (lead) { a.dataset.tab = 'lead'; a.title = 'Added by the Team Lead (click to open it)'; }
+        else if (asst) { a.dataset.tab = 'assistant'; a.title = 'Added by the Assistant (click to open it)'; }
         else a.title = 'Ctrl+click to open ' + url;
         inline(m[7], a); out.append(a);
         marker(out, ']('); out.append(mk('span', 'mk url', url)); marker(out, ')');
