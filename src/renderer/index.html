@@ -56,8 +56,12 @@
       <button id="newTab" title="New session in the selected folder (Ctrl+Shift+T)">+</button>
       <!-- Claude plan usage (5-hour and weekly limits); details on hover, pinned by a click (src/renderer/usage-meter.js) -->
       <button id="usage" aria-haspopup="dialog" aria-expanded="false"><span class="segs">Usage —</span></button>
-      <!-- Remote Control on the Team Lead (Claude app, Code tab); state and details in its tooltip -->
-      <button id="rcSwitch" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl">Remote</span></button>
+      <!-- Remote Control on the Team Lead and on the Assistant (Claude app, Code tab); state and details in the tooltips -->
+      <div id="rcs">
+        <span class="cap hidden">Remote</span>
+        <button id="rcSwitch" class="rcsw" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl">Remote</span></button>
+        <button id="rcAssistant" class="rcsw hidden" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl">Assistant</span></button>
+      </div>
     </div>
     <div id="terms"></div>
     <div id="termInfo"></div>

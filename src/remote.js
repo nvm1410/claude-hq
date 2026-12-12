@@ -15,7 +15,11 @@
 // is expected: the typed command alone in the input box with Claude's hint for it, or the Remote Control panel with
 // "Disconnect this session" selected. Anything else: the typed text is erased (the manager's draft stays as it was)
 // or the panel is closed with Esc. The manager's own keystrokes to the lead are held during those few seconds.
-const { Terminal } = require('@xterm/headless');
+//
+// Since 0.14.0 the Assistant (src/roles.js) has its own: the same code, one controller per role (createRemote is called
+// once for each), each with its own saved state and its own switch. A tab that stops being the Assistant while its
+// switch was on owes a disconnect (tab.rcOwed) and gets a small controller of its own until that is done.
+// The screen HQ reads is the tab's headless copy (src/screen.js), with a longer scrollback for these tabs.
 
 const CMD = '/remote-control';
 const FLAG_WAIT_MS = 45_000;      // after a start with the flag: how long "is active" gets before HQ checks itself
@@ -27,35 +31,39 @@ const QUIET_MS = 8_000;           // the manager typed into the lead less than t
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SEP = /^─{10,}/; // the rules around the input box; HQ's sessions have a name, drawn into the rule ("─── Team Lead ─")
 
-function createRemote({ log, getLead, R, getPersist, setPersist, onChange, startLead, flush, dev }) {
-  let term = null;          // headless copy of the lead's screen, new for every start of its claude
-  let termFor = null;       // the proc it mirrors
+const SCROLLBACK = 3000;
+
+// getTab(): the tab this controller is for, or null; isMine(tab): is it that one; who: how texts name it ("the Team
+// Lead"); label(tab): its name in the Claude app; defaults: the switch before anyone pressed it
+function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist, setPersist, onChange, startTab, flush, dev, logName = 'remote control' }) {
+  let runTab = null;        // the tab a typed sequence is running in (the role can move to another tab meanwhile)
+  const screenTerm = () => { const t = runTab || getTab(); const s = t && R(t.id).screen; return s ? s.term : null; };
   let status = 'off', detail = '', since = Date.now();
   let tries = 0, nextAt = 0, failNote = '', discBase = 0;
   let pending = null;       // { kind: 'enable'|'disable', until, base } after a typed Enter, while confirming
   let busy = false;         // a typed sequence is running
   let timer = null;
 
-  const P = () => Object.assign({ on: false, owed: false }, getPersist() || {});
+  const P = () => Object.assign({ on: false, owed: false }, defaults, getPersist() || {});
 
   function setStatus(s, d = '') {
     if (s === status && d === detail) return;
     const changedStatus = s !== status;
     status = s; detail = d;
-    if (changedStatus) { since = Date.now(); log('remote control:', s + (d ? ' - ' + d : '')); }
+    if (changedStatus) { since = Date.now(); log(logName + ':', s + (d ? ' - ' + d : '')); }
     onChange();
   }
 
   // ------------------------------------------------------------ screen
   function screenRows() {
-    if (!term) return [];
+    const term = screenTerm(); if (!term) return [];
     const b = term.buffer.active, out = [];
     for (let y = b.baseY; y < b.baseY + term.rows; y++) { const l = b.getLine(y); out.push(l ? l.translateToString(true) : ''); }
     return out;
   }
   // the whole buffer (scrollback too), wrapped rows joined
   function allLines() {
-    if (!term) return [];
+    const term = screenTerm(); if (!term) return [];
     const b = term.buffer.active, out = [];
     for (let y = 0; y < b.length; y++) {
       const l = b.getLine(y); if (!l) continue;
@@ -65,6 +73,9 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     return out;
   }
   const count = (re) => allLines().filter((l) => re.test(l)).length;
+  // Claude's last word on it: connected, and not disconnected again since (an old "is active" line stays in the
+  // scrollback after the switch went off and on)
+  const saysActive = () => { const ls = allLines(); return ls.findLastIndex((l) => ACTIVE_RE.test(l)) > ls.findLastIndex((l) => DISC_RE.test(l)); };
   const ACTIVE_RE = /^\s*\/remote-control is active · Continue here/; // Claude's own line, not a quote in the chat
   const DISC_RE = /⎿\s+Remote Control disconnected\./;
   // the header line ends with "· /rc" while connected ("· /rc connecting…" before); only while it is on screen
@@ -85,54 +96,53 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
   }
   function panel() {
     const rs = screenRows();
-    if (!rs.some((l) => /Disconnect this session/.test(l)) || !rs.some((l) => /Enter to select/.test(l))) return null;
-    return { onDisconnect: rs.some((l) => /[❯>]\s*Disconnect this session/.test(l)) };
+    // "Enter to select" up to Claude Code 2.1.3x, "enter to select" in 2.1.346
+    if (!rs.some((l) => /Disconnect this session/i.test(l)) || !rs.some((l) => /enter to select/i.test(l))) return null;
+    return { onDisconnect: rs.some((l) => /[❯>]\s*Disconnect this session/i.test(l)) };
   }
   async function waitFor(fn, ms) {
     const end = Date.now() + ms;
     for (;;) { await settle(); const v = fn(); if (v || Date.now() > end) return v; await sleep(150); }
   }
-  const settle = () => new Promise((r) => (term ? term.write('', r) : r()));
+  // (a screen thrown away meanwhile never answers: go on after 1 s)
+  const settle = () => new Promise((r) => { const term = screenTerm(); if (!term) return r(); term.write('', r); setTimeout(r, 1000); });
+  function longScrollback(tab) { const s = R(tab.id).screen; if (s && s.term.options.scrollback < SCROLLBACK) s.term.options.scrollback = SCROLLBACK; }
 
   // ------------------------------------------------------------ hooks from main
   function args(tab) {
-    if (!tab || tab.role !== 'lead' || !P().on) return [];
-    return ['--remote-control', `${dev ? 'Claude HQ Dev' : 'Claude HQ'} - ${tab.name}`];
+    if (!tab || !isMine(tab) || !P().on) return [];
+    return ['--remote-control', `${dev ? 'Claude HQ Dev' : 'Claude HQ'} - ${label(tab)}`];
   }
-  function spawned(tab, proc, cols, rows) {
-    if (!tab || tab.role !== 'lead') return;
-    try { if (term) term.dispose(); } catch {}
-    term = new Terminal({ cols, rows, scrollback: 3000, allowProposedApi: true });
-    termFor = proc; pending = null; tries = 0; failNote = '';
+  function spawned(tab) { // its claude was just started, with a new screen (r.screen)
+    if (!tab || !isMine(tab)) return;
+    longScrollback(tab);
+    pending = null; tries = 0; failNote = '';
     const p = P();
-    if (p.on) { nextAt = Date.now() + FLAG_WAIT_MS; setStatus('connecting', 'Starting the Team Lead with Remote Control on'); }
-    else if (p.owed) { nextAt = Date.now(); setStatus('disconnecting', 'Turning off at the Team Lead\'s next idle moment'); }
-  }
-  function data(tabId, proc, d) {
-    if (!term || proc !== termFor) return;
-    const lead = getLead(); if (!lead || lead.id !== tabId) return;
-    term.write(d);
-  }
-  function resize(tabId, cols, rows) {
-    const lead = getLead();
-    if (term && lead && lead.id === tabId) { try { term.resize(cols, rows); } catch {} }
+    if (p.on) { nextAt = Date.now() + FLAG_WAIT_MS; setStatus('connecting', `Starting ${who} with Remote Control on`); }
+    else if (p.owed) { nextAt = Date.now(); setStatus('disconnecting', `Turning off at ${who}'s next idle moment`); }
   }
   function exited(tab) {
-    if (!tab || tab.role !== 'lead') return;
+    if (!tab || !isMine(tab)) return;
     pending = null;
   }
-  // the manager typed into the lead: held while HQ is in the middle of typing there
+  // the role moved to another tab (or to none): start over with the tab it is on now
+  function rebind() {
+    pending = null; tries = 0; failNote = ''; nextAt = Date.now();
+    const tab = getTab(), p = P();
+    if (tab) longScrollback(tab);
+    if (p.on) {
+      setStatus('connecting', tab ? `Connecting at ${who}'s next idle moment` : `There is no ${who.replace(/^the /, '')} tab`);
+      if (tab && !R(tab.id).proc) startTab();
+    } else if (!p.owed) setStatus('off');
+  }
+  // the manager typed into the tab: held while HQ is in the middle of typing there
   function hold(tabId, d) {
-    const lead = getLead();
-    if (!lead || lead.id !== tabId) return false;
+    if (!isBusy(tabId)) return false;
     const r = R(tabId);
-    // focus and mouse reports from the terminal are not typing
-    if (!/^\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3})$/.test(d)) r.lastManagerInput = Date.now();
-    if (!busy) return false;
     r.rcHeld = (r.rcHeld || '') + d;
     return true;
   }
-  const isBusy = (tabId) => { const lead = getLead(); return busy && !!lead && lead.id === tabId; };
+  const isBusy = (tabId) => busy && !!runTab && (tabId === undefined || runTab.id === tabId);
 
   function set(on) {
     const p = P();
@@ -140,18 +150,18 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     if (on === p.on) return;
     // turning off: a disconnect is owed until Claude confirms it (or its hint says it is not connected). Also when the
     // lead is not running now: a lead that was connected when it stopped reconnects by itself on resume.
-    const lead = getLead(); const r = lead && R(lead.id);
+    const lead = getTab(); const r = lead && R(lead.id);
     setPersist({ on, owed: !on });
-    log('remote control: switch', on ? 'on' : 'off');
+    log(logName + ': switch', on ? 'on' : 'off');
     tries = 0; failNote = ''; pending = null; nextAt = Date.now();
     if (on) {
-      if (!lead || !r || !r.proc) { setStatus('connecting', 'Starting the Team Lead'); startLead(); }
-      else if (status !== 'active') setStatus('connecting', 'Connecting at the Team Lead\'s next idle moment');
-    } else if (P().owed) setStatus('disconnecting', 'Turning off at the Team Lead\'s next idle moment');
+      if (!lead || !r || !r.proc) { setStatus('connecting', `Starting ${who}`); startTab(); }
+      else if (status !== 'active') setStatus('connecting', `Connecting at ${who}'s next idle moment`);
+    } else if (P().owed) setStatus('disconnecting', `Turning off at ${who}'s next idle moment`);
     else setStatus('off');
     tick();
   }
-  // once, at HQ start (after the renderer reported a terminal size): the lead must run to be reachable or to be
+  // once, at HQ start (after the renderer reported a terminal size): the tab must run to be reachable or to be
   // disconnected, even when another tab is shown
   let kicked = false;
   function kick() {
@@ -159,8 +169,8 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     kicked = true;
     const p = P();
     if (!p.on && !p.owed) return;
-    const lead = getLead();
-    if (!lead || !R(lead.id).proc) startLead();
+    const lead = getTab();
+    if (!lead || !R(lead.id).proc) startTab();
   }
 
   // ------------------------------------------------------------ the loop
@@ -177,17 +187,18 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     return ok && Date.now() - screenIdleSince >= STEADY_MS;
   }
   function idleProblem(r) {
-    if (!r.proc || !r.ready) return 'the Team Lead is starting';
+    if (!r.proc || !r.ready) return `${who} is starting`;
+    if (r.rcTyping) return 'HQ is typing there';
     const steady = screenIdle();
-    if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? 'the Team Lead is waiting for an approval' : 'the Team Lead is busy';
-    if ((r.queue && r.queue.length) || Date.now() < (r.typingUntil || 0)) return 'a message is waiting to be typed into the Team Lead';
-    if (Date.now() - (r.lastManagerInput || 0) < QUIET_MS) return 'you are typing in the Team Lead tab';
-    if (inputText() === null) return 'the Team Lead\'s input box is not showing (a menu or prompt is open)';
+    if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? `${who} is waiting for an approval` : `${who} is busy`;
+    if ((r.queue && r.queue.length) || Date.now() < (r.typingUntil || 0)) return `a message is waiting to be typed into ${who}`;
+    if (Date.now() - (r.lastManagerInput || 0) < QUIET_MS) return `you are typing in ${who}'s tab`;
+    if (inputText() === null) return `${who}'s input box is not showing (a menu or prompt is open)`;
     return '';
   }
   function tryFailed(why) {
     tries++; failNote = why;
-    log('remote control: try', tries, 'failed -', why);
+    log(logName + ': try', tries, 'failed -', why);
     if (tries >= MAX_TRIES) {
       nextAt = Infinity;
       setStatus('failed', `${why} (after ${tries} tries). Turn the switch off and on to try again.`);
@@ -200,25 +211,25 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
   function tick() {
     if (busy) return;
     const p = P();
-    const lead = getLead();
+    const lead = getTab();
     if (!p.on && !p.owed) { pending = null; if (status !== 'off') setStatus('off'); return; }
-    if (!lead) { setStatus(p.on ? 'connecting' : 'disconnecting', p.on ? 'There is no Team Lead tab' : 'Turning off when the Team Lead is reopened'); return; }
+    if (!lead) { setStatus(p.on ? 'connecting' : 'disconnecting', p.on ? `There is no ${who.replace(/^the /, '')} tab` : `Turning off when ${who} is reopened`); return; }
     const r = R(lead.id);
     if (pending && pending.kind !== (p.on ? 'enable' : 'disable')) pending = null; // the switch flipped meanwhile
-    if (!r.proc || r.proc !== termFor) {
-      if (p.on) setStatus('connecting', 'Waiting for the Team Lead to start (press Enter in its tab if it exited)');
-      else setStatus('disconnecting', 'Turning off when the Team Lead next starts');
+    if (!r.proc || !r.screen) {
+      if (p.on) setStatus('connecting', `Waiting for ${who} to start (press Enter in its tab if it exited)`);
+      else setStatus('disconnecting', `Turning off when ${who} next starts`);
       return;
     }
     if (p.on) {
-      if (status !== 'active' && (count(ACTIVE_RE) > (pending ? pending.base : 0) || headerActive())) {
+      if (status !== 'active' && (pending ? count(ACTIVE_RE) > pending.base || headerActive() : saysActive() || headerActive())) {
         pending = null; tries = 0; discBase = count(DISC_RE); setStatus('active'); return;
       }
       if (status === 'active') {
         // disconnected by hand in the Team Lead tab: the switch is still on, so connect again at the next idle moment
         const dc = count(DISC_RE);
         if (dc < discBase) discBase = dc; // scrollback trimmed or cleared
-        if (dc > discBase) { tries = 0; nextAt = Date.now() + 5000; setStatus('connecting', 'Remote Control was disconnected in the Team Lead tab; reconnecting when it is idle'); }
+        if (dc > discBase) { tries = 0; nextAt = Date.now() + 5000; setStatus('connecting', `Remote Control was disconnected in ${who}'s tab; reconnecting when it is idle`); }
         return;
       }
       if (pending) { if (Date.now() < pending.until) return; pending = null; tryFailed('Claude did not confirm the connection'); return; }
@@ -234,7 +245,7 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
   }
 
   async function run(lead, r, kind) {
-    busy = true; r.rcTyping = true; // main's canType() holds HQ's own typed messages meanwhile
+    busy = true; runTab = lead; r.rcTyping = true; // main's canType() holds HQ's own typed messages meanwhile
     const proc = r.proc;
     const write = (s) => { if (r.proc === proc) proc.write(s); };
     const erase = () => write('\x7f'.repeat(CMD.length));
@@ -246,9 +257,9 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
       const typed = inputText();
       if (!h || h === 'none' || typed !== CMD) {
         erase(); // takes back exactly what HQ typed: a draft the manager left in the box stays as it was
-        outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: 'the Team Lead\'s input box has unsent text' }
+        outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: `${who}'s input box has unsent text` }
           : h === 'none' && kind === 'disable' ? { off: true } // no Remote Control here: nothing to disconnect
-          : h === 'none' ? { fail: 'Remote Control is not available in the Team Lead\'s Claude Code (it needs a claude.ai subscription login, and no setting or variable that turns it off)' }
+          : h === 'none' ? { fail: `Remote Control is not available in ${who}'s Claude Code (it needs a claude.ai subscription login, and no setting or variable that turns it off)` }
           : { fail: 'could not read Claude\'s hint for /remote-control' };
         return;
       }
@@ -268,7 +279,11 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
       const base = count(DISC_RE);
       write('\r');
       let pn = await waitFor(panel, 3000);
-      if (!pn) { outcome = { fail: 'the Remote Control panel did not open' }; return; }
+      if (!pn) {
+        // a panel worded in a new way: close it, so the tab is not left at a menu
+        if (inputText() === null && screenRows().some((l) => /Disconnect this session/i.test(l))) write('\x1b');
+        outcome = { fail: 'the Remote Control panel did not open, or looks different now' }; return;
+      }
       for (let i = 0; i < 4 && !pn.onDisconnect; i++) { write('\x1b[A'); await sleep(250); pn = await waitFor(panel, 1000); if (!pn) break; }
       if (!pn || !pn.onDisconnect) { if (pn) write('\x1b'); outcome = { fail: 'could not select "Disconnect this session"' }; return; }
       write('\r');
@@ -277,28 +292,30 @@ function createRemote({ log, getLead, R, getPersist, setPersist, onChange, start
     } catch (e) {
       outcome = { fail: 'error: ' + (e && e.message) };
     } finally {
-      busy = false; r.rcTyping = false;
+      busy = false; runTab = null; r.rcTyping = false;
       // give back what the manager typed meanwhile, then any held messages
       if (r.rcHeld) { const d = r.rcHeld; r.rcHeld = ''; if (r.proc === proc) proc.write(d); }
-      if (outcome) {
+      const now = getTab();
+      if (!now || now.id !== lead.id) pending = null; // the role moved meanwhile: this says nothing about the tab it is on now
+      else if (outcome) {
         if (outcome.active) { tries = 0; discBase = count(DISC_RE); setStatus('active', ''); }
         else if (outcome.off) { setPersist({ on: P().on, owed: false }); setStatus(P().on ? status : 'off'); }
         else if (outcome.wait) { nextAt = Date.now() + 15_000; setStatus(kind === 'enable' ? 'connecting' : 'disconnecting', 'Waiting: ' + outcome.wait); }
-        else if (outcome.typed) { log('remote control: typed /remote-control', outcome.typed === 'enable' ? '(connect)' : '(disconnect)'); setStatus(kind === 'enable' ? 'connecting' : 'disconnecting', kind === 'enable' ? 'Connecting…' : 'Disconnecting…'); }
+        else if (outcome.typed) { log(logName + ': typed /remote-control', outcome.typed === 'enable' ? '(connect)' : '(disconnect)'); setStatus(kind === 'enable' ? 'connecting' : 'disconnecting', kind === 'enable' ? 'Connecting…' : 'Disconnecting…'); }
         else if (outcome.fail) tryFailed(outcome.fail);
       }
-      setTimeout(() => flush(getLead()), 500);
+      setTimeout(() => flush(lead), 500);
     }
   }
 
   function start() { if (!timer) { timer = setInterval(tick, 1000); if (timer.unref) timer.unref(); } }
-  function stop() { clearInterval(timer); timer = null; try { if (term) term.dispose(); } catch {} term = null; }
+  function stop() { clearInterval(timer); timer = null; }
   function snapshot() { const p = P(); return { on: p.on, owed: p.owed, status, detail, since }; }
 
   // for the dev control file: what HQ reads on the lead's screen
   const debugScreen = () => ({ rows: screenRows(), input: inputText(), hint: hint(), panel: panel(), header: headerActive(), active: count(ACTIVE_RE), disc: count(DISC_RE) });
 
-  return { args, spawned, data, resize, exited, hold, isBusy, set, kick, start, stop, snapshot, tick, debugScreen };
+  return { args, spawned, rebind, exited, hold, isBusy, set, kick, start, stop, snapshot, tick, debugScreen };
 }
 
 module.exports = { createRemote };

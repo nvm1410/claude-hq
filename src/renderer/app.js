@@ -769,37 +769,49 @@ function updateInfo() {
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
 
-// the Remote switch (top bar): Remote Control on the Team Lead. Main keeps it on across restarts and connects again
-// every time the lead starts; the state and its details are in the tooltip.
-const RC_TEXT = {
-  off: 'Remote Control: off\nClick to keep the Team Lead reachable from the Claude app (Code tab) and claude.ai/code while Claude HQ is open.',
-  connecting: 'Remote Control: connecting…',
-  active: 'Remote Control: active\nChat with the Team Lead from the Claude app (Code tab) or claude.ai/code. Click twice to turn off.',
-  disconnecting: 'Remote Control: turning off…',
-  failed: 'Remote Control: failed',
-};
+// the Remote switches (top bar): Remote Control on the Team Lead and on the Assistant (only while a tab has that role),
+// each on its own. Main keeps them on across restarts and connects again every time that session starts; the state and
+// its details are in the tooltip.
+const RC = [
+  { id: 'rcSwitch', which: 'lead', key: 'remote', who: 'the Team Lead' },
+  { id: 'rcAssistant', which: 'assistant', key: 'remoteAssistant', who: 'the Assistant' },
+];
+const rcText = (st, who) => ({
+  off: `Remote Control on ${who}: off\nClick to keep ${who} reachable from the Claude app (Code tab) and claude.ai/code while Claude HQ is open.`,
+  connecting: `Remote Control on ${who}: connecting…`,
+  active: `Remote Control on ${who}: active\nChat with ${who} from the Claude app (Code tab) or claude.ai/code. Click twice to turn off.`,
+  disconnecting: `Remote Control on ${who}: turning off…`,
+  failed: `Remote Control on ${who}: failed`,
+})[st];
 function renderRemote() {
-  const b = $('#rcSwitch'); if (!b) return;
-  const rc = S.remote || { on: false, status: 'off' };
-  const st = RC_TEXT[rc.status] ? rc.status : 'off';
-  b.dataset.state = st;
-  b.classList.toggle('on', !!rc.on);
-  b.setAttribute('aria-pressed', rc.on ? 'true' : 'false');
-  const at = rc.since ? new Date(rc.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  b.title = RC_TEXT[st] + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick twice to turn off.' : '');
-  // after a first press while on, main waits 4 s for a second one before it turns Remote Control off
-  const armed = !!(rc.on && rc.armed);
-  b.classList.toggle('arm', armed);
-  b.querySelector('.lbl').textContent = armed ? 'Click again to turn off' : 'Remote';
-  if (armed) b.title = 'Click again within 4 s to turn Remote Control off.\n' + b.title;
-  b.setAttribute('aria-label', armed ? 'Remote: click again to turn off' : 'Remote');
+  const asst = S.tabs.some((t) => t.role === 'assistant');
+  const tight = $('#tabbar').clientWidth < 900; // a narrow bar: room for the tabs first, ★ and ◆ as on their tabs
+  $('#rcs').classList.toggle('tight', tight);
+  $('#rcs .cap').classList.toggle('hidden', !asst);
+  $('#rcAssistant').classList.toggle('hidden', !asst);
+  for (const x of RC) {
+    const b = $('#' + x.id), rc = S[x.key] || { on: false, status: 'off' };
+    const st = rcText(rc.status, '') ? rc.status : 'off';
+    b.dataset.state = st;
+    b.classList.toggle('on', !!rc.on);
+    b.setAttribute('aria-pressed', rc.on ? 'true' : 'false');
+    const at = rc.since ? new Date(rc.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    b.title = rcText(st, x.who) + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick twice to turn off.' : '');
+    // after a first press while on, main waits 4 s for a second one before it turns Remote Control off
+    const armed = !!(rc.on && rc.armed);
+    b.classList.toggle('arm', armed);
+    b.querySelector('.lbl').textContent = armed ? 'Click again to turn off' : x.which === 'assistant' ? (tight ? '◆' : 'Assistant') : asst ? (tight ? '★' : 'Lead') : 'Remote';
+    if (armed) b.title = 'Click again within 4 s to turn Remote Control off.\n' + b.title;
+    b.setAttribute('aria-label', `Remote Control on ${x.who}` + (armed ? ': click again to turn off' : ''));
+  }
 }
+new ResizeObserver(() => { if (S) renderRemote(); }).observe($('#tabbar'));
 // Main decides what a press does (OFF needs a second press) and logs where it came from. A click never leaves the
 // keyboard focus on the switch, so a stray Space or Enter later can't press it; a press by keyboard (Tab to it, then
 // Space or Enter) keeps the focus there. Keyboard and UI Automation presses both arrive as a click with detail 0 and
 // no pointer type: the keydown just before tells them apart.
-{
-  const b = $('#rcSwitch');
+for (const { id, which } of RC) {
+  const b = $('#' + id);
   let key = null; // the last Space / Enter keydown on the switch
   let down = null; // the last pointerdown / mousedown on it
   b.addEventListener('pointerdown', (e) => { down = { ev: 'pointerdown', type: e.pointerType, at: Date.now() }; });
@@ -813,7 +825,7 @@ function renderRemote() {
     const d = down && Date.now() - down.at < 1500 ? down : null; down = null;
     const pointerType = e.pointerType || '';
     const how = k ? 'keyboard' : (pointerType || e.detail > 0) ? 'pointer' : 'programmatic';
-    hq.remotePress({ how, pointerType, detail: e.detail, isTrusted: e.isTrusted, key: k ? k.key : '', repeat: !!(k && k.repeat), down: d ? (d.ev + (d.type ? ':' + d.type : '')) : 'none',
+    hq.remotePress(which, { how, pointerType, detail: e.detail, isTrusted: e.isTrusted, key: k ? k.key : '', repeat: !!(k && k.repeat), down: d ? (d.ev + (d.type ? ':' + d.type : '')) : 'none',
       x: Math.round(e.screenX), y: Math.round(e.screenY), px: Math.round(e.clientX), py: Math.round(e.clientY), hasFocus: document.hasFocus(), visible: document.visibilityState });
     if (how !== 'keyboard') b.blur();
   });

@@ -405,10 +405,18 @@ it reaches 80 %. Amber from 80 %, red from 95 %. A narrow top bar drops the rese
   state (`"at":-N` = N ms ago; `error`, `reading`, `lastTry` too), `{"fake":null}` goes back to the real one,
   `{"refresh":true}` reads now. `HQ_DEV_NO_USAGE=1` turns the reads off in a dev instance.
 
-## Remote Control for the Team Lead (since 0.9.0)
+## Remote Control for the Team Lead (since 0.9.0) and the Assistant (since 0.14.0)
+
+**The Assistant has its own**: while a tab has the Assistant role, the top bar shows two switches, *Remote: Lead* and
+*Remote: Assistant* (★ and ◆ in a narrow window). It works exactly like the Team Lead's below (its own state, two clicks
+to turn off, starts by itself after HQ starts), except that it is **on until you turn it off**. In the Claude app it is
+called **Claude HQ - Assistant** (a session made the Assistant while it runs keeps its tab's name there until its Claude
+next starts). Turning one switch on or off never touches the other. When the role is removed or moves to another tab, the
+old tab's Remote Control is turned off at its next idle moment (also after a restart of HQ). `hq.log` marks its lines
+`remote control (Assistant):`. Everything below says "the lead"; it is the same for the Assistant.
 
 The **Remote** switch at the right end of the top bar (next to the tabs) keeps Claude Code's
-[Remote Control](https://code.claude.com/docs/en/remote-control) on for the **Team Lead only**, while Claude HQ is
+[Remote Control](https://code.claude.com/docs/en/remote-control) on for the **Team Lead**, while Claude HQ is
 open, so you can chat with the lead from the Claude app on your phone (Code tab) or from claude.ai/code. Worker tabs
 never get it. The switch is remembered across restarts. Its colour shows the state: grey **off**, amber
 **connecting** (or turning off), green **active**, red **failed**; the tooltip says why (e.g. *Waiting: the Team Lead
@@ -479,6 +487,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.14.0** Remote Control for the Assistant, with its own switch next to the Team Lead's. Turning Remote Control off
+  works again with Claude Code 2.1.346, which words its panel differently (HQ left that panel open before).
 - **0.13.1** The Assistant: a session that works for you directly (tab menu), pinned under the Team Lead, with access to
   your open note.
 - **0.13.0** The window's X hides HQ to a tray icon instead of quitting; quitting is in the tray menu and the ☰ menu,
@@ -490,6 +500,7 @@ active one start when you first click them.
 |---|---|
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
 | The Assistant role, who may add to notes | `src/roles.js` |
+| Remote Control for the Team Lead and the Assistant | `src/remotes.js` (which tabs), `src/remote.js` (one tab), `src/remote-switch.js` (presses: two clicks to turn off, the wake guard, where each came from); read on the tab's headless screen (`src/screen.js`) |
 | The X hides to the tray, quitting asks first | `src/closing.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
@@ -498,8 +509,6 @@ active one start when you first click them.
 | Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
 | Plan usage meter: parsing Claude Code's `get_usage` answer and what the bar shows (main and page) | `src/usage.js` |
 | Plan usage meter: asking a short-lived `claude -p` for it over stream-json | `src/usage-read.js` |
-| Remote switch: Remote Control on the Team Lead, read on a headless copy of its screen (`@xterm/headless`) | `src/remote.js` |
-| Remote switch presses: two clicks to turn off, the wake guard, where each press came from | `src/remote-switch.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |
 | Reading other sessions' transcripts (`~/.claude/projects/*/<id>.jsonl`) | `src/transcripts.js` |
 | UI: activity bar and side panel layout, tree, tabs, xterm.js terminals, board, notes editor (`editor.js`), Notes (`notes.js`), Playbook (`playbook.js`), Running (`running.js`), Keys (`keys.js`) | `src/renderer/` |

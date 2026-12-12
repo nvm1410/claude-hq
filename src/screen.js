@@ -21,7 +21,7 @@ function createScreen(cols, rows) {
   const snap = (opt) => IB.snapOf(term, opt);
   // wait until everything written so far is parsed (xterm parses asynchronously)
   const settle = () => new Promise((res) => term.write('', res));
-  return { write, resize, dispose, rows: rowsNow, snap, settle, busyParsing: () => pending > 0 };
+  return { term, write, resize, dispose, rows: rowsNow, snap, settle, busyParsing: () => pending > 0 };
 }
 
 module.exports = { createScreen, inputBox: IB.inputBox, inputText: IB.inputText, working: IB.working,

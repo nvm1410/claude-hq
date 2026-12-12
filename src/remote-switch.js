@@ -24,7 +24,8 @@ const WAKE_EVENTS = new Set(['resume', 'unlock-screen', 'clock-gap', 'user-did-b
 const s1 = (ms) => (ms / 1000).toFixed(1);
 const clip = (v, n = 16) => String(v == null ? '' : v).replace(/[^\w .:+-]/g, '').slice(0, n);
 
-function createSwitch({ log, getOn, setOn, onChange, now = Date.now, lockedNow = () => false, idleNow = () => null, timer = setTimeout }) {
+// name: how this switch is called in hq.log; main: false for a second switch, so power events are logged once
+function createSwitch({ log, getOn, setOn, onChange, name: logName = 'remote switch', main = true, now = Date.now, lockedNow = () => false, idleNow = () => null, timer = setTimeout }) {
   let armed = null;          // { at, until } after a first press while on
   let lastPower = null;      // { name, at }
   let lastTick = 0;          // the sampler's last run
@@ -35,8 +36,8 @@ function createSwitch({ log, getOn, setOn, onChange, now = Date.now, lockedNow =
     lastPower = { name, at: now() };
     if (name === 'lock-screen') locked = true;
     if (name === 'unlock-screen') locked = false;
-    log('power:', name + (extra ? ' ' + extra : ''));
-    if (armed) { armed = null; log('remote switch: confirmation dropped by', name); onChange(); }
+    if (main) log('power:', name + (extra ? ' ' + extra : ''));
+    if (armed) { armed = null; log(logName + ': confirmation dropped by', name); onChange(); }
   }
   function checkGap(t) {
     if (lastTick && t - lastTick > GAP_MS) power('clock-gap', `(no tick for ${Math.round((t - lastTick) / 1000)} s: the PC slept or HQ was frozen)`);
@@ -46,7 +47,7 @@ function createSwitch({ log, getOn, setOn, onChange, now = Date.now, lockedNow =
   function sample(idleS) {
     const t = now();
     checkGap(t);
-    if (idle.s >= IDLE_LOG_S && idleS < idle.s) log('power: input again after', idle.s, 's without input');
+    if (main && idle.s >= IDLE_LOG_S && idleS < idle.s) log('power: input again after', idle.s, 's without input');
     idle = { s: idleS, at: t };
   }
 
@@ -83,9 +84,9 @@ function createSwitch({ log, getOn, setOn, onChange, now = Date.now, lockedNow =
       armed = { at: t, until: t + CONFIRM_MS };
       res = `asks to confirm (click again within ${CONFIRM_MS / 1000} s to turn off)`;
       const mine = armed;
-      timer(() => { if (armed === mine) { armed = null; log('remote switch: not confirmed, stays on'); onChange(); } }, CONFIRM_MS + 50);
+      timer(() => { if (armed === mine) { armed = null; log(logName + ': not confirmed, stays on'); onChange(); } }, CONFIRM_MS + 50);
     }
-    log('remote switch: press', ctx, '->', res);
+    log(logName + ': press', ctx, '->', res);
     if (act !== null) setOn(act);
     onChange();
     return res;

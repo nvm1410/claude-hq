@@ -115,19 +115,26 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #usagePop .ureset { color: var(--dim); font-size: 11.5px; }
 #usagePop .unote { color: var(--dim); margin-top: 4px; }
 #usagePop .usrc { color: var(--faint); margin-top: 8px; padding-top: 7px; border-top: 1px solid #353b44; font-size: 11px; }
-/* the Remote switch at the right end of the top bar: Remote Control on the Team Lead (off / connecting / active / failed) */
-#rcSwitch { flex: none; display: flex; align-items: center; gap: 7px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: transparent; padding: 0 12px; color: var(--dim); white-space: nowrap; }
-#rcSwitch:hover { background: #1e2227; color: var(--text); }
-#rcSwitch:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-#rcSwitch .trk { position: relative; width: 26px; height: 14px; border-radius: 7px; background: #3a4049; transition: background .15s; flex: none; }
-#rcSwitch .knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #c9ced5; transition: left .15s; }
-#rcSwitch.on { color: var(--text); }
-#rcSwitch.on .knob { left: 14px; }
-#rcSwitch[data-state="active"] .trk { background: var(--done); }
-#rcSwitch[data-state="connecting"] .trk, #rcSwitch[data-state="disconnecting"] .trk { background: var(--need); animation: pulse 1.4s infinite; }
-#rcSwitch[data-state="failed"] .trk { background: var(--bad); }
-#rcSwitch.arm, #rcSwitch.arm:hover { color: var(--need); }
-#rcSwitch.arm .trk { background: var(--need); animation: none; }
+/* the Remote switches at the right end of the top bar: Remote Control on the Team Lead and, when there is one, on the
+   Assistant (off / connecting / active / failed) */
+#rcs { flex: none; display: flex; align-items: stretch; border-left: 1px solid var(--line); }
+#rcs .cap { align-self: center; padding-left: 12px; color: var(--dim); }
+#rcs .cap.hidden { display: none; }
+#rcs .rcsw.hidden { display: none; }
+#rcs.tight .cap { display: none; }
+#rcs .cap:not(.hidden) ~ .rcsw { padding: 0 8px; }
+#rcs .rcsw { flex: none; display: flex; align-items: center; gap: 7px; border: 0; border-radius: 0; background: transparent; padding: 0 12px; color: var(--dim); white-space: nowrap; }
+#rcs .rcsw:hover { background: #1e2227; color: var(--text); }
+#rcs .rcsw:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#rcs .rcsw .trk { position: relative; width: 26px; height: 14px; border-radius: 7px; background: #3a4049; transition: background .15s; flex: none; }
+#rcs .rcsw .knob { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #c9ced5; transition: left .15s; }
+#rcs .rcsw.on { color: var(--text); }
+#rcs .rcsw.on .knob { left: 14px; }
+#rcs .rcsw[data-state="active"] .trk { background: var(--done); }
+#rcs .rcsw[data-state="connecting"] .trk, #rcs .rcsw[data-state="disconnecting"] .trk { background: var(--need); animation: pulse 1.4s infinite; }
+#rcs .rcsw[data-state="failed"] .trk { background: var(--bad); }
+#rcs .rcsw.arm, #rcs .rcsw.arm:hover { color: var(--need); }
+#rcs .rcsw.arm .trk { background: var(--need); animation: none; }
 .tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
 .tab:hover { background: #1e2227; color: var(--text); }
 .tab.active { background: var(--bg); color: var(--text); }

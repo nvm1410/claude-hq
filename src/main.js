@@ -19,7 +19,7 @@ const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
-const { createRemote } = require('./remote');
+const { createRemotes } = require('./remotes');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -204,7 +204,8 @@ function publicState() {
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
-    remote: { ...remote.snapshot(), armed: rcSwitch.isArmed() },
+    remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
+    remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
@@ -242,25 +243,22 @@ const phone = createPhone({
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
 });
-// the top bar's "Remote" switch: Claude Code's Remote Control on the Team Lead only (src/remote.js)
-const remote = createRemote({
-  log, R, dev: DEV,
-  getLead: () => leadTab(),
-  getPersist: () => state.remoteControl,
-  setPersist: (v) => { state.remoteControl = v; save(); },
-  onChange: () => push(),
-  startLead: () => { const t = leadTab(); if (t) startPty(t); },
-  flush: (t) => { if (t) flushQueue(t); },
+// the top bar's "Remote" switches: Claude Code's Remote Control on the Team Lead and on the Assistant, each its own
+// (src/remotes.js, src/remote.js)
+const remotes = createRemotes({
+  log, R, dev: DEV, save: () => save(), changed: () => changed(), push: () => push(),
+  getState: () => state, startPty: (t) => startPty(t), flush: (t) => flushQueue(t),
 });
-// presses on that switch: OFF needs a confirming second press, every press is logged with its source (src/remote-switch.js)
-const rcSwitch = createSwitch({
-  log,
+// presses on those switches: OFF needs a confirming second press, every press is logged with its source (src/remote-switch.js)
+const switchFor = (remote, o) => createSwitch({
+  log, ...o,
   getOn: () => remote.snapshot().on,
   setOn: (on) => remote.set(on),
   onChange: () => push(),
   lockedNow: () => { try { return powerMonitor.getSystemIdleState(1) === 'locked'; } catch { return false; } },
   idleNow: () => powerMonitor.getSystemIdleTime(),
 });
+const rcSwitch = switchFor(remotes.lead), rcSwitchA = switchFor(remotes.assistant, { name: 'remote switch (Assistant)', main: false });
 
 let pushTimer = null;
 function push() {
@@ -493,7 +491,7 @@ function startPty(tab, cols, rows) {
   const args = [...CLAUDE.pre];
   if (hasTranscript) args.push('--resume', tab.sessionId);
   else args.push('--session-id', tab.sessionId, '--name', tab.name);
-  args.push(...remote.args(tab)); // the Team Lead with the Remote switch on: `--remote-control <name>` (name always given)
+  args.push(...remotes.args(tab)); // the Team Lead or the Assistant with its Remote switch on: `--remote-control <name>` (name always given)
   const run = runConfig(tab); // the same choice at every start, so a resume keeps it
   if (run.model) args.push('--model', run.model);
   if (run.effort) args.push('--effort', run.effort);
@@ -532,7 +530,7 @@ function startPty(tab, cols, rows) {
   r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false;
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
-  remote.spawned(tab, proc, cols, rows);
+  remotes.spawned(tab);
   setLive(tab, 'starting');
   if (tab.initialTask) { delete tab.initialTask; save(); }
   proc.onData(d => {
@@ -541,13 +539,12 @@ function startPty(tab, cols, rows) {
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
     if (r.screen) r.screen.write(d);
     colourCheck(tab, d);
-    remote.data(tab.id, proc, d);
     emit(tab.id, d);
   });
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
     r.proc = null;
-    remote.exited(tab);
+    remotes.exited(tab);
     // `--resume` that fails straight away without ever reaching Claude's prompt ("No conversation found", exit 1):
     // never leave a dead terminal, start a fresh conversation in the same tab instead (once). A worker only does this
     // when Claude said the conversation is gone (other early failures keep the old id, so Enter retries the resume);
@@ -1489,7 +1486,7 @@ ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
   const t = tabById(tabId); if (!t) return;
   if (cols > 10 && rows > 3) lastSize = { cols, rows }; else cols = rows = undefined;
   startPty(t, cols, rows);
-  remote.kick(); // Remote switch on (or a disconnect still owed): the lead runs even when another tab is shown
+  remotes.kick(); // Remote switch on (or a disconnect still owed): the lead / the Assistant runs even when another tab is shown
 });
 ipcMain.on('pty:input', (_e, tabId, data) => managerInput(tabId, data));
 // what the manager types into a terminal (also the dev control file's "input", which goes the same way)
@@ -1498,7 +1495,7 @@ function managerInput(tabId, data) {
   const r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
   if (!/^\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3})$/.test(data)) r.lastManagerInput = Date.now(); // focus / mouse reports are not typing
-  if (remote.hold(tabId, data)) return; // HQ is typing /remote-control into the lead: given back right after
+  if (remotes.hold(tabId, data)) return; // HQ is typing /remote-control into the tab: given back right after
   r.proc.write(data);
   // the manager answering an approval prompt: leave the amber state right away
   // A dialog can stay open after that key (the next step of a question, a multi-select, a "tell Claude" field) and
@@ -1509,10 +1506,10 @@ ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (!(cols > 10 && rows > 3) || !tabById(tabId)) return; // a hidden or collapsed terminal reports nonsense: ignore it
   lastSize = { cols, rows };
   const r = R(tabId);
-  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} remote.resize(tabId, cols, rows); if (r.screen) r.screen.resize(cols, rows); }
+  if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} if (r.screen) r.screen.resize(cols, rows); }
   r.cols = cols; r.rows = rows;
 });
-ipcMain.on('remote:press', (_e, info) => rcSwitch.press(info && typeof info === 'object' ? info : {}));
+ipcMain.on('remote:press', (_e, which, info) => (which === 'assistant' ? rcSwitchA : rcSwitch).press(info && typeof info === 'object' ? info : {}));
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
   state.activeTabId = t.id; changed();
@@ -1527,9 +1524,11 @@ ipcMain.on('tab:rename', (_e, id, name) => { const t = tabById(id); const n = cl
 // "Make this the Assistant" / "Stop being the Assistant" (tab menu, src/roles.js)
 ipcMain.on('tab:assistant', (_e, id, on) => setAssistant(id, on));
 function setAssistant(id, on) {
+  const before = state.tabs.find((t) => t.role === 'assistant') || null;
   const r = roles.setAssistant(state, id, on);
   if (!r) return;
   log('assistant:', r.now ? 'now ' + r.now : 'none', r.before ? '(was ' + r.before + ')' : '');
+  remotes.assistantMoved(before); // its Remote Control goes with the role: off for the old tab
   changed();
 }
 ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
@@ -2050,8 +2049,9 @@ function devControl() {
       fs.writeFileSync(path.join(DATA, 'tool-out.txt'), String(out));
     }
     if (c.type === 'reopen') { const x = (state.closedWorkers || []).find(w => w.tab.name === c.name || w.tab.id === c.name); if (x) reopenWorker(x.tab.id); }
-    if (c.type === 'rcscreen') fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...remote.snapshot(), screen: remote.debugScreen() }, null, 1));
-    if (c.type === 'power' && c.name) rcSwitch.power(String(c.name)); // a fake power event, for the Remote switch's guard
+    // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the two Remote switches (default: the lead's)
+    if (c.type === 'rcscreen') { const x = c.who === 'assistant' ? remotes.assistant : remotes.lead; fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), former: remotes.formerCount(), screen: x.debugScreen() }, null, 1)); }
+    if (c.type === 'power' && c.name) for (const s of [rcSwitch, rcSwitchA]) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
     if (c.type === 'quit') app.quit();
     if (c.type === 'assistant') { const t = findTab(c.tab); if (t) setAssistant(t.id, c.on !== false); } // the tab menu's item
     if (c.type === 'close' && win) win.close(); // what the X does
@@ -2109,9 +2109,9 @@ function devControl() {
 // a tick that comes far too late means HQ was frozen).
 function watchPower() {
   for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
-    powerMonitor.on(ev, () => rcSwitch.power(ev));
+    powerMonitor.on(ev, () => { rcSwitch.power(ev); rcSwitchA.power(ev); });
   }
-  const t = setInterval(() => { try { rcSwitch.sample(powerMonitor.getSystemIdleTime()); } catch {} }, 1000);
+  const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); rcSwitch.sample(s); rcSwitchA.sample(s); } catch {} }, 1000);
   if (t.unref) t.unref();
 }
 
@@ -2137,7 +2137,7 @@ app.whenReady().then(() => {
     devControl();
     watchRecordings();
     phone.start();
-    remote.start();
+    remotes.start();
     watchPower();
     resumeAfterRestart();
     startUsage();
@@ -2158,7 +2158,7 @@ app.on('before-quit', (e) => {
   log('quitting: saving');
   for (const id of rt.keys()) killPty(id);
   phone.stop();
-  remote.stop();
+  remotes.stop();
   clipHelper.stop();
   saveAll();
   if (tray) { tray.destroy(); tray = null; }
