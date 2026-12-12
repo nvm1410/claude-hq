@@ -29,6 +29,7 @@ const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
 const { createTyping, quietIdle, pending } = require('./typing');
 const { createScreen, atEmptyPrompt, inputText, working, looksLikeMessage } = require('./screen');
 const restartNote = require('./restart-note');
+const leadReport = require('./lead-report');
 const closing = require('./closing');
 const roles = require('./roles');
 const { wideFolder } = require('./wide-folder');
@@ -998,6 +999,7 @@ function boardUpdate(tab, a) {
   changed();
   if (card.status === 'done') tickNotes(tab, card.updatedAt);
   if (card.status === 'needs_input' || card.status === 'blocked') notify(`${tab.name}: ${card.status === 'blocked' ? 'blocked' : 'needs you'}`, card.needs || card.headline, tab.id);
+  reportToLead(tab, leadReport.needsNote);
 }
 
 // A task line sent to this session (with a → chip, from a version that had the per-line ▶) ticks itself when the session's card turns done.
@@ -1018,20 +1020,16 @@ function pendingLessonsNote() {
   return ` ${p.length} proposed lesson${p.length > 1 ? 's' : ''} waiting (${ids}): read them with lessons_pending and decide with lessons_decide.`;
 }
 
-// When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once,
-// so it never has to poll or sleep.
-function reportToLead(tab) {
-  // the Assistant works for the manager directly, also when the lead opened it
-  if (tab.role === 'lead' || tab.role === 'assistant' || !tab.assignedBy) return;
+// When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once, so it never has to poll
+// or sleep; and once when a card asks the manager for something under another status (src/lead-report.js).
+function reportToLead(tab, make = leadReport.stopNote) {
   const lead = tabById(tab.assignedBy);
-  const parked = !lead && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
+  const parked = !lead && tab.assignedBy && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
   if (!lead && !parked) return;
-  const c = state.board[tab.id]; if (!c || !['done', 'needs_input', 'blocked'].includes(c.status)) return;
-  const key = c.status + '|' + c.updatedAt;
-  if (tab.lastReported === key) return;
-  tab.lastReported = key; save();
-  const what = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' }[c.status];
-  const msg = (`[Claude HQ, automatic] Worker "${tab.name}" (${runTag(tab)}) ${what}: ${c.headline}${c.needs ? ' | Needs: ' + c.needs : ''}.${c.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''} If this finishes the manager's request, report briefly.`) + pendingLessonsNote();
+  const note = make(tab, state.board[tab.id], runTag(tab));
+  if (!note) return;
+  save();
+  const msg = note + (make === leadReport.stopNote ? pendingLessonsNote() : '');
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 

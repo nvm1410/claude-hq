@@ -475,6 +475,8 @@ one line. It takes its room from the Team Lead's terminal only, so it never cove
   one when it is done: the Team Lead is told 7 s later, so *Undo* in the toast tells it nothing. A tick you take back later
   is told too. Kept in `todos.json`; the last 100 finished ones stay there.
 - **! What a board card needs from you** (its *Needs you* line). It goes away when the card no longer needs anything.
+  Since 0.17.0 the Team Lead is told once about each such text of a worker it started, also while the worker goes on
+  working.
 - **A session that waits for your answer** at a Claude Code prompt (trust this folder, a permission, a question): who, the
   prompt's text as read from its screen, the answers, and **Go to it**, which opens that tab at the prompt. This includes
   the Assistant. If it still waits after 20 s the Team Lead gets one note about it. **HQ never answers, pre-accepts or skips a
@@ -539,7 +541,8 @@ active one start when you first click them.
 ## Changes
 
 - **0.17.0** Search in all sessions and notes: the field above the board or Ctrl+Shift+F. A click on a result takes you
-  there, or opens the conversation read only when it is no longer on screen or the session is closed.
+  there, or opens the conversation read only when it is no longer on screen or the session is closed. The Team Lead is
+  also told, once, when a worker's card asks you for something while the worker goes on working.
 - **0.16.0** Your to-do list at the top of the Team Lead tab: items from the Team Lead with a checkbox, what board cards
   need from you, and every session that waits for your answer, with a button that opens it.
 - **0.15.0** HQ's own messages never mix with what you are typing: they wait until the session's input box is empty,
