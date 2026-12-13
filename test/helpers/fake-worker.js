@@ -9,6 +9,7 @@ const { createDelivery } = require('../../src/delivery');
 const steps = require('../../src/step-delivery');
 const hold = require('../../src/note-hold');
 const lead = require('../../src/lead-report');
+const idle = require('../../src/idle-note');
 
 const T0 = Date.UTC(2026, 11, 13, 7, 35, 8);
 
@@ -16,7 +17,7 @@ const T0 = Date.UTC(2026, 11, 13, 7, 35, 8);
 function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
   dir = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'hq-worker-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const w = { now: T0, typed: [], leadNotes: [], managerNotes: [], context: [], terminal: [], state: {}, dir, box: '', answers: [], order: [] };
+  const w = { now: T0, typed: [], leadNotes: [], idleNotes: [], managerNotes: [], context: [], terminal: [], state: {}, dir, box: '', answers: [], order: [] };
   // ---- the clock: Date.now is the test's too, because src/typing.js reads it
   const real = Date.now; Date.now = () => w.now; t.after(() => { Date.now = real; });
   let timers = [];
@@ -62,8 +63,11 @@ function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
     if (w.quiet && r.live === 'working' && (r.queue.length || r.enterOwed || r.handed)) w.live('waiting'); // main's quiet rule
     w.delivery.settleHanded(tab);
     if (tab.held || pending(r).length) w.delivery.ask(tab, 'tick', w.quiet && r.live === 'working');
+    const note = idle.look(tab, r, { card: w.card, pending: pending(r).length, prompt: w.prompt, quiet: w.quiet && r.live === 'working', run: 'opus', now: w.now });
+    if (note) w.idleNotes.push({ at: w.now, text: note });
     if (r.live === 'waiting' && r.queue.length && !r.flushing) flush();
   };
+  w.hook = (name, o = {}) => idle.hook(tab, r, { hook_event_name: name, ...o });
   // ---- what the session does
   const line = (o) => fs.appendFileSync(tab.transcriptPath, JSON.stringify({ isSidechain: false, ...o }) + '\n');
   w.line = line;
@@ -83,9 +87,10 @@ function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
     return out;
   };
   w.board = (status, needs = '', headline = 'Loading faster') => { w.card = { status, needs, headline, updatedAt: w.now }; w.delivery.settleHanded(tab); w.delivery.ask(tab, 'card'); };
-  w.turnEnds = async () => { w.live('waiting'); const p = w.delivery.turnEnded(tab); if (r.queue.length || r.enterOwed) setT(flush, 1200); await micro(); await w.wait(1); return p; };
+  // left: what Claude Code's Stop hook lists as still going; {} = a version that lists nothing
+  w.turnEnds = async (left = { background_tasks: [], session_crons: [] }) => { w.hook('Stop', left); w.live('waiting'); const p = w.delivery.turnEnded(tab); if (r.queue.length || r.enterOwed) setT(flush, 1200); await micro(); await w.wait(1); return p; };
   // the manager (or HQ's typed message) starts a turn
-  w.turnStarts = () => { w.live('working'); w.prompted = false; w.quiet = false; };
+  w.turnStarts = () => { w.hook('UserPromptSubmit'); w.live('working'); w.prompted = false; w.quiet = false; };
   w.send = (text, o = { lead: true }) => { r.queue.push(o.lead ? steps.leadItem(text) : text); queueChanged(); if (r.proc) flush(); };
   w.view = () => hold.view(tab, w.card, pending(r).length);
   w.needsManager = () => { const c = w.view(); return c.status === 'needs_input' || c.status === 'blocked' || !!c.needs; };

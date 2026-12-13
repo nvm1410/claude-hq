@@ -50,7 +50,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - **Conversations in a dev instance:** `dev:hidden -- --claude-dir <dir>` reads `<dir>/projects` (copies or made-up
   .jsonl files) instead of `~/.claude`; give those tabs a folder that does not exist, so no claude starts. Tab ids in a
   made-up state.json must be hex: HQ's server takes no others, and the session then stays "starting".
-- **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, and the dev commands
+- **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, `HQ_DEV_IDLE_NOTE`, and the dev commands
   `idle`, `focus`, `power`, `size`.
 
 ## Testing session states and timing
@@ -65,6 +65,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   - Test with the PC in use the whole time, as it is while the manager works.
   - Block only on activity that could really clash (keys into that one tab), never on the whole PC being idle.
   - Give up after tens of minutes, not seconds, and show that it gave up.
+- **Does a session still have something running?** Claude Code's Stop hook says it: `background_tasks` and `session_crons`. One
+  that ends starts a new turn with a new Stop. No Stop comes after an Esc. `src/idle-note.js` uses it; don't guess from the
+  transcript or the process tree.
 - **A real permission prompt in a test session:** start it with `--permission-mode default` and ask for a Write outside
   its folder. The manager's settings run auto mode, and `echo` needs no approval even in default mode.
 - **Telling a UI Automation click from a real one:** don't use event fields. Chromium delivers a Toggle/Invoke as a

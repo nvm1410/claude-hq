@@ -499,6 +499,11 @@ they show a removed item as finished. Skipped card requests are kept with their 
 Code: `src/todos.js`, `src/skipped.js` (card requests you removed), `src/prompt-watch.js` (reads the prompt),
 `src/renderer/todo.js` (the button and the drawer). Check: `npm run test:todo`.
 
+**A worker that stops without a word** (since 0.19.1, `src/idle-note.js`): when a worker the Team Lead started has been idle
+for 10 minutes with its card still on *working*, the Team Lead gets one note per stop. No note while something of its own
+still runs in the background or it has planned a wake-up (Claude Code lists both when a turn ends), while a message waits for
+it, at a prompt, or while it is paused. After an Esc or a resume HQ can't know about background work, and the note says so.
+
 ## Search (since 0.17.0)
 
 The field above the board, or **Ctrl+Shift+F** from anywhere (a terminal, the note editor). It finds text in the whole of
@@ -581,6 +586,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.19.1** A worker that stops with its card still on "working" no longer goes unnoticed: the Team Lead is told once when it
+  has been idle for 10 minutes.
 - **0.19.0** Your to-do list is a drawer on the right, opened with the **To do** button or Ctrl+Shift+6 from any tab. ✕ removes
   what you don't want to do, also what a card asks, and the Team Lead is told. Optional items come last. Quitting HQ takes
   about 1.5 s instead of 5 to 20. Closing, restarting or quitting also ends the plugin and tool servers a session started.
@@ -663,7 +670,7 @@ Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** 
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

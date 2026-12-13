@@ -21,6 +21,7 @@ const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemotes } = require('./remotes');
 const { endTrees } = require('./tree-end');
+const idleNote = require('./idle-note');
 const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
 const skipped = require('./skipped');
 const { waitingPrompt, promptLine } = require('./prompt-watch');
@@ -549,7 +550,7 @@ function startPty(tab, cols, rows) {
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
-  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false;
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r);
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
@@ -738,6 +739,8 @@ setInterval(async () => {
       delivery.settleHanded(t);
       waitingHint(t);
       if (t.held || pending(r).length) delivery.ask(t, 'tick', t.held ? await idleInFact(r) : false);
+      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: await idleInFact(r), run: runTag(t) });
+      if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
@@ -1097,19 +1100,24 @@ function pendingLessonsNote() {
   return ` ${p.length} proposed lesson${p.length > 1 ? 's' : ''} waiting (${ids}): read them with lessons_pending and decide with lessons_decide.`;
 }
 
+// a note to the lead that assigned this worker; kept for it while its tab is closed
+const itsLead = (tab) => tabById(tab.assignedBy);
+const leadParked = (tab) => !itsLead(tab) && tab.assignedBy && state.closedLead && state.closedLead.tab.id === tab.assignedBy;
+function toItsLead(tab, msg) {
+  if (leadParked(tab)) { state.closedLead.pending.push(msg); save(); } else if (itsLead(tab)) sendText(itsLead(tab), msg);
+}
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once, so it never has to poll
-// or sleep; and once when a card asks the manager for something under another status (src/lead-report.js).
+// or sleep; and once when a card asks the manager for something under another status (src/lead-report.js). One that
+// stops with its card on "working" is told by src/idle-note.js, after 10 minutes.
 // waits: why a message for it still waits (the note says so), '' if none does.
 function reportToLead(tab, waits = '') {
-  const lead = tabById(tab.assignedBy);
-  const parked = !lead && tab.assignedBy && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
-  if (!lead && !parked) return;
+  if (!itsLead(tab) && !leadParked(tab)) return;
   const stop = leadReport.stopNote(tab, state.board[tab.id], runTag(tab));
   const note = stop || leadReport.needsNote(tab, state.board[tab.id], runTag(tab));
   if (!note) return;
   save();
   const msg = note + (skipped.isSkipped(tab, state.board[tab.id].needs) ? ' The manager skipped this request already: they don\'t want to do it.' : '') + (waits ? ` A message for this worker still waits (${waits}), so this may be out of date.` : '') + (stop ? pendingLessonsNote() : '');
-  if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
+  toItsLead(tab, msg);
 }
 
 // ---------------------------------------------------------------- MCP tools
@@ -1644,6 +1652,7 @@ function onHook(tab, ev) {
   log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   const r = R(tab.id);
   r.lastHookAt = Date.now();
+  idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
   // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
   if (evn === 'PostToolUse' || evn === 'UserPromptSubmit' || evn === 'Stop') r.approvalAnswered = false;

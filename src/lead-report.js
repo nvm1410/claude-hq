@@ -39,4 +39,4 @@ function stopNote(tab, card, run) {
   return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) ${STOPPED[card.status]}: ${card.headline}${card.needs ? ' | Needs: ' + card.needs : ''}.${card.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''} If this finishes the manager's request, report briefly.`;
 }
 
-module.exports = { needsNote, stopNote, asksManager, wasTold, STOPPED };
+module.exports = { reports, needsNote, stopNote, asksManager, wasTold, STOPPED };
