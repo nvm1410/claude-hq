@@ -78,6 +78,16 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - Everything HQ types into a session goes through `sendText` (main.js, src/typing.js): it waits for an empty input box and
   keeps the manager's draft. Never write a message to a pty directly. `test/draft.test.js` and `test/remotes.test.js` have
   fake Claudes on a real headless screen.
+- The one other way in: `send_to_session` messages to a busy session travel in HQ's answer to its `PostToolBatch` hook
+  (src/step-delivery.js). That answer holds `additionalContext` and `systemMessage` only, never a decision, and only
+  `send_to_session` may mark a message `{ lead: true }`; tests enforce both. Hooks also fire in helper agents
+  (`agent_id` in the event): never answer those. Claude Code cuts hook text at 10,000 characters.
+- A handed message counts as delivered only when the transcript has the `hook_additional_context` attachment and an
+  assistant entry after it. After a Claude Code update check that with one message to a busy worker in a dev instance:
+  hq.log must say `steps: … is in the conversation`.
+- What a card asks and the note to the Team Lead are held while messages wait (src/note-hold.js). Show a card to the
+  manager through `cardView` (main.js), never `state.board` directly. Test such timing with
+  `test/helpers/fake-worker.js` (real modules, a clock the test moves).
 - HQ shows waiting prompts (src/prompt-watch.js) and never answers one: no code may send a key to a permission, trust or
   question prompt, pre-accept it, or change permission settings. `test/fixtures/prompt-screens.json` has real prompt
   screens; take new ones with `dev:cmd '{"type":"screen","tab":...}'` after a Claude Code update.

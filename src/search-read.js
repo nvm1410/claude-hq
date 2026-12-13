@@ -2,6 +2,7 @@
 // conversation. Left out: subagents (isSidechain), Claude Code's own notes (isMeta, summaries after a compaction,
 // system reminders, command output, task notifications) and raw tool output.
 // The format is internal to Claude Code, so everything here is defensive.
+const { handedOver } = require('./step-delivery');
 const BRIEF_RE = /^\[Task from the Team Lead in Claude HQ/;
 const HQ_RE = /^\[Claude HQ, automatic\]/;
 const SYSTEM_RE = /^<(?:command-|local-command|system-reminder|task-notification|agent-message|artifact-content-authored|user-prompt-submit-hook|bash-(?:input|stdout|stderr))/;
@@ -48,6 +49,7 @@ function messagesOf(e) {
     // typed while Claude was working: kept as an attachment, not as a message of its own
     const a = e.attachment;
     if (a && a.type === 'queued_command' && a.commandMode === 'prompt') add(fromPerson(textOf(a.prompt), a.origin));
+    for (const t of handedOver(e)) add({ who: 'lead', text: t }); // given to a busy session by HQ between two steps
   } else if (e.type === 'assistant') {
     const c = e.message && e.message.content;
     for (const b of Array.isArray(c) ? c : []) {

@@ -40,9 +40,9 @@ test('never two notes for one card: needs_input, blocked and done are told when 
   assert.strictEqual(stopNote(worker(), card('working', 'Pick'), 'x'), null);
 });
 
-test('main.js asks for the needs note at every card update and for the stop note at the end of a turn', () => {
+test('main.js asks for a note at every card update and at the end of a turn (src/note-hold.js decides)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
   const fn = src.slice(src.indexOf('function boardUpdate('), src.indexOf('\n}\n', src.indexOf('function boardUpdate(')));
-  assert.match(fn, /reportToLead\(tab, leadReport\.needsNote\)/);
-  assert.match(src.slice(src.indexOf("case 'Stop':")), /^[\s\S]{0,500}reportToLead\(tab\);/);
+  assert.match(fn, /delivery\.ask\(tab, 'card'\)/);
+  assert.match(src.slice(src.indexOf("case 'Stop':")), /^[\s\S]{0,500}delivery\.turnEnded\(tab\)/);
 });

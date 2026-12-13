@@ -856,7 +856,7 @@ function renderTabs() {
     // messages HQ has not typed yet (src/typing.js): it waits until the input box is empty and the session idle
     if (t.waitingNotes) {
       const { n, why } = t.waitingNotes, hint = h('span', 'qwait', `${n} note${n > 1 ? 's' : ''} waiting`);
-      hint.title = `Claude HQ has ${n} message${n > 1 ? 's' : ''} for this session and types ${n > 1 ? 'them' : 'it'} in as soon as the session is idle and its input box is empty.` + (why ? `\nWaiting now: ${why}.` : '');
+      hint.title = `Claude HQ has ${n} message${n > 1 ? 's' : ''} for this session and types ${n > 1 ? 'them' : 'it'} in as soon as the session is idle and its input box is empty.` + (t.waitingNotes.step ? ` From the Team Lead: it gets ${n > 1 ? 'them' : 'it'} at its next step already.` : '') + (why ? `\nWaiting now: ${why}.` : '');
       el.append(hint);
       el.classList.add('wide');
     }
@@ -1027,8 +1027,8 @@ function renderBoard() {
     const isOpen = openCards.has(t.id) || (fbOpen && fbOpen.id === t.id);
     const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
     const top = h('div', 'top');
-    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting') ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
-    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
+    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
+    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
     const dot = h('span', 'dot ' + t.live); dot.title = pillText;
     const who = h('span', 'who', (t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : '') + t.name); who.title = 'Open its tab';
     who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };

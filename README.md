@@ -519,6 +519,26 @@ messages go in, in order, after you sent or cleared it. A message that has to wa
 message in, your keys come right after it. Waiting messages are saved (`queues` in `state.json`): after a restart the
 Team Lead gets them once it is up, another session when it next starts. Code: `src/typing.js`.
 
+**The Team Lead's messages reach a busy worker between two steps (since 0.18.0).** HQ still never types into a session
+that works. But after each round of tool calls Claude Code asks HQ (the `PostToolBatch` hook), and HQ's answer can
+carry text for Claude. So a message sent with `send_to_session` goes in at the worker's next step and shows in its
+tab as *PostToolBatch says: Message from the Team Lead, handed over by Claude HQ…*. During one long command there is no
+step: then it waits for that command, or is typed when the turn ends. Only these messages go this way: not HQ's notes to
+the Team Lead, not *Send to…*, and nothing you type. A message longer than about 9,000 characters is typed as before.
+- Exactly once: HQ looks in the conversation's file for Claude Code's record of the message and a reply after it. Without
+  the record the message is typed later. If Claude was interrupted (Esc), or the conversation compacted, right after it
+  arrived, it is sent again and says so.
+- The answer to the hook never holds a decision, so it cannot allow or refuse anything. At a permission prompt the message
+  waits until you answered. A helper agent inside the session never gets it.
+- Code: `src/step-delivery.js`, `src/delivery.js`; `steps:` lines in `hq.log`.
+
+**No "needs you" while the answer is on its way (since 0.18.0).** While a message for a session waits, what its card asks
+is held back: the Team Lead gets no note, and the card, the to-do list, the badges and the phone view do not say it needs
+you. It comes out at the end of the turn that handled the message, if the card still says so. It is never lost: when the
+message cannot get in for 2 minutes after the session stopped (your own draft in its input box, a session that is not
+running after a restart), the note goes out and says that a message still waits and why; during one very long command the
+card asks you again after 30 minutes. A permission prompt shows at once, as always. Code: `src/note-hold.js`.
+
 ## Closing and reopening
 
 Like Notepad, everything comes back: tabs, their order and names, the active tab, folder roots and expanded
@@ -540,6 +560,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.18.0** A busy worker gets the Team Lead's messages at its next step instead of when it stops, and shows them in its
+  tab. No more false *needs you* while a message that may answer it is still on its way.
 - **0.17.0** Search in all sessions and notes: the field above the board or Ctrl+Shift+F. A click on a result takes you
   there, or opens the conversation read only when it is no longer on screen or the session is closed. The Team Lead is
   also told, once, when a worker's card asks you for something while the worker goes on working.
@@ -581,6 +603,8 @@ Each session is launched with:
   another tab. This raises the bar, it does not close it: the token sits in the tab's `mcp.json` and `settings.json`,
   which any program running as the same Windows user can read, including a session allowed to read files outside
   its folder. Hooks may only set a session id that is a UUID and a transcript path under `~/.claude/projects`.
+  The Team Lead's messages to a busy session go into HQ's answer to its `PostToolBatch` hook (since 0.18.0): only that
+  session's own token gets an answer, with text HQ took from its own queue, never with a decision.
   Text HQ types into a session is cleaned of control characters and is typed only while the session is idle; the
   Enter after it is withheld if a prompt came up meanwhile. A session that went quiet without a Stop hook (Esc
   mid-turn) counts as idle only when its screen shows the empty input box, and never right after the manager

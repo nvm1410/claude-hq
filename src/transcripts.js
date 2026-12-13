@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { handedOver } = require('./step-delivery');
 
 const BASE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 
@@ -59,6 +60,7 @@ function read(sessionId, hint, n = 30, opts = {}) {
     if (!line.trim()) continue;
     let e; try { e = JSON.parse(line); } catch { continue; }
     if (e.isSidechain || e.isMeta) continue;
+    for (const t of handedOver(e)) msgs.push('TEAM LEAD (handed over between two steps): ' + clip(t, userMax));
     if (e.type !== 'user' && e.type !== 'assistant') continue;
     const c = e.message && e.message.content;
     if (e.type === 'user') {

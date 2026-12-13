@@ -3,6 +3,7 @@
 // - its card asks the manager for something while the status is another one (needsNote, as soon as the card says so):
 //   the manager sees it in the to-do list, and the lead would not hear of it otherwise.
 // What was told is kept on the tab (lastReported, toldNeeds), so it also holds across a restart and a reopen.
+// src/note-hold.js decides when: not while messages for the worker still wait.
 const STOPPED = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' };
 const TOLD_MAX = 20;
 
@@ -12,6 +13,8 @@ const NOTHING = /^(?:-+|n\/a|no|none|nothing(?: (?:for now|right now|yet))?)[.!]
 // the Assistant works for the manager directly, also when the lead opened it
 const reports = (tab) => !!tab && tab.role !== 'lead' && tab.role !== 'assistant' && !!tab.assignedBy;
 
+const asksManager = (card) => { const t = squash(card && card.needs); return !!t && !NOTHING.test(t); };
+const wasTold = (tab, text) => { const k = squash(text).toLowerCase(); return !!k && Array.isArray(tab.toldNeeds) && tab.toldNeeds.includes(k); };
 // true the first time for a text
 function told(tab, text) {
   const k = squash(text).toLowerCase(), list = Array.isArray(tab.toldNeeds) ? tab.toldNeeds : [];
@@ -23,7 +26,7 @@ function told(tab, text) {
 function needsNote(tab, card, run) {
   if (!reports(tab) || !card || STOPPED[card.status]) return null; // those are told by stopNote, with the same text
   const text = squash(card.needs);
-  if (!text || NOTHING.test(text) || !told(tab, text)) return null;
+  if (!asksManager(card) || !told(tab, text)) return null;
   return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) asks the manager: ${text}${/[.!?]$/.test(text) ? '' : '.'} Its card still says ${card.status}: ${card.headline}. The manager sees this in their to-do list; step in only if you can answer or help.`;
 }
 
@@ -36,4 +39,4 @@ function stopNote(tab, card, run) {
   return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) ${STOPPED[card.status]}: ${card.headline}${card.needs ? ' | Needs: ' + card.needs : ''}.${card.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''} If this finishes the manager's request, report briefly.`;
 }
 
-module.exports = { needsNote, stopNote };
+module.exports = { needsNote, stopNote, asksManager, wasTold, STOPPED };

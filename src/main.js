@@ -26,7 +26,10 @@ const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
-const { createTyping, quietIdle, pending } = require('./typing');
+const { createTyping, quietIdle, pending, pendingItems } = require('./typing');
+const steps = require('./step-delivery');
+const hold = require('./note-hold');
+const { createDelivery } = require('./delivery');
 const { createScreen, atEmptyPrompt, inputText, working, looksLikeMessage } = require('./screen');
 const restartNote = require('./restart-note');
 const leadReport = require('./lead-report');
@@ -203,7 +206,7 @@ function leadTab() { return state.tabs.find(t => t.role === 'lead'); }
 function publicState() {
   return {
     roots: state.roots, expanded: state.expanded, selected: state.selected,
-    activeTabId: state.activeTabId, layout: state.layout, board: state.board,
+    activeTabId: state.activeTabId, layout: state.layout, board: Object.fromEntries(Object.entries(state.board).map(([id, c]) => [id, cardView(id, c)])),
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
@@ -218,6 +221,8 @@ function publicState() {
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
+// the card as the manager sees it: an ask that a waiting message may answer is not shown yet (src/note-hold.js)
+const cardView = (id, c = state.board[id]) => hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0);
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
 // Never keys or key names, notes, transcripts, terminal output, hq.log, task texts, session ids or file paths
 // beyond a folder's name.
@@ -226,7 +231,7 @@ function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
-    live: R(t.id).live, closed: false, ...card(state.board[t.id] || {}) }));
+    live: R(t.id).live, closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
     const c = card(x.card || {});
@@ -282,11 +287,12 @@ function setLive(tab, live) {
   const prev = r.live;
   r.live = live;
   r.quietIdle = false; // set again by the quiet check right after, when that is what made it "waiting\"
+  r.restAt = ['working', 'starting', 'needs_approval'].includes(live) ? 0 : Date.now();
   push();
   if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
   if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
   if (live === 'needs_approval') notify(`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id);
-  else if (live === 'waiting' && prev === 'working' && win && !win.isFocused()) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
+  else if (live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
 function notify(title, body, tabId) {
   if (!Notification.isSupported() || DEV) return; // a test instance never pops notifications at the manager
@@ -469,6 +475,7 @@ function writeSessionFiles(tab) {
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
       UserPromptSubmit: hook(), PostToolUse: hook(),
+      PostToolBatch: hook(), // between two steps: HQ's answer may carry a message of the Team Lead (src/step-delivery.js)
       PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
     },
   };
@@ -639,9 +646,10 @@ const typing = createTyping({
 });
 const tabOfRun = (r) => state.tabs.find((x) => rt.get(x.id) === r);
 const canType = typing.canType;
-function sendText(tab, text) {
-  const r = R(tab.id);
-  r.queue.push(cleanCtl(String(text)));
+// lead: a message the Team Lead sent with send_to_session; a busy session may get it between two steps
+function sendText(tab, text, { lead = false } = {}) {
+  const r = R(tab.id), t = cleanCtl(String(text));
+  r.queue.push(lead ? steps.leadItem(t) : t);
   queueChanged(tab);
   if (!r.proc) startPty(tab);
   else flushQueue(tab);
@@ -650,36 +658,60 @@ function flushQueue(tab) { typing.flush(R(tab.id), tab.name); }
 // Messages not typed yet are kept in state.json (state.queues, by tab id) at every change, so a restart of HQ or of the
 // session loses none. After a restart the Team Lead's are typed once it is up; a worker's when its session next starts.
 function queueChanged(tab) {
-  const r = R(tab.id), list = pending(r);
+  const r = R(tab.id), items = pendingItems(r), list = pending(r), meta = steps.toSave(r, items);
   if (list.length) (state.queues = state.queues || {})[tab.id] = list; else if (state.queues) delete state.queues[tab.id];
+  if (meta) (state.queueInfo = state.queueInfo || {})[tab.id] = meta; else if (state.queueInfo) delete state.queueInfo[tab.id];
   save();
   if (!list.length) r.waitSince = 0; else if (!r.waitSince) r.waitSince = Date.now();
   waitingHint(tab);
 }
+// how a message on its way reaches a busy session, and what is told meanwhile (src/delivery.js)
+const delivery = createDelivery({
+  R, log, changed: () => changed(), queueChanged, waitReason: (t) => waitReason(t, true), flush: flushQueue,
+  card: (t) => state.board[t.id], alive: (t) => tabById(t.id) === t,
+  report: (t, why) => reportToLead(t, why),
+  notify: (t, c) => notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
+});
+// why its messages wait, for the hint on the tab and the note to the Team Lead
+function waitReason(tab, forLead = false) {
+  const r = R(tab.id);
+  return !r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? (forLead ? 'it is at a prompt only the manager can answer' : 'it waits for your answer') : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '');
+}
 // the "1 note waiting" hint on the tab: only for a message that could not go in at once
 const HINT_AFTER_MS = 2500;
 function waitingHint(tab) {
-  const r = R(tab.id), n = pending(r).length;
+  const r = R(tab.id), n = pending(r).length - (r.handed ? r.handed.items.length : 0);
   const show = n && r.waitSince && Date.now() - r.waitSince >= HINT_AFTER_MS ? n : 0;
-  const why = show ? (!r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? 'it waits for your answer' : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '')) : '';
-  if (show === (r.hint ? r.hint.n : 0) && why === (r.hint ? r.hint.why : '')) return;
-  r.hint = show ? { n: show, why } : null;
+  const why = show ? waitReason(tab) : '', step = !!show && r.live === 'working' && steps.ready(r).length === n;
+  if (show === (r.hint ? r.hint.n : 0) && why === (r.hint ? r.hint.why : '') && step === !!(r.hint && r.hint.step)) return;
+  r.hint = show ? { n: show, why, ...(step ? { step } : {}) } : null;
   push();
 }
 function pruneQueues() { // of tabs that are gone for good
   const known = new Set([...state.tabs, ...(state.closedWorkers || []).map((c) => c.tab)].map((t) => t.id));
-  for (const id of Object.keys(state.queues || {})) if (!known.has(id)) delete state.queues[id];
+  for (const q of [state.queues, state.queueInfo]) for (const id of Object.keys(q || {})) if (!known.has(id)) delete q[id];
 }
 function loadQueue(tab) {
   const saved = state.queues && state.queues[tab.id], r = R(tab.id);
+  hold.restarted(tab);
   if (!Array.isArray(saved) || r.queue.length) return;
-  r.queue = saved.filter((m) => typeof m === 'string').map(cleanCtl);
-  if (r.queue.length) { r.waitSince = Date.now(); log('typing:', tab.name, '-', r.queue.length, 'kept from before'); }
+  steps.fromSaved(r, saved.filter((m) => typeof m === 'string').map(cleanCtl), (state.queueInfo || {})[tab.id]);
+  delivery.settleHanded(tab); // handed over just before HQ stopped: did it get through?
+  const n = pending(r).length;
+  if (n) { r.waitSince = Date.now(); log('typing:', tab.name, '-', n, 'kept from before'); }
 }
 // a "working" session with a message waiting that has gone quiet (no output, no hook for 10 s) is idle: e.g. after
 // the manager pressed Esc mid-turn, which sends no Stop hook (src/typing.js, quietIdle)
 // It must also show the empty input box on screen: a question or dialog that sends no hook replaces it.
 // A held Enter left to the manager: the next message waits until their input box is empty (sent or cleared).
+// a "working" session that has done nothing for a minute and shows its input box (an Esc sends no Stop hook)
+async function idleInFact(r) {
+  if (r.live !== 'working' || !r.screen || Math.min(Date.now() - (r.lastOut || 0), Date.now() - (r.lastHookAt || 0)) < 60000) return false;
+  await r.screen.settle();
+  if (!r.screen) return false;
+  const snap = r.screen.snap();
+  return inputText(snap) !== null && !working(snap);
+}
 let quietBusy = false;
 setInterval(async () => {
   if (quietBusy) return;
@@ -688,8 +720,10 @@ setInterval(async () => {
     for (const t of state.tabs) {
       const r = rt.get(t.id);
       if (!r) continue;
+      delivery.settleHanded(t);
       waitingHint(t);
-      if (!r.screen) continue;
+      if (t.held || pending(r).length) delivery.ask(t, 'tick', t.held ? await idleInFact(r) : false);
+      if (rt.get(t.id) !== r || !r.screen) continue;
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
       if (!quiet && !r.leftToManager) continue;
@@ -838,7 +872,7 @@ function resumeAfterRestart() {
   timer = setTimeout(tick, first);
 }
 
-function closeTab(tabId) {
+function closeTab(tabId, by = 'manager') {
   const closing = tabById(tabId);
   // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
   // it is needed. Worker reports that arrive meanwhile wait for it, and so do those not typed yet.
@@ -846,9 +880,13 @@ function closeTab(tabId) {
   if (unsent.length) log('typing:', closing.name, 'closed with', unsent.length, 'waiting (kept for when it is reopened)');
   if (closing && closing.role === 'lead') {
     if (state.queues) delete state.queues[tabId];
+    if (state.queueInfo) delete state.queueInfo[tabId];
     state.closedLead = { tab: { ...closing }, card: state.board[tabId] || null, closedAt: Date.now(), pending: unsent };
     log('lead closed', closing.sessionId);
   }
+  // a note still held (src/note-hold.js) is not lost with the tab; a tab the Team Lead closes itself needs none
+  if (closing && closing.held && by !== 'lead') reportToLead(closing, unsent.length ? 'its tab was closed' : '');
+  if (closing) delete closing.held;
   killPty(tabId);
   disposeScreen(tabId);
   rt.delete(tabId);
@@ -875,10 +913,10 @@ function capClosed(list) {
 }
 function closeWorker(tab, by, summary, { keepCard = false } = {}) {
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
-  const entry = { tab: { ...tab, initialTask: null }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  const entry = { tab: { ...tab, initialTask: null, held: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
   if (!keepCard) { entry.cleared = true; entry.clearedAt = entry.closedAt; }
   state.closedWorkers = capClosed([entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)]);
-  closeTab(tab.id);
+  closeTab(tab.id, 'lead');
   log('worker closed', tab.name, tab.sessionId, 'by', by, keepCard ? '(card kept)' : '(card cleared)');
   return entry;
 }
@@ -998,8 +1036,8 @@ function boardUpdate(tab, a) {
   state.board[tab.id] = card;
   changed();
   if (card.status === 'done') tickNotes(tab, card.updatedAt);
-  if (card.status === 'needs_input' || card.status === 'blocked') notify(`${tab.name}: ${card.status === 'blocked' ? 'blocked' : 'needs you'}`, card.needs || card.headline, tab.id);
-  reportToLead(tab, leadReport.needsNote);
+  delivery.settleHanded(tab);
+  delivery.ask(tab, 'card'); // shows it to the manager and tells the Team Lead, unless a message for this session still waits
 }
 
 // A task line sent to this session (with a → chip, from a version that had the per-line ▶) ticks itself when the session's card turns done.
@@ -1022,14 +1060,16 @@ function pendingLessonsNote() {
 
 // When a worker the lead assigned stops on done / needs_input / blocked, tell the lead once, so it never has to poll
 // or sleep; and once when a card asks the manager for something under another status (src/lead-report.js).
-function reportToLead(tab, make = leadReport.stopNote) {
+// waits: why a message for it still waits (the note says so), '' if none does.
+function reportToLead(tab, waits = '') {
   const lead = tabById(tab.assignedBy);
   const parked = !lead && tab.assignedBy && state.closedLead && state.closedLead.tab.id === tab.assignedBy; // lead tab is closed: keep the report for it
   if (!lead && !parked) return;
-  const note = make(tab, state.board[tab.id], runTag(tab));
+  const stop = leadReport.stopNote(tab, state.board[tab.id], runTag(tab));
+  const note = stop || leadReport.needsNote(tab, state.board[tab.id], runTag(tab));
   if (!note) return;
   save();
-  const msg = note + (make === leadReport.stopNote ? pendingLessonsNote() : '');
+  const msg = note + (waits ? ` A message for this worker still waits (${waits}), so this may be out of date.` : '') + (stop ? pendingLessonsNote() : '');
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
@@ -1228,7 +1268,7 @@ const LEAD_T = {
     }, required: ['id'] },
   },
   send_to_session: {
-    description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused.',
+    description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused. A session that is working gets it between two of its steps (or when its turn ends), so never send it twice; the answer says which way it goes.',
     inputSchema: { type: 'object', properties: {
       session: { type: 'string' }, message: { type: 'string' },
     }, required: ['session', 'message'] },
@@ -1243,6 +1283,11 @@ function toolsFor(tab) {
   return Object.entries(all).map(([name, d]) => ({ name, ...d }));
 }
 
+// for list_sessions and read_session: the card may be older than a message on its way
+function waitingLine(t) {
+  const n = rt.has(t.id) ? pending(R(t.id)).length : 0;
+  return n ? `\n  ${n} message${n > 1 ? 's' : ''} for it still on the way: ${waitReason(t, true) || 'going in now'}` : '';
+}
 function liveLabel(l) {
   return { paused: 'paused (not running)', starting: 'starting', working: 'working', waiting: 'idle, waiting for input', needs_approval: 'waiting for the manager to approve an action', exited: 'stopped' }[l] || l;
 }
@@ -1317,7 +1362,7 @@ async function callTool(tab, name, a = {}) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}${waitingLine(t)}`;
       }).join('\n') + recentlyClosed() || 'No sessions.';
     case 'read_session': {
       const t = findSessionStrict(a.session);
@@ -1325,7 +1370,7 @@ async function callTool(tab, name, a = {}) {
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
       const c = state.board[t.id] || {};
       const conv = transcripts.read(t.sessionId, t.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
-      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}\n--- last ${n} messages ---\n${conv}`;
+      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
     }
     case 'notes_list':
       return notes.listText();
@@ -1400,7 +1445,7 @@ async function callTool(tab, name, a = {}) {
     }
     case 'todo_list': {
       if (!lead) break;
-      const needs = state.tabs.filter((t) => (state.board[t.id] || {}).needs).map((t) => `- ${t.name}: ${state.board[t.id].needs}`);
+      const needs = state.tabs.filter((t) => (cardView(t.id) || {}).needs).map((t) => `- ${t.name}: ${cardView(t.id).needs}`);
       const waits = state.tabs.filter((t) => prompting.has(t.id)).map((t) => `- ${t.name}: "${promptLine(prompting.get(t.id))}"`);
       return todos.listText(a.done === true) + (needs.length ? '\n\nAlso in the panel, from board cards:\n' + needs.join('\n') : '') +
         (waits.length ? '\n\nSessions waiting at a prompt (quoted from their screens, only the manager answers them):\n' + waits.join('\n') : '');
@@ -1504,7 +1549,9 @@ async function callTool(tab, name, a = {}) {
       const tr = R(t.id);
       const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
       const was = liveLabel(tr.live);
-      sendText(t, String(a.message));
+      sendText(t, String(a.message), { lead: true });
+      const way = steps.way(tr);
+      if (queued && way) return `On its way to ${t.name} (now ${was}): ${way} No need to send it again.`;
       // HQ types only into an idle session with an empty input box: say so when the message has to wait
       return queued ? `Queued for ${t.name} (now ${was}): Claude HQ types it in as soon as it is idle at its prompt, with nothing unsent in its input box.` : `Message handed to ${t.name}. If the manager has unsent text in its input box, it waits for that first.`;
     }
@@ -1593,11 +1640,13 @@ function onHook(tab, ev) {
       if (ev.notification_type === 'permission_prompt') setLive(tab, 'needs_approval');
       else if (ev.notification_type === 'idle_prompt') setLive(tab, 'waiting');
       break;
+    case 'PostToolBatch':
+      return delivery.handOver(tab, ev); // no change of the live state: a background agent's prompt may be open
     case 'Stop':
       setLive(tab, 'waiting');
       updateContext(tab, true); // before the report, so the lead's note and list_sessions show the current size
       setTimeout(() => { if (tabById(tab.id) === tab) updateContext(tab, true); }, 2500); // the last usage can land just after Stop
-      reportToLead(tab);
+      delivery.turnEnded(tab).catch((e) => log('turn end:', tab.name, e.message));
       break;
     case 'SessionEnd':
       break; // pty exit handles it
@@ -1621,9 +1670,10 @@ const server = http.createServer(async (req, res) => {
     if (!tab) { res.writeHead(404); return res.end(); }
     if (m[1] === 'hook') {
       const body = await readBody(req);
-      try { onHook(tab, JSON.parse(body)); } catch {}
+      let out = null;
+      try { out = onHook(tab, JSON.parse(body)); } catch (e) { log('hook: failed', tab.name, e.message); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end('{}');
+      return res.end(JSON.stringify(out || {})); // only PostToolBatch gets an answer, and never a decision
     }
     // MCP streamable HTTP, JSON responses only (no SSE stream)
     if (req.method === 'GET') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }

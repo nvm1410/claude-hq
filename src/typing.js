@@ -21,8 +21,11 @@
 // - When the manager typed into a session after HQ's paste, the Enter is left to them and nothing more is typed there
 //   until their input box is empty again (main clears r.leftToManager), so the next message is not joined to theirs.
 // r is the tab's runtime record: { proc, ready, live, rcTyping, queue[], typingUntil, permSeq, lastManagerInput,
-// quietIdle, approvalAnswered, leftToManager, inFlight, holding, held, waitWhy }.
+// quietIdle, approvalAnswered, leftToManager, inFlight, holding, held, waitWhy, handed }.
+// A queue item is a text, or { text, lead: true, id } for a message of the Team Lead, which a busy session may get
+// between two steps instead (src/step-delivery.js). Until it is known whether that worked (r.handed) nothing is typed.
 const { cleanCtl } = require('./safe-text');
+const { textOf } = require('./step-delivery');
 
 const FIRST_MS = 600;   // before the first paste
 const ENTER_MS = 250;   // paste -> Enter
@@ -43,18 +46,19 @@ const GIVE_MS = 80;     // Enter -> the held keys, so Claude does not read both 
 const QUIET_MS = 10000;
 function quietIdle(r, now = Date.now()) {
   return !!r.proc && !!r.ready && r.live === 'working' && !r.rcTyping && !r.approvalAnswered &&
-    (r.queue.length > 0 || !!r.enterOwed) &&
+    (r.queue.length > 0 || !!r.enterOwed || !!r.handed) &&
     now - (r.lastOut || 0) >= QUIET_MS && now - (r.lastHookAt || 0) >= QUIET_MS;
 }
 
-function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager; }
+function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager && !r.handed; }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
-// every message not sent yet, in order: the one pasted without its Enter first
-function pending(r) {
-  const first = r.inFlight != null ? [r.inFlight] : r.enterOwed && r.enterOwed.text != null ? [r.enterOwed.text] : [];
-  return [...first, ...r.queue];
+// every message not sent yet, in order: the ones handed over but not confirmed, or the one pasted without its Enter, first
+function pendingItems(r) {
+  const first = r.inFlight != null ? [r.inFlight] : r.enterOwed && r.enterOwed.text != null ? [r.enterOwed.item ?? r.enterOwed.text] : [];
+  return [...(r.handed ? r.handed.items : []), ...first, ...r.queue];
 }
+const pending = (r) => pendingItems(r).map(textOf);
 
 // screenOk(r, phase, message): does its screen allow the 'paste' / the 'enter' (for the Enter: does the input box show
 // this message, HQ's own paste)? true, or { why, notIdle: it is at a question or at work, empty: the box is there but
@@ -111,7 +115,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
     const at = Date.now();
     r.inFlight = m;
     if (r.waitWhy) { log('typing:', label, '- typed now, it waited because', r.waitWhy); r.waitWhy = ''; }
-    proc.write(pasteOf(m));
+    proc.write(pasteOf(textOf(m)));
     r.typingUntil = at + ENTER_MS + 100;
     let looks = 0;
     const look = () => screenCheck(r, 'enter', (screenOk, no) => {
@@ -125,7 +129,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
       if (!screenOk && no.empty && same && ++looks <= AGAIN_MAX) { r.typingUntil = Date.now() + AGAIN_MS + 100; timers.setTimeout(look, AGAIN_MS); return; }
       r.inFlight = null;
       if (screenOk && same) {
-        proc.write('\r');
+        proc.write('\r'); r.deliveredAt = Date.now();
         if (r.held) timers.setTimeout(() => giveBack(r), GIVE_MS); else r.holding = 0;
         onQueue(r, label);
         if (r.queue.length) { r.typingUntil = Date.now() + NEXT_MS + ENTER_MS + 100; timers.setTimeout(() => step(r, label), NEXT_MS); }
@@ -133,13 +137,13 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
         return;
       }
       // something came up between the paste and the Enter: never press Enter on it
-      r.enterOwed = { at, proc, text: m };
+      r.enterOwed = { at, proc, text: textOf(m), item: m };
       r.flushing = false; r.typingUntil = 0;
       if (r.held) r.lastManagerInput = Date.now() + 1; // their keys go in behind the paste: that Enter is theirs now
       giveBack(r);
       log('typing: Enter held, the session is', r.live, (r.permSeq || 0) !== perm ? '(permission prompt since the paste)' : '', !screenOk ? '(' + no.why + ')' : '', label);
       if (!screenOk && no.notIdle && r.quietIdle) onNotIdle(r, label);
-    }, m);
+    }, textOf(m));
     timers.setTimeout(look, ENTER_MS);
   }
   // an Enter held after a paste: sent once the session is idle again (same process, manager has not typed since)
@@ -148,7 +152,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
     if (!o || r.flushing) return false;
     if (r.proc !== o.proc) { // the session restarted, its input box is gone: type the message again
       r.enterOwed = null;
-      if (o.text != null) r.queue.unshift(o.text);
+      if (o.text != null) r.queue.unshift(o.item ?? o.text);
       log('typing: held Enter dropped (the session restarted), message typed again', label);
       return flush(r, label);
     }
@@ -163,7 +167,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
     timers.setTimeout(() => screenCheck(r, 'enter', (screenOk, no) => {
       r.flushing = false;
       if (!screenOk && no.empty && r.enterOwed === o && r.proc === o.proc && o.text != null && !((r.lastManagerInput || 0) > o.at)) {
-        r.enterOwed = null; r.queue.unshift(o.text); // the paste is gone and nobody sent it
+        r.enterOwed = null; r.queue.unshift(o.item ?? o.text); // the paste is gone and nobody sent it
         log('typing: the paste is no longer in the input box, message typed again', label);
         return;
       }
@@ -173,7 +177,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
         return;
       }
       const ok = r.enterOwed === o && r.proc === o.proc && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at);
-      if (ok) { r.enterOwed = null; r.waitWhy = ''; o.proc.write('\r'); log('typing: held Enter sent', label); onQueue(r, label); }
+      if (ok) { r.enterOwed = null; r.waitWhy = ''; o.proc.write('\r'); r.deliveredAt = Date.now(); log('typing: held Enter sent', label); onQueue(r, label); }
       else return; // looked at again at the next try
       if (r.queue.length) timers.setTimeout(() => flush(r, label), NEXT_MS);
     }, o.text), FIRST_MS);
@@ -182,4 +186,4 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
   return { flush, canType, hold };
 }
 
-module.exports = { createTyping, canType, pasteOf, quietIdle, pending, QUIET_MS, TYPED_MS };
+module.exports = { createTyping, canType, pasteOf, quietIdle, pending, pendingItems, QUIET_MS, TYPED_MS };
