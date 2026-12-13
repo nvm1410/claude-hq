@@ -114,11 +114,11 @@ async function main() {
     await sizes('three limits, Assistant', '12-tabs-three-limits');
 
     // the most the Board's heading says, at its narrowest and widest
-    js(`S.lessons = Array.from({ length: 12 }, (_, i) => ({ id: 'L' + i, status: 'proposed', flagged: true, text: 'x', title: 'x' })); S.running = Array.from({ length: 24 }, (_, i) => ({ id: 'R' + i, name: 'x', status: 'running' })); for (const t of S.tabs) (S.board[t.id] = S.board[t.id] || {}).needs = 'x'; return 1;`);
+    js(`S.lessons = Array.from({ length: 12 }, (_, i) => ({ id: 'L' + i, status: 'proposed', flagged: true, text: 'x', title: 'x' })); S.running = Array.from({ length: 24 }, (_, i) => ({ id: 'R' + i, name: 'x', status: 'running' })); for (const t of S.tabs) S.board[t.id] = { ...S.board[t.id], needs: 'x', status: 'needs_input' }; return 1;`);
     for (const [w, h, b] of [[640, 420, 240], [1480, 900, 240], [1480, 900, 300], [1480, 900, 380]]) {
       cmd({ type: 'size', width: w, height: h }); await sleep(400);
-      const v = look(`LAY.board = ${b}; applyLayout(); renderBoard(); await wait(300);`);
-      ok(`long Board heading, ${w}x${h}, board ${b}: ${v.head}`, !v.bad.length, v);
+      const v = look(`LAY.board = ${b}; applyLayout(); renderBoard(); await wait(150); fitActive(); await wait(250);`);
+      ok(`long Board heading, ${w}x${h}, board ${b}: ${v.head}`, !v.bad.length && /12 need you$/.test(v.head), v);
       if (w === 640) shot('long-board-heading-640x420');
     }
     js(`LAY.board = 380; applyLayout(); return 1;`);
