@@ -1014,12 +1014,16 @@ function renderBoard() {
   // the Team Lead decides most proposals; the ones it flagged are the manager's to decide
   const lpAll = (S.lessons || []).filter((l) => l.status === 'proposed'), lf = lpAll.filter((l) => l.flagged).length, lp = lpAll.length;
   const pl = $('#pbLink');
-  pl.textContent = lf ? `⚑ ${lf} lesson${lf > 1 ? 's' : ''} flagged for you` : lp ? `📘 ${lp} lesson${lp > 1 ? 's' : ''} pending` : '';
+  // in a narrow board only the sign and the number stay (topbar.js)
+  const [pn, pw] = lf ? [`⚑ ${lf}`, ` lesson${lf > 1 ? 's' : ''} flagged for you`] : lp ? [`📘 ${lp}`, ` lesson${lp > 1 ? 's' : ''} pending`] : ['', ''];
+  pl.replaceChildren(pn, h('span', 'w', pw));
+  pl.title = (pn ? pn + pw + '\n' : '') + 'Open the Playbook';
   pl.classList.toggle('flagged', !!lf);
   pl.onclick = () => showSection('playbook');
   // Running opens from here too, in the side panel
   const rl = $('#runLink'), rn = (S.running || []).filter((p) => p.status === 'running').length;
-  rl.textContent = `⏱ ${rn} running`;
+  rl.replaceChildren(`⏱ ${rn}`, h('span', 'w', ' running'));
+  rl.title = `${rn} running\nOpen Running: everything that keeps running on its own`;
   rl.onclick = () => showSection('running');
   const wrap = $('#cards');
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
@@ -1032,6 +1036,7 @@ function renderBoard() {
   const rest = items.filter((o) => !pinned.includes(o));
   const all = [0, 0, 0, 0]; items.forEach((o) => all[o.b]++);
   $('#boardCounts').textContent = all[0] ? `${all[0]} need you` : `${all[1]} working`;
+  if (window.fitBoardHead) fitBoardHead();
   const counts = [0, 0, 0, 0]; rest.forEach((o) => counts[o.b]++);
   const frag = document.createDocumentFragment();
   let g = -1;

@@ -76,6 +76,9 @@ const LOOK = `
   if (q('#tabs').clientWidth + q('#newTab').offsetWidth < q('#center').clientWidth - 1) bad.push('the tabs share their row');
   const heads = ['#tabbar', '#board .pane-head', ...(q('#side').offsetParent ? ['#side .pane-head'] : [])].map(R);
   if (heads.some((h) => Math.abs(h.t - heads[0].t) > .5 || Math.abs(h.b - heads[0].b) > .5)) bad.push('the headings are not level: ' + JSON.stringify(heads.map((h) => [h.t, h.b])));
+  // the Board's heading: on one line, nothing cut
+  const bh = q('#board .pane-head'), bx = bh.getBoundingClientRect();
+  for (const e of bh.children) { const c = e.getBoundingClientRect(); if (c.width && !e.classList.contains('grow') && (c.height > 26 || c.right > bx.right - 4 || c.left < bx.left)) bad.push('the Board heading wraps or is cut: ' + e.textContent); }
   for (const x of terms.values()) {
     const p = x.fit.proposeDimensions(), s = x.el.querySelector('.xterm-screen').getBoundingClientRect(), z = R('#terms');
     if (p.cols !== x.term.cols || p.rows !== x.term.rows) bad.push('terminal ' + x.term.cols + 'x' + x.term.rows + ', fits ' + p.cols + 'x' + p.rows);
@@ -83,7 +86,7 @@ const LOOK = `
     if (z.b - s.bottom > 2 * s.height / x.term.rows) bad.push('room for another line');
   }
   if (document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight) bad.push('the page is larger than the window');
-  return { bad: [...new Set(bad)], steps: bar ? bar.className : '', win: [innerWidth, innerHeight], parts: parts.map((p) => [p.s, Math.round(p.l), Math.round(p.r)]), text: q('#searchBar').innerText.trim(), rows: terms.get(S.activeTabId).term.rows };`;
+  return { bad: [...new Set(bad)], steps: bar ? bar.className : '', win: [innerWidth, innerHeight], head: [...bh.children].map((e) => e.innerText).filter(Boolean).join(' '), parts: parts.map((p) => [p.s, Math.round(p.l), Math.round(p.r)]), text: q('#searchBar').innerText.trim(), rows: terms.get(S.activeTabId).term.rows };`;
 const look = (before = '') => js(before + LOOK);
 // the side panel shown (or opened over the terminal in a narrow window) or hidden
 const panel = (on) => js(`LAY.collapsed = ${!on}; overlay = false; applyLayout(); await wait(150); fitActive(); await wait(250); return document.body.className;`);
@@ -109,6 +112,16 @@ async function main() {
     await sizes('with the Assistant switch', '12-tabs-assistant');
     usage(100, 96, 88);
     await sizes('three limits, Assistant', '12-tabs-three-limits');
+
+    // the most the Board's heading says, at its narrowest and widest
+    js(`S.lessons = Array.from({ length: 12 }, (_, i) => ({ id: 'L' + i, status: 'proposed', flagged: true, text: 'x', title: 'x' })); S.running = Array.from({ length: 24 }, (_, i) => ({ id: 'R' + i, name: 'x', status: 'running' })); for (const t of S.tabs) (S.board[t.id] = S.board[t.id] || {}).needs = 'x'; return 1;`);
+    for (const [w, h, b] of [[640, 420, 240], [1480, 900, 240], [1480, 900, 300], [1480, 900, 380]]) {
+      cmd({ type: 'size', width: w, height: h }); await sleep(400);
+      const v = look(`LAY.board = ${b}; applyLayout(); renderBoard(); await wait(300);`);
+      ok(`long Board heading, ${w}x${h}, board ${b}: ${v.head}`, !v.bad.length, v);
+      if (w === 640) shot('long-board-heading-640x420');
+    }
+    js(`LAY.board = 380; applyLayout(); return 1;`);
 
     console.log('the smallest window: presses and pop-ups');
     cmd({ type: 'size', width: 640, height: 420 }); await sleep(400); panel(true);

@@ -219,6 +219,11 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; }
 
 /* board */
+#board .pane-head { white-space: nowrap; }
+#board .pane-head > :not(.grow) { flex: none; }
+#board .pane-head.fewl #pbLink .w, #board .pane-head.fewr #runLink .w { display: none; }
+#board .pane-head.fewl #pbLink, #board .pane-head.fewl #runLink { margin-right: 0; }
+#board .pane-head #pbLink:not(:has(.w:not(:empty))) { display: none; }
 #board .pane-head #boardCounts { text-transform: none; letter-spacing: 0; }
 #ask { padding: 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
 #ask textarea { resize: vertical; background: #111317; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 13px/1.4 var(--ui); min-height: 54px; max-height: 35vh; }
