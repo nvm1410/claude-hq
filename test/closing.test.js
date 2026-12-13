@@ -24,7 +24,7 @@ test('a quit waits until the sessions are gone, but not for ever', async () => {
 test('a quit saves before it ends the sessions', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'main.js'), 'utf8');
   const q = src.slice(src.indexOf("app.on('before-quit'"));
-  const save = q.indexOf('saveAll();', q.indexOf("log('quitting: saving')")), kill = q.indexOf('.map(killPty)');
+  const save = q.indexOf('saveAll();', q.indexOf("log('quitting: saving')")), kill = q.indexOf('killPty(');
   assert.ok(save > 0 && kill > 0 && save < kill);
 });
 

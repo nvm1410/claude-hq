@@ -155,7 +155,14 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   closes your session about 30 s later and cuts off whatever runs. Check the install log once you are resumed.
 - The window's X only hides HQ (src/closing.js). To end HQ from a script, start `"Claude HQ.exe" --quit` (clean quit, no
   question, 0.13.0 and later), as install-hq.ps1 does; closing its window does not end it.
-- A quit ends the terminals and waits for them (`waitGone`, src/closing.js). Without the wait Windows gives every program in
-  a console 5 s, one after the other, and HQ's process hangs that long. Save before that step, never after it.
+- HQ ends a terminal only through `killPty` (main.js, src/tree-end.js): it ends Claude and every process that session started.
+  Never call a pty's `kill()` directly: Claude then can't end its plugin servers, and firebase-tools' stays and grows by a
+  gigabyte a minute. Whether one stays depends on timing, so check with `test/tree-end.test.js` and several real quits.
+- A quit saves first, then waits for that. Without the wait Windows gives every program in a console 5 s, one after the
+  other, and HQ's process hangs that long.
+- When HQ or another program is slow to quit, log the time of each quit step and when each child process really ends before
+  changing code: the delay can sit in Windows after the program's own last step.
+- Deciding which process belongs to whom: a parent number is not enough, Windows reuses them within minutes (a test here
+  took another session's browsers for its own). Compare start times, and hold a handle before ending one.
 - A relaunch from a Claude Code shell must not inherit its variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and
   similar). After the restart, check that tabs draw grey text: the `colours:` line in hq.log (install:hq reports it).

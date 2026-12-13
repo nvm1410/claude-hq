@@ -20,6 +20,7 @@ const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemotes } = require('./remotes');
+const { endTrees } = require('./tree-end');
 const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
 const skipped = require('./skipped');
 const { waitingPrompt, promptLine } = require('./prompt-watch');
@@ -492,6 +493,8 @@ function writeSessionFiles(tab) {
 function startPty(tab, cols, rows) {
   const r = R(tab.id);
   if (r.proc || endingSessions) return;
+  // the tab's last Claude is still being ended (src/tree-end.js): two must never run on one conversation
+  if (ending.has(tab.id)) { ending.get(tab.id).then(() => { if (tabById(tab.id) === tab) startPty(tab, cols, rows); }); return; }
   cols = cols || r.cols || lastSize.cols; rows = rows || r.rows || lastSize.rows;
   r.cols = cols; r.rows = rows;
   if (!fs.existsSync(tab.cwd)) {
@@ -620,9 +623,18 @@ function emit(tabId, d) {
   if (win && !win.isDestroyed()) win.webContents.send('pty:data', tabId, d);
 }
 
-function killPty(tabId) {
-  const r = rt.get(tabId);
-  if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} return p.pid; }
+// Ends the terminals of these tabs and every process their sessions started (src/tree-end.js). Their output and state
+// count no more from this moment; the Claudes are gone about a second later. Resolves when everything is gone.
+const ending = new Map(); // tabId -> resolves once its Claude is gone
+const treesEnding = new Set(); // what a quit waits for
+function killPty(...tabIds) {
+  const list = [];
+  for (const id of tabIds) { const r = rt.get(id); if (r && r.proc) { const p = r.proc; r.proc = null; list.push({ id, pid: () => p.pid, kill: () => p.kill() }); } }
+  if (!list.length) return Promise.resolve();
+  const { dead, all } = endTrees(list, { log });
+  for (const { id } of list) { const d = dead.then(() => { if (ending.get(id) === d) ending.delete(id); }); ending.set(id, d); }
+  treesEnding.add(all); all.finally(() => treesEnding.delete(all));
+  return all;
 }
 function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.screen.dispose(); r.screen = null; } }
 
@@ -1790,7 +1802,7 @@ function setAssistant(id, on) {
   remotes.assistantMoved(before); // its Remote Control goes with the role: off for the old tab
   changed();
 }
-ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); setTimeout(() => startPty(t), 300); } });
+ipcMain.on('tab:restart', (_e, id) => { const t = tabById(id); if (t) { killPty(id); startPty(t); } });
 ipcMain.on('tab:move', (_e, id, toIndex) => {
   const i = state.tabs.findIndex(t => t.id === id); if (i < 0) return;
   const [t] = state.tabs.splice(i, 1); state.tabs.splice(toIndex, 0, t); changed();
@@ -2452,9 +2464,10 @@ app.on('before-quit', (e) => {
   remotes.stop();
   clipHelper.stop();
   if (tray) { tray.destroy(); tray = null; }
-  const t0 = Date.now(), pids = [...rt.keys()].map(killPty).filter(Boolean);
-  closing.waitGone(pids).then((left) => {
-    log('quitting:', pids.length, 'sessions ended in', Date.now() - t0, 'ms' + (left.length ? ', still there: ' + left.length : ''));
+  const t0 = Date.now(), n = [...rt.values()].filter((r) => r.proc).length;
+  killPty(...rt.keys());
+  Promise.all([...treesEnding]).catch(() => {}).then(() => {
+    log('quitting:', n, 'sessions ended in', Date.now() - t0, 'ms');
     sessionsGone = true;
     app.quit();
   });

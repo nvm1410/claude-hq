@@ -33,6 +33,7 @@ function quitText({ active, waiting }) {
 // all). When HQ leaves before that is done, Windows closes the consoles instead and gives every program in them 5 s,
 // one after the other, and HQ's process stays until the last is gone: 5 s with idle sessions, 20 s with four sessions
 // that had three helper programs each (measured 13 Dec 2026; the installer ended HQ after 15 s that day).
+// The programs a session started itself need more than this: src/tree-end.js.
 const aliveNow = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 async function waitGone(pids, { maxMs = 6000, alive = aliveNow, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
   const t0 = now();

@@ -569,8 +569,11 @@ asks first when a session is working, is at a prompt, or is idle while its card 
 run or on a wake-up, which a quit cancels). Windows shutting down, an installer and `"Claude HQ.exe" --quit` (clean
 quit without asking, used by `npm run install:hq`) are never held up by this.
 
-A quit saves everything first, then ends the sessions and waits until they are gone (at most 6 s). hq.log has a line for
-each step (`quitting: saving`, `quitting: saved`, `quitting: 7 sessions ended in 223 ms`).
+A quit saves everything first, then ends the sessions with every plugin and tool server they started and waits until those
+are gone (about 1.5 s; after some seconds without success it quits anyway). Closing or restarting a tab ends them too. A
+program a session opened on its own, like a browser, stays. hq.log has a line for each step (`quitting: saving`,
+`quitting: saved`, `end tree: 4 sessions, 24 processes; 3 had to be ended`, `quitting: 4 sessions ended in 1208 ms`).
+Code: `src/tree-end.js`.
 
 **Running work stops when you quit the app.** The
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
@@ -580,7 +583,7 @@ active one start when you first click them.
 
 - **0.19.0** Your to-do list is a drawer on the right, opened with the **To do** button or Ctrl+Shift+6 from any tab. ✕ removes
   what you don't want to do, also what a card asks, and the Team Lead is told. Optional items come last. Quitting HQ takes
-  under a second instead of 5 to 20.
+  about 1.5 s instead of 5 to 20. Closing, restarting or quitting also ends the plugin and tool servers a session started.
 - **0.18.0** A busy worker gets the Team Lead's messages at its next step instead of when it stops, and shows them in its
   tab. No more false *needs you* while a message that may answer it is still on its way.
 - **0.17.0** Search in all sessions and notes: the field above the board or Ctrl+Shift+F. A click on a result takes you
