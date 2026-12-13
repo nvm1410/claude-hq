@@ -1,4 +1,4 @@
-// The manager's to-do list: the "To do 10" button in the top bar (or Ctrl+Shift+6) opens a drawer over the board, as
+// The manager's to-do list: the "To do 10" button in the top row (or Ctrl+Shift+6) opens a drawer over the board, as
 // high as the window. Groups, in this order:
 // - a session that waits at a Claude Code prompt (src/prompt-watch.js), with the prompt's text and "Go to it". The
 //   manager answers it in that session's own terminal: nothing here answers a prompt. The button is orange meanwhile;
@@ -40,6 +40,7 @@
     const n = d.prompts.length + d.needs.length + d.items.length + d.optional.length, w = d.prompts.length;
     const num = btn.querySelector('.tn');
     num.textContent = n || ''; num.classList.toggle('hidden', !n);
+    if (window.fitTopbar) fitTopbar();
     btn.classList.toggle('wait', !!w);
     btn.title = (w ? `${w === 1 ? d.prompts[0].tab.name + ' waits' : w + ' sessions wait'} for your answer\n` : '') +
       (n ? `${n} open: what only you can do` : 'Nothing for you right now') + ' (Ctrl+Shift+6)';

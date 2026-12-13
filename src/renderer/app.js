@@ -788,7 +788,7 @@ function updateInfo() {
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
 
-// the Remote switches (top bar): Remote Control on the Team Lead and on the Assistant (only while a tab has that role),
+// the Remote switches (top row): Remote Control on the Team Lead and on the Assistant (only while a tab has that role),
 // each on its own. Main keeps them on across restarts and connects again every time that session starts; the state and
 // its details are in the tooltip.
 const RC = [
@@ -804,8 +804,6 @@ const rcText = (st, who) => ({
 })[st];
 function renderRemote() {
   const asst = S.tabs.some((t) => t.role === 'assistant');
-  const tight = $('#tabbar').clientWidth < 900; // a narrow bar: room for the tabs first, ★ and ◆ as on their tabs
-  $('#rcs').classList.toggle('tight', tight);
   $('#rcs .cap').classList.toggle('hidden', !asst);
   $('#rcAssistant').classList.toggle('hidden', !asst);
   for (const x of RC) {
@@ -819,12 +817,14 @@ function renderRemote() {
     // after a first press while on, main waits 4 s for a second one before it turns Remote Control off
     const armed = !!(rc.on && rc.armed);
     b.classList.toggle('arm', armed);
-    b.querySelector('.lbl').textContent = armed ? 'Click again to turn off' : x.which === 'assistant' ? (tight ? '◆' : 'Assistant') : asst ? (tight ? '★' : 'Lead') : 'Remote';
+    // two switches have a short name too, ★ and ◆ as on their tabs, for a narrow window (topbar.js)
+    const names = armed ? ['Click again to turn off', 'Click again'] : x.which === 'assistant' ? ['Assistant', '◆'] : asst ? ['Lead', '★'] : ['Remote', 'Remote'];
+    b.querySelector('.lw').textContent = names[0]; b.querySelector('.ls').textContent = names[1];
     if (armed) b.title = 'Click again within 4 s to turn Remote Control off.\n' + b.title;
     b.setAttribute('aria-label', `Remote Control on ${x.who}` + (armed ? ': click again to turn off' : ''));
   }
+  if (window.fitTopbar) fitTopbar();
 }
-new ResizeObserver(() => { if (S) renderRemote(); }).observe($('#tabbar'));
 // Main decides what a press does (OFF needs a second press) and logs where it came from. A click never leaves the
 // keyboard focus on the switch, so a stray Space or Enter later can't press it; a press by keyboard (Tab to it, then
 // Space or Enter) keeps the focus there. Keyboard and UI Automation presses both arrive as a click with detail 0 and

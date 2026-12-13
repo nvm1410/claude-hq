@@ -1,4 +1,4 @@
-/* The plan usage meter in the top bar: the 5-hour and weekly Claude limits as Claude Code's /usage shows them
+/* The plan usage meter in the top row: the 5-hour and weekly Claude limits as Claude Code's /usage shows them
    ("5h 42% · 14:00 | Week 31% · Mon"), amber from 80 %, red from 95 %. Hovering shows every limit with its exact
    reset time and when it was last read; a click pins that panel open (click again, Escape or a click elsewhere
    closes it). Main reads the numbers (src/main.js, refreshUsage) and sends them with the normal state push; what to
@@ -25,6 +25,7 @@
     btn.dataset.state = v.state;
     btn.dataset.level = v.level || 'none';
     btn.setAttribute('aria-label', 'Claude plan usage: ' + window.Usage.barText(v));
+    if (window.fitTopbar) fitTopbar();
   }
 
   function renderPop(v) {
@@ -81,9 +82,6 @@
     if (isOpen() && pk !== popKey) { popKey = pk; renderPop(v); place(); }
   };
   setInterval(() => window.renderUsage(), 30e3);
-  // a narrow top bar drops the reset times from the bar (they stay in the details)
-  const bar = document.getElementById('tabbar');
-  if (bar && window.ResizeObserver) new ResizeObserver(() => btn.classList.toggle('tight', bar.clientWidth < 760)).observe(bar);
 
   btn.addEventListener('mouseenter', () => { clearTimeout(leaveTimer); if (!isOpen()) hoverTimer = setTimeout(open, 250); });
   btn.addEventListener('mouseleave', () => { clearTimeout(hoverTimer); if (!pinned) leaveTimer = setTimeout(() => { if (!pinned && !pop.matches(':hover')) close(); }, 250); });

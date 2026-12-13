@@ -1,5 +1,5 @@
 // Search in all conversations and notes (src/search.js in main, its worker does the work). The box opens from the
-// field above the board or with Ctrl+Shift+F from anywhere; Escape closes it and the focus goes back where it was.
+// field in the top row or with Ctrl+Shift+F from anywhere; Escape closes it and the focus goes back where it was.
 // A result opens:
 // - a note: in the Notes panel, at the match;
 // - a running tab whose terminal still holds the text: that tab, scrolled to it;
