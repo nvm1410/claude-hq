@@ -10,6 +10,24 @@ test('the X hides to the tray, minimizes without a tray icon, and closes only du
   assert.strictEqual(C.closeAction({ quitting: true, tray: true, dev: false }), 'close');
 });
 
+test('a quit waits until the sessions are gone, but not for ever', async () => {
+  const clock = () => { const c = { t: 1000, now: () => c.t, sleep: async (ms) => { c.t += ms; } }; return c; };
+  const c = clock(), end = { 11: 1170, 12: 1600 };
+  assert.deepStrictEqual(await C.waitGone([11, 12], { ...c, alive: (p) => c.t < end[p] }), []);
+  assert.ok(c.t >= 1600 && c.t <= 1650);
+  const d = clock();
+  assert.deepStrictEqual(await C.waitGone([11, 12], { ...d, alive: (p) => p === 12 }), [12]);
+  assert.ok(d.t >= 7000 && d.t <= 7100);
+  assert.deepStrictEqual(await C.waitGone([], { sleep: () => assert.fail('nothing to wait for') }), []);
+});
+
+test('a quit saves before it ends the sessions', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  const q = src.slice(src.indexOf("app.on('before-quit'"));
+  const save = q.indexOf('saveAll();', q.indexOf("log('quitting: saving')")), kill = q.indexOf('.map(killPty)');
+  assert.ok(save > 0 && kill > 0 && save < kill);
+});
+
 test('a quit asks for sessions at work, at a prompt, or idle while their card waits on something', () => {
   const b = C.quitBusy([
     { name: 'Lead', live: 'working', boardStatus: 'idle' },

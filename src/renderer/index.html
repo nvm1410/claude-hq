@@ -54,6 +54,8 @@
     <div id="tabbar">
       <div id="tabs"></div>
       <button id="newTab" title="New session in the selected folder (Ctrl+Shift+T)">+</button>
+      <!-- the manager's to-do list: opens the drawer on the right (src/renderer/todo.js) -->
+      <button id="todoBtn" aria-haspopup="dialog" aria-expanded="false"><span class="tl">To do</span><span class="tn hidden"></span></button>
       <!-- Claude plan usage (5-hour and weekly limits); details on hover, pinned by a click (src/renderer/usage-meter.js) -->
       <button id="usage" aria-haspopup="dialog" aria-expanded="false"><span class="segs">Usage —</span></button>
       <!-- Remote Control on the Team Lead and on the Assistant (Claude app, Code tab); state and details in the tooltips -->

@@ -11,6 +11,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Drive it | `npm run dev:cmd -- [--data <dir>] '<json>'`, `shot <file.png>` (two shots, keeps the second), `stop` (quits it, ends leftover claude.exe) |
 | Install a build over the running HQ | `npm run dist`, then `npm run install:hq` from an HQ session (`--dry-run` first): refuses while others are busy, calls `announce_restart`, relaunches without Claude shell variables, checks grey text and auto-resume in hq.log |
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
+| The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
 | Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
 | Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
 | Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
@@ -107,6 +108,16 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   terminal's history, read xterm's `buffer.active.type` and `buffer.active.length` on a live session. To show older text,
   read the transcript (src/search-read.js says which entries are messages), not the terminal.
 
+## What opens over the page (the to-do drawer, the search)
+
+- It lies outside `#app`'s grid, so no terminal changes size. Never give it room in `#terms`: every resize redraws Claude.
+- Focus: take `rememberFocus()` before opening and call it on closing. Esc is caught on `window` in the capture phase and acts
+  on keyup. App shortcuts go through `shortcutFor(e)` (app.js): the drawer closes first, then the shortcut acts. A new
+  shortcut belongs there, or a held key and an open drawer disagree.
+- What a terminal would send to Claude can be read without a Claude: `terms.get(id).term.onData` in a `js` command.
+- Hiding something a card asks: do it in `cardView` (main.js) only, or the drawer, badges and phone view disagree.
+- `todos.json` must stay readable by the version before: there only `doneAt` decides what is open.
+
 ## Search
 
 - All reading is in the worker thread (src/search-worker.js); main only passes the list of conversations. Never read whole
@@ -144,5 +155,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   closes your session about 30 s later and cuts off whatever runs. Check the install log once you are resumed.
 - The window's X only hides HQ (src/closing.js). To end HQ from a script, start `"Claude HQ.exe" --quit` (clean quit, no
   question, 0.13.0 and later), as install-hq.ps1 does; closing its window does not end it.
+- A quit ends the terminals and waits for them (`waitGone`, src/closing.js). Without the wait Windows gives every program in
+  a console 5 s, one after the other, and HQ's process hangs that long. Save before that step, never after it.
 - A relaunch from a Claude Code shell must not inherit its variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and
   similar). After the restart, check that tabs draw grey text: the `colours:` line in hq.log (install:hq reports it).

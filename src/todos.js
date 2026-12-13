@@ -1,16 +1,25 @@
 // The manager's to-do list: what only the manager can do (press a button, decide, sign in, top up a wallet). The Team
-// Lead fills it with todo_add / todo_update / todo_finish; the manager ticks items in the panel at the top of the Team
-// Lead tab (src/renderer/todo.js), and the Team Lead is told. Stored in <userData>/todos.json; finished items stay
-// there (the last KEEP_DONE) so a tick can be taken back and todo_list can show them.
-// What the panel also shows is not stored here: "needs you" lines come from the board cards and the waiting prompts
-// from the sessions' screens (src/prompt-watch.js), and go away with them.
+// Lead fills it with todo_add / todo_update / todo_finish; in the drawer (src/renderer/todo.js) the manager ticks an item
+// (done) or removes it ("I don't want to do this"), and the Team Lead is told. Stored in <userData>/todos.json; finished
+// and removed items stay there (the last KEEP_DONE of each), so both can be taken back and todo_list can show them.
+// A removed item has `removed: true` AND doneAt: 0.18.0 and older know only doneAt and would show it as open again.
+// Whether the Team Lead was told about a removal is in `removalTold`, not in `told`, which an older version would report
+// as "ticked as done".
+// What the drawer also shows is not stored here: "needs you" lines come from the board cards (a skipped one:
+// src/skipped.js) and the waiting prompts from the sessions' screens (src/prompt-watch.js), and go away with them.
 const path = require('path');
 const crypto = require('crypto');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { cleanCtl } = require('./safe-text');
 
-const KEEP_DONE = 100, MAX_OPEN = 100, TEXT_MAX = 500;
+const KEEP_DONE = 100, MAX_OPEN = 100, TEXT_MAX = 500, RECENT = 12;
+const day = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 const line = (v, max) => cleanCtl(String(v == null ? '' : v)).replace(/\s+/g, ' ').trim().slice(0, max);
+
+const isRemoved = (x) => !!(x.doneAt && x.removed);
+const sameText = (a, b) => a.toLowerCase() === b.toLowerCase();
+// goes last, in its own group: what the Team Lead marked (optional: true / false), else what the text starts with
+const isOptional = (x) => (typeof x.optional === 'boolean' ? x.optional : /^(?:optional(?:ly)?|no hurry)\b/i.test(x.text));
 
 function createTodos(dataDir, log = () => {}) {
   const FILE = path.join(dataDir, 'todos.json');
@@ -22,23 +31,32 @@ function createTodos(dataDir, log = () => {}) {
 
   function writable() { if (locked) throw new Error('The to-do list file (todos.json) could not be read when Claude HQ started, so changes are not saved. Restart Claude HQ once the file can be read.'); }
   function save() {
-    const done = items.filter((x) => x.doneAt).sort((a, b) => b.doneAt - a.doneAt).slice(0, KEEP_DONE);
-    items = items.filter((x) => !x.doneAt || done.includes(x));
+    const last = (removed) => closed().filter((x) => isRemoved(x) === removed).slice(0, KEEP_DONE);
+    const keep = new Set([...last(false), ...last(true)]);
+    items = items.filter((x) => !x.doneAt || keep.has(x));
     atomicWrite(FILE, JSON.stringify({ version: 1, items }, null, 2));
   }
+  const closed = () => items.filter((x) => x.doneAt).sort((a, b) => b.doneAt - a.doneAt);
   const byId = (id) => items.find((x) => x.id.toLowerCase() === String(id || '').trim().toLowerCase()) || null;
   function need(id) { const x = byId(id); if (!x) throw new Error(`No to-do item has id ${id}. Use todo_list.`); return x; }
 
-  // session: { id, name } of the tab it is about, or null
-  function add({ text, project, session }, by) {
+  // the manager removed this very text: it does not come back by itself
+  function refuseRemoved(t) {
+    const x = items.find((y) => isRemoved(y) && sameText(y.text, t));
+    if (x) throw new Error(`The manager removed this from their to-do list (${day(x.doneAt)}): they don't want to do it. Don't add it again. If something depends on it, tell them so once.`);
+  }
+
+  // session: { id, name } of the tab it is about, or null; optional: true / false, or not given (then the text decides)
+  function add({ text, project, session, optional }, by) {
     writable();
     const t = line(text, TEXT_MAX);
     if (!t) throw new Error('Give text: what the manager has to do.');
     const open = items.filter((x) => !x.doneAt);
-    const same = open.find((x) => x.text.toLowerCase() === t.toLowerCase());
+    const same = open.find((x) => sameText(x.text, t));
     if (same) throw new Error(`Already on the list: [${same.id}] ${same.text}`);
+    refuseRemoved(t);
     if (open.length >= MAX_OPEN) throw new Error(`The list has ${open.length} open items already: finish some first.`);
-    const x = { id: 'T' + crypto.randomBytes(2).toString('hex'), text: t, project: line(project, 80), session: session || null, createdAt: Date.now(), createdBy: by, doneAt: null, doneBy: null };
+    const x = { id: 'T' + crypto.randomBytes(2).toString('hex'), text: t, project: line(project, 80), session: session || null, createdAt: Date.now(), createdBy: by, doneAt: null, doneBy: null, ...(typeof optional === 'boolean' ? { optional } : {}) };
     while (byId(x.id)) x.id = 'T' + crypto.randomBytes(3).toString('hex');
     items.push(x); save();
     return x;
@@ -46,8 +64,10 @@ function createTodos(dataDir, log = () => {}) {
   function update(id, p) {
     writable();
     const x = need(id);
+    if (isRemoved(x)) throw new Error(`[${x.id}] was removed by the manager: they don't want to do it.`);
     if (x.doneAt) throw new Error(`[${x.id}] is already done.`);
-    if (p.text != null) { const t = line(p.text, TEXT_MAX); if (!t) throw new Error('text is empty.'); x.text = t; }
+    if (p.text != null) { const t = line(p.text, TEXT_MAX); if (!t) throw new Error('text is empty.'); refuseRemoved(t); x.text = t; }
+    if (typeof p.optional === 'boolean') x.optional = p.optional;
     if (p.project != null) x.project = line(p.project, 80);
     if (p.session !== undefined) x.session = p.session;
     x.updatedAt = Date.now(); save();
@@ -62,30 +82,69 @@ function createTodos(dataDir, log = () => {}) {
     save();
     return { item: x, already: false };
   }
-  // the manager takes a tick back; true if the Team Lead had been told
+  // the manager does not want to do it
+  function remove(id) {
+    writable();
+    const x = need(id);
+    if (x.doneAt) return { item: x, already: true };
+    x.doneAt = Date.now(); x.doneBy = 'manager'; x.removed = true; x.told = true; x.removalTold = false;
+    save();
+    return { item: x, already: false };
+  }
+  // the manager takes a tick or a removal back; true if the Team Lead had been told
   function reopen(id) {
     writable();
     const x = need(id); if (!x.doneAt) return false;
-    const told = x.told;
-    x.doneAt = null; x.doneBy = null; delete x.told; save();
+    const same = items.find((y) => !y.doneAt && sameText(y.text, x.text));
+    if (same) throw new Error('The same item is on your list already.');
+    const told = isRemoved(x) ? x.removalTold !== false : x.told;
+    x.doneAt = null; x.doneBy = null; delete x.told; delete x.removed; delete x.removalTold; save();
     return told;
   }
-  const untold = () => items.filter((x) => x.doneAt && x.told === false);
-  function markTold(list) { for (const x of list) x.told = true; save(); }
+  const untold = () => items.filter((x) => x.doneAt && !x.removed && x.told === false);
+  const untoldRemoved = () => items.filter((x) => isRemoved(x) && x.removalTold === false);
+  function markTold(list) { for (const x of list) if (isRemoved(x)) x.removalTold = true; else x.told = true; save(); }
 
   const open = () => items.filter((x) => !x.doneAt);
-  const day = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   const about = (x) => [x.project, x.session && `session "${x.session.name}"`].filter(Boolean).join(', ');
   function listText(withDone) {
-    const L = open().map((x) => `- [${x.id}] ${x.text}${about(x) ? ` (${about(x)})` : ''} - added ${day(x.createdAt)}`);
-    let s = L.length ? `The manager's to-do list, ${L.length} open:\n${L.join('\n')}` : 'The manager\'s to-do list is empty.';
+    const all = open(), row = (x) => `- [${x.id}] ${x.text}${about(x) ? ` (${about(x)})` : ''} - added ${day(x.createdAt)}`;
+    const L = all.filter((x) => !isOptional(x)).map(row), O = all.filter(isOptional).map(row);
+    let s = all.length ? `The manager's to-do list, ${all.length} open:${L.length ? '\n' + L.join('\n') : ''}${O.length ? '\nOptional, no hurry (shown last):\n' + O.join('\n') : ''}` : 'The manager\'s to-do list is empty.';
+    const X = closed().filter(isRemoved);
+    if (!withDone && X.length) s += `\n\n${X.length} removed by the manager (they don't want to do them); done: true lists them.`;
     if (withDone) {
-      const D = items.filter((x) => x.doneAt).sort((a, b) => b.doneAt - a.doneAt).slice(0, 20);
+      const D = closed().filter((x) => !isRemoved(x)).slice(0, 20);
       s += D.length ? '\n\nDone lately:\n' + D.map((x) => `- [${x.id}] ${x.text} - ${x.doneBy === 'manager' ? 'ticked by the manager' : 'finished by ' + x.doneBy} ${day(x.doneAt)}`).join('\n') : '\n\nNothing done yet.';
+      if (X.length) s += '\n\nRemoved by the manager: they don\'t want to do these, so don\'t add them again:\n' + X.slice(0, 20).map((x) => `- [${x.id}] ${x.text} - removed ${day(x.doneAt)}`).join('\n');
     }
     return s;
   }
-  return { add, update, finish, reopen, untold, markTold, open, byId, listText, snapshot: () => open().map((x) => ({ ...x })), file: FILE };
+  return { add, update, finish, remove, reopen, untold, untoldRemoved, markTold, open, byId, listText, file: FILE,
+    snapshot: () => open().map((x) => ({ ...x, optional: isOptional(x) })),
+    // the drawer's "Recently finished"
+    recent: () => closed().slice(0, RECENT).map((x) => ({ id: x.id, text: x.text, project: x.project, doneAt: x.doneAt, doneBy: x.doneBy, removed: isRemoved(x) })) };
 }
 
-module.exports = { createTodos, TEXT_MAX };
+// ------------------------------------------------------------ what the Team Lead is told (main.js types it)
+const HQ = '[Claude HQ, automatic] ';
+const quote = (x) => `[${x.id}] "${x.text}"${x.session ? ` (session "${x.session.name}")` : x.project ? ` (${x.project})` : ''}`;
+const NOT_WANTED = 'Don\'t add it to the list again or ask for it another way. If something depends on it, say so once.';
+// ticked, removed: items; skipped: [{ name, text, lead }] what board cards ask and the manager skipped. '' if nothing
+function closedNote({ ticked = [], removed = [], skipped = [] }) {
+  const out = [];
+  if (ticked.length) out.push(`The manager ticked ${ticked.length === 1 ? 'an item' : ticked.length + ' items'} off their to-do list as done: ${ticked.map(quote).join('; ')}. Go on with what was waiting for it.`);
+  if (removed.length) out.push(`The manager removed ${removed.length === 1 ? 'an item' : removed.length + ' items'} from their to-do list because they don't want to do ${removed.length === 1 ? 'it' : 'them'} (not done): ${removed.map(quote).join('; ')}.`);
+  if (skipped.length) out.push(`The manager skipped what ${skipped.map((s) => `${s.lead ? 'your own board card' : `the board card of "${s.name}"`} asks of them: "${s.text}"`).join('; and what ')}. They don't want to do it (not done), and it stays hidden until that card asks for something different.${skipped.some((s) => !s.lead) ? ' Tell that session if it waits for this.' : ''}`);
+  if (removed.length || skipped.length) out.push(NOT_WANTED);
+  return out.length ? HQ + out.join(' ') : '';
+}
+// was: the item as it was before the manager brought it back
+function reopenedNote(was) {
+  return HQ + (was.removed ? `The manager took back the removal of their to-do item ${quote(was)}: they will do it after all, and it is open again.`
+    : was.doneBy === 'manager' ? `The manager took back the tick on their to-do item ${quote(was)}: it is open again.`
+    : `The manager put ${quote(was)} back on their to-do list (it was finished by ${was.doneBy}): it is open again.`);
+}
+const unskippedNote = (s) => HQ + `The manager took back skipping what ${s.lead ? 'your own board card' : `the board card of "${s.name}"`} asks: "${s.text}". They see it on their to-do list again.`;
+
+module.exports = { createTodos, closedNote, reopenedNote, unskippedNote, isOptional, TEXT_MAX };

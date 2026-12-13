@@ -37,7 +37,7 @@ test('new CSS rules are scoped under their component\'s id (#actbar .act), never
 // text boxes that show the manager's own text (board cards, needs box, Playbook rows, Running rows, Keys): a long
 // unbroken string (a 120-character URL) must wrap, never widen the panel. npm run test:ui checks it on screen with
 // copies of the real lessons.json and running.json at the narrowest width.
-const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next',
+const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next', '#cards .card .skipd',
   '#pbView .lesson .ltext', '#pbView .lesson .lwhy', '#pbView .lmeta .lfolder', '.rline .rv', '.rhrow .rhy',
   '#todo .ttext', '#todo .twho', '#todo .tq', '#todo .topts', '#todo .tmeta', '#keysView .kname', '#keysView .kprojs', '.modal .mbody',
   '#search .sinfo', '#search .sname', '#search .smeta', '#search .ssnip', '#convo .cname', '#convo .cmeta', '#convo .ctext'];
@@ -58,6 +58,13 @@ test('secrets read from the environment are deleted from process.env in the same
     for (const n of names) if (SECRET.test(n) && !new RegExp(`delete process\\.env(\\.${n}\\b|\\[['"]${n}['"]\\])`).test(src)) missing.push(`${f}: ${n}`);
   }
   assert.deepStrictEqual(missing, [], 'read these once at startup, then delete them from process.env');
+});
+
+// the page's scripts have no build step: a syntax error shows only as a missing part of the window
+test('every script of the app parses', () => {
+  const vm = require('node:vm');
+  for (const d of ['src', 'src/renderer', 'scripts']) for (const f of fs.readdirSync(path.join(ROOT, d)).filter((x) => x.endsWith('.js')))
+    assert.doesNotThrow(() => new vm.Script(d === 'src/renderer' ? read(d + '/' + f) : '(function(){' + read(d + '/' + f).replace(/^#!.*/, '') + '\n})'), d + '/' + f);
 });
 
 // files edited by scripts (Python, heredocs) can pick up a NUL or a stray control character, or mixed line endings

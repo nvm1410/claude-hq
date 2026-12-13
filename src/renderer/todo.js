@@ -1,101 +1,227 @@
-// "Your to-do list" at the top of the Team Lead tab: what only the manager can do. Three kinds of lines:
+// The manager's to-do list: the "To do 10" button in the top bar (or Ctrl+Shift+6) opens a drawer over the board, as
+// high as the window. Groups, in this order:
 // - a session that waits at a Claude Code prompt (src/prompt-watch.js), with the prompt's text and "Go to it". The
-//   manager answers it in that session's own terminal: nothing here answers a prompt;
-// - what a board card says it needs from the manager: it goes away when the card no longer does;
-// - items the Team Lead added (src/todos.js), with a checkbox.
-// It folds to one line, and it takes its room from the Team Lead's terminal only: it never covers it, and no other
-// terminal changes size when the panel does.
+//   manager answers it in that session's own terminal: nothing here answers a prompt. The button is orange meanwhile;
+// - what a board card says it needs from the manager: it goes away when the card no longer does, or with its ✕
+//   ("I don't want to do this") until that card asks for something different (src/skipped.js);
+// - items the Team Lead added (src/todos.js): a checkbox (done) and a ✕ (doesn't want to do it);
+// - the same, marked optional;
+// - "Recently finished": what was ticked, removed or skipped, to bring it back.
+// The drawer lies on top of everything: it is outside the page's grid, so no terminal changes size. While it is open it
+// has the keyboard: a click outside, Escape or the button closes it and the focus goes back where it was. Such a click
+// only closes it (#todoBack catches it), and Escape never goes on to a terminal, where it would stop Claude's turn.
 (() => {
-  const box = h('div', 'hidden'); box.id = 'todo';
-  const head = h('button', 'thead'), body = h('div', 'tbody');
-  box.append(head, body);
-  $('#terms').append(box);
-  head.onclick = () => { LAY.todoFolded = !LAY.todoFolded; saveLayout(); draw(true); head.blur(); focusTerm(S.activeTabId); };
+  const btn = $('#todoBtn');
+  const back = h('div', 'hidden'), box = h('div'), body = h('div', 'tbody'), cnt = h('span', 'tcnt');
+  back.id = 'todoBack'; box.id = 'todo'; box.tabIndex = -1; box.inert = true;
+  box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'To do');
+  const x = h('button', 'tclose', '✕'); x.title = 'Close (Esc)'; x.dataset.k = 'close'; x.onclick = () => close(true);
+  const top = h('div', 'thead'); top.append(h('span', 'ttl', 'To do'), cnt, h('span', 'grow'), x);
+  box.append(top, body);
+  document.body.append(back, box);
 
-  const lead = () => S.tabs.find((t) => t.role === 'lead');
+  const isOpen = () => box.classList.contains('on');
   const nameOf = (t) => (t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : '') + t.name;
-  // by keyboard: act when the key is let go, or a held Enter would go on into that terminal and answer its prompt
-  function goButton(text, title, tabId) {
-    const b = h('button', 'go', text); b.title = title;
-    const go = () => { hq.activate(tabId); setTimeout(() => { const x = terms.get(tabId); if (x) x.term.scrollToBottom(); }, 150); };
+  const cut = (s) => (s.length > 60 ? s.slice(0, 59) + '…' : s);
+
+  function data() {
+    const tab = (id) => S.tabs.find((t) => t.id === id), card = (t) => S.board[t.id] || {}, items = S.todos || [];
+    return {
+      prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
+      needs: S.tabs.filter((t) => card(t).needs).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
+      items: items.filter((i) => !i.optional), optional: items.filter((i) => i.optional),
+      recent: [...(S.todosRecent || []).map((r) => ({ what: r.removed ? 'remove' : 'tick', id: r.id, text: r.text, at: r.doneAt, how: r.removed ? 'removed by you' : 'done, ' + (r.doneBy === 'manager' ? 'ticked by you' : 'by ' + r.doneBy) })),
+        ...S.tabs.filter((t) => card(t).skipped).map((t) => ({ what: 'skip', id: t.id, text: card(t).skipped, at: (t.skipped || {}).at || 0, how: `from ${nameOf(t)}'s card, removed by you` }))].sort((a, b) => b.at - a.at),
+    };
+  }
+
+  // ------------------------------------------------------------ the button
+  function drawButton(d) {
+    const n = d.prompts.length + d.needs.length + d.items.length + d.optional.length, w = d.prompts.length;
+    const num = btn.querySelector('.tn');
+    num.textContent = n || ''; num.classList.toggle('hidden', !n);
+    btn.classList.toggle('wait', !!w);
+    btn.title = (w ? `${w === 1 ? d.prompts[0].tab.name + ' waits' : w + ' sessions wait'} for your answer\n` : '') +
+      (n ? `${n} open: what only you can do` : 'Nothing for you right now') + ' (Ctrl+Shift+6)';
+    cnt.textContent = n ? String(n) : '';
+  }
+
+  // ------------------------------------------------------------ the lines
+  // Enter or Space: act when the key is let go, or a held Enter would go on into that terminal and answer its prompt
+  function goButton(text, title, tabId, k) {
+    const b = h('button', 'go', text); b.title = title; b.dataset.k = k;
+    const go = () => {
+      close(false); hq.activate(tabId);
+      setTimeout(() => { focusTerm(tabId); const t = terms.get(tabId); if (t) t.term.scrollToBottom(); }, 60);
+    };
     let down = false;
     b.onclick = (e) => { if (e.detail > 0) go(); };
     b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); down = true; } };
     b.onkeyup = (e) => { if (down && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); down = false; go(); } };
     return b;
   }
-  function row(cls, ...parts) { const r = h('div', 'trow ' + cls); r.append(...parts); return r; }
-
-  function data() {
-    const tab = (id) => S.tabs.find((t) => t.id === id);
-    return {
-      prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
-      needs: S.tabs.filter((t) => (S.board[t.id] || {}).needs).map((t) => ({ tab: t, text: S.board[t.id].needs, at: S.board[t.id].updatedAt })),
-      items: S.todos || [],
-    };
+  const busy = new Map(); // lines ticked or removed just now, until main's answer is drawn
+  async function act(k, what, id, text) {
+    if (busy.has(k)) return;
+    busy.set(k, what); draw(true);
+    const r = await hq.todoDo(what, id, true, text);
+    if (r && r.error) { busy.delete(k); draw(true); toast(r.error); return; }
+    toast(`${what === 'tick' ? 'Done' : 'Removed'}: ${cut(text)} `, 'Undo', () => bring(k, what, id));
   }
-  let key = '', busy = new Set(); // ids ticked just now, waiting for main
+  async function bring(k, what, id) {
+    busy.delete(k);
+    const r = await hq.todoDo(what, id, false);
+    if (r && r.error) toast(r.error);
+    draw(true);
+  }
+  function removeButton(k, what, id, text) {
+    const b = h('button', 'tx', '✕'); b.title = 'Remove: I don\'t want to do this'; b.dataset.k = 'x' + k;
+    b.setAttribute('aria-label', b.title + ': ' + cut(text)); b.disabled = busy.has(k);
+    b.onclick = () => act(k, what, id, text);
+    return b;
+  }
+  // a line: [lead] text [✕], and under it its details and the button that opens its session
+  function row(cls, lead, main, meta, go, rm) {
+    const r = h('div', 'trow ' + cls), t = h('div', 'tt'), foot = h('div', 'tfoot');
+    foot.append(h('div', 'tmeta', meta)); if (go) foot.append(go);
+    t.append(...main, foot);
+    if (lead) r.append(lead);
+    r.append(t); if (rm) r.append(rm);
+    return r;
+  }
+  function itemRow(i) {
+    const k = i.id, c = h('input');
+    c.type = 'checkbox'; c.id = 'todo-' + i.id; c.dataset.k = 'c' + k; c.checked = busy.get(k) === 'tick'; c.disabled = busy.has(k); c.title = 'Done: the Team Lead is told';
+    c.onchange = () => act(k, 'tick', i.id, i.text);
+    const txt = withLinks(h('label', 'ttext'), i.text); txt.htmlFor = c.id;
+    const s = i.session && S.tabs.some((y) => y.id === i.session.id && y.role !== 'lead') ? i.session : null;
+    return row('item' + (busy.has(k) ? ' gone' : ''), c, [txt], [i.project, i.session && i.session.name, 'added ' + ago(i.createdAt)].filter(Boolean).join(' · '),
+      s && goButton('Open', 'Open that session', s.id, 'g' + k), removeButton(k, 'remove', i.id, i.text));
+  }
+  let showRecent = false;
+  function lines(d) {
+    const out = [], group = (name, list, make) => { if (list.length) out.push(h('div', 'tgroup', `${name} · ${list.length}`), ...list.map(make)); };
+    // the prompt's whole text: the question is its last line
+    group('Waiting for your answer', d.prompts, (p) => {
+      return row('wait', null, [h('div', 'twho', nameOf(p.tab)), h('div', 'tq', p.text), ...(p.options && p.options.length ? [h('div', 'topts', p.options.join('   '))] : [])],
+        ago(p.since), goButton('Go to it', 'Open that session at its prompt. You answer it there.', p.tabId, 'gp' + p.tabId));
+    });
+    group('Asked by a session', d.needs, (n) => {
+      const k = 'need:' + n.tab.id + n.text;
+      return row('need' + (busy.has(k) ? ' gone' : ''), h('span', 'tic', '!'), [withLinks(h('div', 'ttext'), n.text)], `from ${nameOf(n.tab)}'s card · ${ago(n.at)}`,
+        goButton('Open', 'Open that session. This line goes away when its card no longer needs anything.', n.tab.id, 'gn' + n.tab.id), removeButton(k, 'skip', n.tab.id, n.text));
+    });
+    group('From the Team Lead', d.items, itemRow);
+    group('Optional, no hurry', d.optional, itemRow);
+    if (!out.length) out.push(h('div', 'tnone', 'Nothing for you right now.'), h('div', 'tmeta tnote', 'What only you can do shows here: items from the Team Lead, what sessions ask on their board cards, and sessions waiting at a prompt.'));
+    if (d.recent.length) {
+      const f = h('button', 'tmore', `${showRecent ? '▾' : '▸'} Recently finished`); f.dataset.k = 'recent'; f.setAttribute('aria-expanded', String(showRecent));
+      f.onclick = () => { showRecent = !showRecent; draw(true); };
+      out.push(f);
+      if (showRecent) for (const r of d.recent) {
+        const b = h('button', 'go', 'Bring back'); b.title = 'Put it back on the list'; b.dataset.k = 'b' + r.what + r.id;
+        b.onclick = () => { b.disabled = true; bring(r.what === 'skip' ? 'need:' + r.id + r.text : r.id, r.what, r.id); };
+        out.push(row('past', null, [h('div', 'ttext', r.text)], `${r.how} · ${ago(r.at)}`, b));
+      }
+    }
+    return out;
+  }
+  // Drawn only while open and only when something changed. Not while a mouse button is down in it (a new line under
+  // the pointer would swallow the click); the focused control keeps the focus.
+  let key = '', pressed = false;
   function draw(force) {
-    const l = lead();
-    box.classList.toggle('hidden', !l);
-    box.classList.toggle('on', !!l && S.activeTabId === l.id);
-    if (!l) return place();
-    const d = data(), folded = !!LAY.todoFolded, empty = !d.prompts.length && !d.needs.length && !d.items.length;
-    const k = JSON.stringify([folded, d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]),
-      d.items.map((x) => [x.id, x.text, x.project, x.session, [...busy].includes(x.id)]), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
-    if (k === key && !force) return place();
+    if (!S) return;
+    const d = data();
+    const open = new Set([...d.items, ...d.optional].map((i) => i.id).concat(d.needs.map((n) => 'need:' + n.tab.id + n.text)));
+    for (const k of busy.keys()) if (!open.has(k)) busy.delete(k);
+    drawButton(d);
+    if (!isOpen() || pressed) return;
+    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.items, d.optional, d.recent, [...busy], showRecent, S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
+    if (k === key && !force) return;
     key = k;
-    for (const id of busy) if (!d.items.some((x) => x.id === id)) busy.delete(id);
-    head.replaceChildren(h('span', 'chev', empty ? '' : folded ? '▸' : '▾'), h('span', 'ttl', 'Your to-do list'));
-    if (d.prompts.length) head.append(h('span', 'cnt wait', d.prompts.length === 1 ? `${d.prompts[0].tab.name} waits for your answer` : `${d.prompts.length} sessions wait for your answer`));
-    const n = d.needs.length + d.items.length;
-    head.append(h('span', 'cnt', n ? `${n} to do` : d.prompts.length ? '' : 'nothing for you right now'));
-    head.title = empty ? 'What only you can do shows here: items from the Team Lead, what board cards need from you, and sessions waiting at a prompt.' : folded ? 'Show the list' : 'Fold the list';
-    head.setAttribute('aria-expanded', String(!folded && !empty));
-    const keep = body.scrollTop;
-    body.replaceChildren();
-    body.classList.toggle('hidden', folded || empty);
-    for (const p of d.prompts) {
-      const t = h('div', 'tt'), who = h('div', 'twho', `${nameOf(p.tab)} waits for your answer`);
-      who.append(h('span', 'tmeta', ' · ' + ago(p.since)));
-      const q = h('div', 'tq', p.text); q.title = p.text;
-      t.append(who, q);
-      if (p.options && p.options.length) t.append(h('div', 'topts', p.options.join('   ')));
-      body.append(row('wait', t, goButton('Go to it', 'Open that session at its prompt. You answer it there.', p.tabId)));
-    }
-    for (const x of d.needs) {
-      const t = h('div', 'tt'), txt = h('div', 'ttext'); withLinks(txt, x.text);
-      t.append(txt, h('div', 'tmeta', `from ${nameOf(x.tab)}'s card · ${ago(x.at)}`));
-      body.append(row('need', h('span', 'tic', '!'), t, goButton('Open', 'Open that session. This line goes away when its card no longer needs anything.', x.tab.id)));
-    }
-    for (const x of d.items) {
-      const c = h('input'); c.type = 'checkbox'; c.id = 'todo-' + x.id; c.checked = c.disabled = busy.has(x.id); c.title = 'Done: the Team Lead is told';
-      c.onchange = () => {
-        busy.add(x.id); draw(true);
-        hq.todoTick(x.id, true);
-        toast(`Done: ${x.text.length > 60 ? x.text.slice(0, 59) + '…' : x.text} `, 'Undo', () => { busy.delete(x.id); hq.todoTick(x.id, false); });
-        setTimeout(() => { if (busy.delete(x.id)) draw(true); }, 3000); // main refused it (the file can't be written): still open
-      };
-      const t = h('div', 'tt'), txt = h('label', 'ttext'); txt.htmlFor = c.id; withLinks(txt, x.text);
-      t.append(txt, h('div', 'tmeta', [x.project, x.session && x.session.name, 'added ' + ago(x.createdAt)].filter(Boolean).join(' · ')));
-      const r = row('item' + (busy.has(x.id) ? ' ticked' : ''), c, t);
-      if (x.session && S.tabs.some((y) => y.id === x.session.id && y.role !== 'lead')) r.append(goButton('Open', 'Open that session', x.session.id));
-      body.append(r);
-    }
-    body.scrollTop = keep;
-    place();
+    const at = body.scrollTop, had = box.contains(document.activeElement) && document.activeElement !== box, was = had ? document.activeElement.dataset.k : null;
+    body.replaceChildren(...lines(d));
+    body.scrollTop = at;
+    if (had) { const same = was && [...box.querySelectorAll('[data-k]')].find((e) => e.dataset.k === was && !e.disabled); (same || box).focus({ preventScroll: true }); }
   }
-  // the Team Lead's terminal starts right under the panel, whichever tab is in front
-  let placed = '';
-  function place() {
-    const l = lead(), hgt = l ? box.offsetHeight : 0, now = (l ? l.id : '') + ':' + hgt;
-    for (const [id, x] of terms) {
-      const top = l && id === l.id ? hgt + 'px' : '';
-      if (x.el.style.top !== top) { x.el.style.top = top; placed = ''; }
-    }
-    if (now !== placed) { placed = now; const x = l && terms.get(l.id); if (x) requestAnimationFrame(() => fitTerm(x)); }
+
+  // ------------------------------------------------------------ open and close
+  // About as wide as the board; a narrow board is widened up to the button, which stays in sight
+  const WIDE = 360;
+  function size() {
+    const room = innerWidth - Math.ceil(btn.getBoundingClientRect().right) - 8;
+    box.style.width = Math.min(innerWidth, Math.max(Math.round($('#board').getBoundingClientRect().width) + 4, Math.min(WIDE, room))) + 'px';
   }
-  new ResizeObserver(() => { if (S) place(); }).observe(box);
-  setInterval(() => { if (S && LAY) draw(); }, 60e3); // "5m ago"
+  let giveBack = null, backTimer = null;
+  function open() {
+    if (!S || isOpen() || document.querySelector('.modal-back')) return;
+    hideMenu();
+    if (window.Search) Search.close(true);
+    giveBack = rememberFocus();
+    clearTimeout(backTimer);
+    showRecent = false; pressed = false; down = false;
+    size();
+    box.inert = false; box.classList.add('on'); back.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    body.scrollTop = 0;
+    draw(true);
+    box.focus({ preventScroll: true });
+  }
+  // refocus: give the focus back, unless it went somewhere else by itself meanwhile. A click outside keeps #todoBack
+  // for a moment more: the second half of a double click must not press what is under it either
+  function close(refocus, byClick) {
+    if (!isOpen()) return;
+    const ours = box.contains(document.activeElement) || document.activeElement === document.body;
+    box.classList.remove('on');
+    btn.setAttribute('aria-expanded', 'false');
+    clearTimeout(backTimer);
+    if (byClick) backTimer = setTimeout(() => back.classList.add('hidden'), 350); else back.classList.add('hidden');
+    if (refocus && ours && giveBack) giveBack();
+    box.inert = true; giveBack = null; down = false;
+  }
+  const toggle = () => (isOpen() ? close(true) : open());
+
+  btn.onmousedown = (e) => e.preventDefault(); // the focus stays where it was, so closing can give it back
+  btn.onclick = toggle;
+  back.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
+  back.onclick = (e) => { e.stopPropagation(); if (e.detail < 2) close(true, true); }; // detail 2: the double click that opened it
+  back.oncontextmenu = (e) => { e.preventDefault(); close(true, true); };
+  // a click on a control leaves the focus on the drawer, so a Space or Enter typed later presses nothing
+  box.addEventListener('mousedown', (e) => {
+    pressed = true;
+    if (e.target.closest('button, input, label')) { e.preventDefault(); box.focus({ preventScroll: true }); }
+  });
+  addEventListener('mouseup', () => { if (pressed) setTimeout(() => { pressed = false; draw(); }, 0); }, true);
+
+  // before a terminal, the note editor or the app's shortcuts see the key. Escape closes when it is let go: the focus
+  // goes to a terminal then, and a held Escape must not go on into Claude
+  let down = false;
+  addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'Digit6') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!e.repeat) toggle();
+      return;
+    }
+    if (!isOpen() || e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('.modal-back')) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) down = true; return; }
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) { // stays in the drawer
+      const all = [...box.querySelectorAll('button, input')].filter((b) => !b.disabled), i = all.indexOf(document.activeElement);
+      e.preventDefault(); e.stopImmediatePropagation();
+      const to = all[i < 0 ? (e.shiftKey ? all.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + all.length) % all.length];
+      if (to) { to.focus({ preventScroll: true }); to.scrollIntoView({ block: 'nearest' }); }
+      return;
+    }
+    if (shortcutFor(e)) close(true); // the shortcut then acts as if the drawer had not been there
+  }, true);
+  addEventListener('keyup', (e) => {
+    if (e.key !== 'Escape' || !down) return;
+    down = false; e.preventDefault(); e.stopImmediatePropagation();
+    close(true);
+  }, true);
+  addEventListener('blur', () => { down = false; pressed = false; });
+  addEventListener('resize', () => { if (isOpen()) size(); });
+
+  setInterval(() => draw(), 60e3); // "5m ago"
   window.renderTodo = () => draw();
+  window.Todo = { open, close, isOpen };
 })();

@@ -29,21 +29,12 @@
   document.body.append(box);
 
   const isOpen = () => !box.classList.contains('hidden');
-  // where the focus is now, as a function that puts it back (the note editor needs its caret too)
-  function place() {
-    const el = document.activeElement, s = getSelection();
-    const keep = el && el.isContentEditable && s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null;
-    return () => {
-      if (!el || el === document.body || !el.isConnected || !el.offsetParent) { focusTerm(S.activeTabId); return; }
-      el.focus({ preventScroll: true });
-      if (keep && keep[0].isConnected && keep[2].isConnected) try { getSelection().setBaseAndExtent(...keep); } catch {}
-    };
-  }
   function open() {
     if (!S || document.querySelector('.modal-back')) return;
     hideMenu();
+    if (window.Todo) Todo.close(true); // the to-do drawer goes first, and the focus back to where it was before it
     if (!isOpen()) {
-      if (!box.contains(document.activeElement) && !convo.contains(document.activeElement)) back = place();
+      if (!box.contains(document.activeElement) && !convo.contains(document.activeElement)) back = rememberFocus();
       box.classList.remove('hidden');
     }
     input.focus(); input.select();
@@ -293,7 +284,7 @@
 
   // called by render() and focusTerm() (app.js): another tab, or the terminal under the view, was asked for
   window.Search = {
-    open,
+    open, close,
     refresh: () => { if (C && S.activeTabId !== C.tab) closeConvo(); },
     toTerminal: () => closeConvo(),
   };

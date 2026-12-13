@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('hq', {
   restart: (id) => ipcRenderer.send('tab:restart', id),
   moveTab: (id, to) => ipcRenderer.send('tab:move', id, to),
   askLead: (text) => ipcRenderer.send('lead:ask', text),
-  todoTick: (id, done) => ipcRenderer.send('todo:tick', id, done),
+  todoDo: (what, id, on, text) => ipcRenderer.invoke('todo:do', what, id, on, text), // what: tick, remove, skip
   restoreLead: () => ipcRenderer.send('lead:restore'),
   newLead: () => ipcRenderer.send('lead:new'),
   previousLead: () => ipcRenderer.send('lead:previous'),

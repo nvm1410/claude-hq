@@ -20,7 +20,8 @@ const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const { createRemotes } = require('./remotes');
-const { createTodos } = require('./todos');
+const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
+const skipped = require('./skipped');
 const { waitingPrompt, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
@@ -100,7 +101,7 @@ const lessonRoots = () => (stateLoaded ? state.roots : [defaultRoot()]);
 const lessons = createLessons(DATA, log, { isWide: (f) => wideFolder(f, lessonRoots(), os.homedir()) });
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
-// the manager's to-do list, kept by the Team Lead (the panel at the top of its tab)
+// the manager's to-do list, kept by the Team Lead (the To do drawer)
 const todos = createTodos(DATA, log);
 // Keys: encrypted secrets that sessions can use (keys_run) but never read; safeStorage is only called after ready
 const keys = createKeys(DATA, log, safeStorage);
@@ -214,15 +215,17 @@ function publicState() {
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
-    todos: todos.snapshot(), prompts: state.tabs.filter((t) => prompting.has(t.id)).map((t) => { const p = prompting.get(t.id); return { tabId: t.id, since: p.since, text: p.text, options: p.options }; }),
+    todos: todos.snapshot(), todosRecent: todos.recent(), prompts: state.tabs.filter((t) => prompting.has(t.id) || devPrompts.has(t.id)).map((t) => { const p = prompting.get(t.id) || devPrompts.get(t.id); return { tabId: t.id, since: p.since, text: p.text, options: p.options }; }),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
-// the card as the manager sees it: an ask that a waiting message may answer is not shown yet (src/note-hold.js)
-const cardView = (id, c = state.board[id]) => hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0);
+// the card as the manager sees it: an ask that a waiting message may answer is not shown yet (src/note-hold.js), one
+// the manager skipped not any more (src/skipped.js)
+const cardView = (id, c = state.board[id]) => skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0));
+const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
 // Never keys or key names, notes, transcripts, terminal output, hq.log, task texts, session ids or file paths
 // beyond a folder's name.
@@ -488,7 +491,7 @@ function writeSessionFiles(tab) {
 
 function startPty(tab, cols, rows) {
   const r = R(tab.id);
-  if (r.proc) return;
+  if (r.proc || endingSessions) return;
   cols = cols || r.cols || lastSize.cols; rows = rows || r.rows || lastSize.rows;
   r.cols = cols; r.rows = rows;
   if (!fs.existsSync(tab.cwd)) {
@@ -619,7 +622,7 @@ function emit(tabId, d) {
 
 function killPty(tabId) {
   const r = rt.get(tabId);
-  if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} }
+  if (r && r.proc) { const p = r.proc; r.proc = null; try { p.kill(); } catch {} return p.pid; }
 }
 function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.screen.dispose(); r.screen = null; } }
 
@@ -670,7 +673,7 @@ const delivery = createDelivery({
   R, log, changed: () => changed(), queueChanged, waitReason: (t) => waitReason(t, true), flush: flushQueue,
   card: (t) => state.board[t.id], alive: (t) => tabById(t.id) === t,
   report: (t, why) => reportToLead(t, why),
-  notify: (t, c) => notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
+  notify: (t, c) => skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
 });
 // why its messages wait, for the hint on the tab and the note to the Team Lead
 function waitReason(tab, forLead = false) {
@@ -751,31 +754,53 @@ function tellLead(msg) {
   if (lead) sendText(lead, msg);
   else if (state.closedLead) { (state.closedLead.pending = state.closedLead.pending || []).push(cleanCtl(msg)); changed(); }
 }
-// The manager ticks an item in the panel: the Team Lead is told a few seconds later, so an Undo tells it nothing.
+// What the manager does in the drawer: tick an item, remove it, or skip what a board card asks (id: its tab, text: the
+// ask as shown). on: false takes it back. The Team Lead is told a few seconds later, so an Undo tells it nothing.
+// Returns { ok } or { error }, which the drawer shows.
 const TICK_TELL_MS = 7000;
 let tickTimer = null;
-function todoTick(id, done) {
+const skipInfo = (t) => ({ name: t.name, lead: t.role === 'lead', text: t.skipped.text });
+function todoDo(what, id, on, text) {
   try {
-    if (done) { if (todos.finish(id, 'manager', { told: false }).already) return; }
-    else if (todos.reopen(id)) tellLead(`[Claude HQ, automatic] The manager took back the tick on their to-do item [${id}] "${todos.byId(id).text}": it is open again.`);
-    log('todo:', id, done ? 'ticked' : 'reopened', 'by the manager');
-  } catch (e) { log('todo:', e.message); notify('The to-do list could not be saved', e.message, null); }
+    if (what === 'skip') {
+      const t = tabById(id); if (!t) throw new Error('That session is closed.');
+      if (on) {
+        if (!skipped.sameAsk(text, (state.board[id] || {}).needs)) throw new Error('That card asks for something else now.');
+        if (!skipped.isSkipped(t, text)) skipped.skip(t, text);
+      } else if (t.skipped) {
+        const info = skipInfo(t);
+        if (skipped.unskip(t)) tellLead(unskippedNote(info));
+      }
+      changed();
+    } else if (on) {
+      if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false })).already) return { ok: true };
+    } else {
+      const x = todos.byId(id), was = x && { ...x };
+      if (todos.reopen(id)) tellLead(reopenedNote(was));
+    }
+    log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager');
+  } catch (e) { log('todo:', e.message); push(); return { error: e.message }; }
   clearTimeout(tickTimer); tickTimer = setTimeout(tellTicks, TICK_TELL_MS);
   push();
+  return { ok: true };
 }
 function tellTicks() {
-  const list = todos.untold(); if (!list.length) return;
-  todos.markTold(list);
-  tellLead(`[Claude HQ, automatic] The manager ticked ${list.length === 1 ? 'an item' : list.length + ' items'} off their to-do list as done: ` +
-    list.map((x) => `[${x.id}] "${x.text}"${x.session ? ` (session "${x.session.name}")` : x.project ? ` (${x.project})` : ''}`).join('; ') + '. Go on with what was waiting for it.');
+  const ticked = todos.untold(), removed = todos.untoldRemoved(), tabs = state.tabs.filter((t) => t.skipped && !t.skipped.told);
+  const note = closedNote({ ticked, removed, skipped: tabs.map(skipInfo) });
+  if (!note) return;
+  if (ticked.length || removed.length) todos.markTold([...ticked, ...removed]);
+  for (const t of tabs) t.skipped.told = true;
+  if (tabs.length) save();
+  tellLead(note);
 }
-ipcMain.on('todo:tick', (_e, id, done) => todoTick(String(id), !!done));
+ipcMain.handle('todo:do', (_e, what, id, on, text) => (['tick', 'remove', 'skip'].includes(what) ? todoDo(what, String(id), !!on, String(text || '')) : { error: 'unknown' }));
 
 // Sessions waiting at a prompt only the manager can answer (src/prompt-watch.js): looked at every 2 s, shown in the
-// panel, and told to the Team Lead once when one has waited a while. HQ never answers one.
+// drawer, and told to the Team Lead once when one has waited a while. HQ never answers one.
 const PROMPT_TELL_MS = DEV && /^\d+$/.test(process.env.HQ_DEV_PROMPT_TELL || '') ? Number(process.env.HQ_DEV_PROMPT_TELL) * 1000 : 20_000;
 const PROMPT_GAP_MS = 2 * 60_000; // a session going from one prompt to the next: at most one note in this time
 const prompting = new Map(); // tab id -> { since, text, options, told }
+const devPrompts = new Map(); // HQ_DEV only: made-up ones (dev-cmd prompt)
 let promptBusy = false;
 async function lookForPrompts() {
   if (promptBusy) return;
@@ -876,6 +901,7 @@ function closeTab(tabId, by = 'manager') {
   const closing = tabById(tabId);
   // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
   // it is needed. Worker reports that arrive meanwhile wait for it, and so do those not typed yet.
+  if (closing && closing.skipped && !closing.skipped.told) tellTicks(); // skipped just now, not told yet
   const unsent = closing && rt.has(tabId) ? pending(R(tabId)) : [];
   if (unsent.length) log('typing:', closing.name, 'closed with', unsent.length, 'waiting (kept for when it is reopened)');
   if (closing && closing.role === 'lead') {
@@ -1033,6 +1059,7 @@ function boardUpdate(tab, a) {
     updatedAt: Date.now(),
   };
   card.history = [{ at: card.updatedAt, status: card.status, headline: card.headline }, ...(prev.history || [])].slice(0, 30);
+  if (skipped.isOver(tab, card.needs)) { if (!tab.skipped.told) tellTicks(); skipped.unskip(tab); } // it asks for something different
   state.board[tab.id] = card;
   changed();
   if (card.status === 'done') tickNotes(tab, card.updatedAt);
@@ -1069,7 +1096,7 @@ function reportToLead(tab, waits = '') {
   const note = stop || leadReport.needsNote(tab, state.board[tab.id], runTag(tab));
   if (!note) return;
   save();
-  const msg = note + (waits ? ` A message for this worker still waits (${waits}), so this may be out of date.` : '') + (stop ? pendingLessonsNote() : '');
+  const msg = note + (skipped.isSkipped(tab, state.board[tab.id].needs) ? ' The manager skipped this request already: they don\'t want to do it.' : '') + (waits ? ` A message for this worker still waits (${waits}), so this may be out of date.` : '') + (stop ? pendingLessonsNote() : '');
   if (parked) { state.closedLead.pending.push(msg); save(); } else sendText(lead, msg);
 }
 
@@ -1182,28 +1209,30 @@ const T = {
   },
 };
 const TODO_SESSION = { type: 'string', description: 'Optional: name or id of the session it is about; the manager gets a button that opens it.' };
+const TODO_OPTIONAL = { type: 'boolean', description: 'true: nice to have or no hurry; it goes last, in its own group. Not given: an item whose text starts with "Optional" or "No hurry" counts as optional.' };
 const LEAD_T = {
   todo_add: {
-    description: 'Put something on the manager\'s to-do list: a panel at the top of your tab with everything the manager personally has to do (press a button, decide, sign in, top up a wallet, try something by hand). One item per action, in plain words, short, starting with what to do (e.g. "Press Publish on the staging site: https://..."). Add it as soon as you know of it, instead of only mentioning it in your reply, and only for things no session can do itself. Not needed for what a worker\'s card asks in needs_from_manager or for a session waiting at a prompt: those show in the panel by themselves. When the manager ticks an item, Claude HQ types a note to you.',
+    description: 'Put something on the manager\'s to-do list: a drawer they open with the "To do" button, with everything the manager personally has to do (press a button, decide, sign in, top up a wallet, try something by hand). One item per action, in plain words, short, starting with what to do (e.g. "Press Publish on the staging site: https://..."). Add it as soon as you know of it, instead of only mentioning it in your reply, and only for things no session can do itself. Not needed for what a worker\'s card asks in needs_from_manager or for a session waiting at a prompt: those show in the list by themselves. When the manager ticks an item (done) or removes it (they don\'t want to do it), Claude HQ types a note to you. A removed item is refused if you add it again.',
     inputSchema: { type: 'object', properties: {
       text: { type: 'string', description: 'What the manager has to do, one short sentence (max 500 characters).' },
       project: { type: 'string', description: 'Optional: the project it belongs to, e.g. "signal-desk".' },
       session: TODO_SESSION,
+      optional: TODO_OPTIONAL,
     }, required: ['text'] },
   },
   todo_update: {
     description: 'Change an open item on the manager\'s to-do list. Only the fields you pass change.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from todo_list.' },
-      text: { type: 'string' }, project: { type: 'string' }, session: TODO_SESSION,
+      text: { type: 'string' }, project: { type: 'string' }, session: TODO_SESSION, optional: TODO_OPTIONAL,
     }, required: ['id'] },
   },
   todo_list: {
     description: 'The manager\'s to-do list as they see it: the open items with their ids, what board cards need from them, and sessions waiting at a prompt. Check it before you add an item, and when you tell the manager what is waiting for them.',
-    inputSchema: { type: 'object', properties: { done: { type: 'boolean', description: 'Also the last 20 finished items. Default false.' } } },
+    inputSchema: { type: 'object', properties: { done: { type: 'boolean', description: 'Also the last 20 finished items and, apart from them, the last 20 the manager removed. Default false.' } } },
   },
   todo_finish: {
-    description: 'Take an item off the manager\'s to-do list because it is done or no longer needed (the manager did it and told you, or it turned out unnecessary). The manager can also tick it themselves.',
+    description: 'Take an item off the manager\'s to-do list because it is done or no longer needed (the manager did it and told you, or it turned out unnecessary). The manager can also tick or remove it themselves.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from todo_list.' },
       note: { type: 'string', description: 'Optional: why, if it is not simply done.' },
@@ -1362,7 +1391,7 @@ async function callTool(tab, name, a = {}) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}` : ''}${waitingLine(t)}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
       }).join('\n') + recentlyClosed() || 'No sessions.';
     case 'read_session': {
       const t = findSessionStrict(a.session);
@@ -1370,7 +1399,7 @@ async function callTool(tab, name, a = {}) {
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
       const c = state.board[t.id] || {};
       const conv = transcripts.read(t.sessionId, t.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
-      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
+      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + skippedMark(t, c) + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
     }
     case 'notes_list':
       return notes.listText();
@@ -1431,7 +1460,7 @@ async function callTool(tab, name, a = {}) {
         if (!t && String(a.session).trim()) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
         session = t ? { id: t.id, name: t.name } : null;
       }
-      const x = name === 'todo_add' ? todos.add({ text: a.text, project: a.project, session }, tab.name) : todos.update(a.id, { text: a.text, project: a.project, session });
+      const x = name === 'todo_add' ? todos.add({ text: a.text, project: a.project, session, optional: a.optional }, tab.name) : todos.update(a.id, { text: a.text, project: a.project, session, optional: a.optional });
       log('todo:', x.id, name === 'todo_add' ? 'added' : 'changed', 'by the Team Lead');
       push();
       return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}`;
@@ -1441,13 +1470,15 @@ async function callTool(tab, name, a = {}) {
       const r = todos.finish(a.id, tab.name, { note: a.note });
       log('todo:', r.item.id, 'finished by the Team Lead');
       push();
-      return r.already ? `[${r.item.id}] was done already (by ${r.item.doneBy}).` : `Finished [${r.item.id}] ${r.item.text}`;
+      return r.already ? (r.item.removed ? `[${r.item.id}] was removed by the manager already.` : `[${r.item.id}] was done already (by ${r.item.doneBy}).`) : `Finished [${r.item.id}] ${r.item.text}`;
     }
     case 'todo_list': {
       if (!lead) break;
       const needs = state.tabs.filter((t) => (cardView(t.id) || {}).needs).map((t) => `- ${t.name}: ${cardView(t.id).needs}`);
       const waits = state.tabs.filter((t) => prompting.has(t.id)).map((t) => `- ${t.name}: "${promptLine(prompting.get(t.id))}"`);
-      return todos.listText(a.done === true) + (needs.length ? '\n\nAlso in the panel, from board cards:\n' + needs.join('\n') : '') +
+      const skips = state.tabs.filter((t) => (cardView(t.id) || {}).skipped).map((t) => `- ${t.name}: ${cardView(t.id).skipped}`);
+      return todos.listText(a.done === true) + (needs.length ? '\n\nAlso in the list, from board cards:\n' + needs.join('\n') : '') +
+        (skips.length ? '\n\nAsked by board cards, but skipped by the manager (they don\'t want to do it):\n' + skips.join('\n') : '') +
         (waits.length ? '\n\nSessions waiting at a prompt (quoted from their screens, only the manager answers them):\n' + waits.join('\n') : '');
     }
     case 'close_session': {
@@ -2291,7 +2322,14 @@ function devControl() {
       fs.writeFileSync(path.join(DATA, 'search-out.json'), JSON.stringify({ tookMs: Math.round(performance.now() - t0), rssMB: Math.round(process.memoryUsage().rss / 1e6), ...r }, null, 1));
     }
     if (c.type === 'quit') app.quit();
-    if (c.type === 'tick') { const x = todos.open().find((y) => y.id === c.id || y.text === c.text) || todos.byId(c.id); if (x) todoTick(x.id, c.on !== false); } // the panel's checkbox
+    if (c.type === 'tick') { const x = todos.open().find((y) => y.id === c.id || y.text === c.text) || todos.byId(c.id); if (x) todoDo(c.what === 'remove' ? 'remove' : 'tick', x.id, c.on !== false); } // the drawer's checkbox, or its ✕
+    // {"type":"media","features":{"prefers-reduced-motion":"reduce","prefers-color-scheme":"light"}}: as if Windows said so
+    if (c.type === 'media' && win) {
+      const dbg = win.webContents.debugger;
+      try { if (!dbg.isAttached()) dbg.attach('1.3'); await dbg.sendCommand('Emulation.setEmulatedMedia', { features: Object.entries(c.features || {}).map(([name, value]) => ({ name, value: String(value) })) }); } catch (e) { log('dbg', e.message); }
+    }
+    // {"type":"prompt","tab":…,"text":"…","options":[…]}: a made-up waiting prompt (only shown); without text it is gone
+    if (c.type === 'prompt') { const t = findTab(c.tab); if (t) { if (c.text) devPrompts.set(t.id, { text: String(c.text), options: c.options || [], since: Date.now() }); else devPrompts.delete(t.id); push(); } }
     if (c.type === 'assistant') { const t = findTab(c.tab); if (t) setAssistant(t.id, c.on !== false); } // the tab menu's item
     if (c.type === 'close' && win) win.close(); // what the X does
     if (c.type === 'quitask') requestQuit('dev'); // what the tray's Quit does
@@ -2322,10 +2360,11 @@ function devControl() {
       }
     }
     if (c.type === 'key' && wc) {
+      // "only": "down" or "up" sends just that half, so a test can hold a key
       for (const k of [].concat(c.keys)) {
         const parts = k.split('+'); const key = parts.pop(); const mods = parts.map(m => m.toLowerCase());
-        wc.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods });
-        wc.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods });
+        if (c.only !== 'up') wc.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods });
+        if (c.only !== 'down') wc.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods });
         await pause(40);
       }
     }
@@ -2392,6 +2431,7 @@ app.whenReady().then(() => {
 // a key copied less than 30 s ago is still on the clipboard: clear it (if it is still there) before quitting
 const keysClipPending = new Set();
 let keysQuitClearing = false;
+let endingSessions = false, sessionsGone = false;
 app.on('before-quit', (e) => {
   if (keysClipPending.size && !keysQuitClearing) {
     e.preventDefault();
@@ -2399,13 +2439,24 @@ app.on('before-quit', (e) => {
     Promise.race([Promise.all([...keysClipPending].map((f) => f())), new Promise((r) => setTimeout(r, 4000))]).finally(() => app.quit());
     return;
   }
-  quitting = true; // from here on the window really closes (its X otherwise only hides it)
+  if (sessionsGone) return saveAll();
+  // Saved before anything else: an installer or Windows may end HQ while it waits below. Then the terminals are ended
+  // and HQ stays until they are gone (src/closing.js says why); a second quit meanwhile changes nothing.
+  e.preventDefault();
+  if (endingSessions) return;
+  endingSessions = quitting = true; // from here on the window really closes (its X otherwise only hides it)
   log('quitting: saving');
-  for (const id of rt.keys()) killPty(id);
+  saveAll();
+  log('quitting: saved');
   phone.stop();
   remotes.stop();
   clipHelper.stop();
-  saveAll();
   if (tray) { tray.destroy(); tray = null; }
+  const t0 = Date.now(), pids = [...rt.keys()].map(killPty).filter(Boolean);
+  closing.waitGone(pids).then((left) => {
+    log('quitting:', pids.length, 'sessions ended in', Date.now() - t0, 'ms' + (left.length ? ', still there: ' + left.length : ''));
+    sessionsGone = true;
+    app.quit();
+  });
 });
 app.on('window-all-closed', () => app.quit());

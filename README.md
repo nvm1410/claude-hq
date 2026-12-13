@@ -468,21 +468,36 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
 
 ## Your to-do list (since 0.16.0)
 
-The panel at the top of the **Team Lead** tab has everything only you can do, in one place. Click its title to fold it to
-one line. It takes its room from the Team Lead's terminal only, so it never covers it. Three kinds of lines:
+Everything only you can do, in one place. The **To do** button in the top bar shows how many things are open and is in
+sight from every tab. Press it (or **Ctrl+Shift+6**) and the list slides in on the right, over the board, as high as the
+window (a drawer since 0.19.0; before, it was a panel above the Team Lead's terminal). It lies on top: no terminal changes
+size. A click outside, Esc or the button closes it, and the keyboard goes back to where it was. That click only closes
+it: it does not press what is under it. After a start it is closed.
 
-- **☐ Items the Team Lead added** (`todo_add`, `todo_update`, `todo_list`, `todo_finish`; no other session has these). Tick
-  one when it is done: the Team Lead is told 7 s later, so *Undo* in the toast tells it nothing. A tick you take back later
-  is told too. Kept in `todos.json`; the last 100 finished ones stay there.
-- **! What a board card needs from you** (its *Needs you* line). It goes away when the card no longer needs anything.
-  Since 0.17.0 the Team Lead is told once about each such text of a worker it started, also while the worker goes on
-  working.
-- **A session that waits for your answer** at a Claude Code prompt (trust this folder, a permission, a question): who, the
+The button is **orange** while a session waits for your answer. In this order:
+
+- **Waiting for your answer**: a session at a Claude Code prompt (trust this folder, a permission, a question): who, the
   prompt's text as read from its screen, the answers, and **Go to it**, which opens that tab at the prompt. This includes
   the Assistant. If it still waits after 20 s the Team Lead gets one note about it. **HQ never answers, pre-accepts or skips a
-  prompt**, and changes no permission setting: you answer in the session's own terminal.
+  prompt**, and changes no permission setting: you answer in the session's own terminal. It goes away once answered.
+- **Asked by a session**: what a board card says it needs from you (its *Needs you* line). It goes away when the card no
+  longer needs anything. Since 0.17.0 the Team Lead is told once about each such text of a worker it started, also while
+  the worker goes on working.
+- **From the Team Lead**: items it added (`todo_add`, `todo_update`, `todo_list`, `todo_finish`; no other session has these).
+- **Optional, no hurry**: those it marked optional (`optional: true`), or whose text starts with "Optional" or "No hurry".
 
-Code: `src/todos.js`, `src/prompt-watch.js` (reads the prompt), `src/renderer/todo.js` (the panel).
+**Done and Remove are two things.** Tick an item when it is done. Press **✕** when you don't want to do it: the Team Lead is
+told so, must not add it again (the same text is refused) and says so once if something depends on it. A card's request
+has a ✕ too: it is then hidden everywhere HQ says *needs you* for it (the card, the counts, the badge, the phone view,
+Windows notifications) until that card asks for something different. The Team Lead is told 7 s after a tick or a ✕, so
+*Undo* in the message at the bottom tells it nothing; what you take back later is told too. **Recently finished** at the
+end of the list has the last ones, with **Bring back**.
+
+Kept in `todos.json`: the last 100 finished and the last 100 removed ones stay there. 0.18.0 and older can read the file;
+they show a removed item as finished. Skipped card requests are kept with their tab in `state.json`.
+
+Code: `src/todos.js`, `src/skipped.js` (card requests you removed), `src/prompt-watch.js` (reads the prompt),
+`src/renderer/todo.js` (the button and the drawer). Check: `npm run test:todo`.
 
 ## Search (since 0.17.0)
 
@@ -554,12 +569,18 @@ asks first when a session is working, is at a prompt, or is idle while its card 
 run or on a wake-up, which a quit cancels). Windows shutting down, an installer and `"Claude HQ.exe" --quit` (clean
 quit without asking, used by `npm run install:hq`) are never held up by this.
 
+A quit saves everything first, then ends the sessions and waits until they are gone (at most 6 s). hq.log has a line for
+each step (`quitting: saving`, `quitting: saved`, `quitting: 7 sessions ended in 223 ms`).
+
 **Running work stops when you quit the app.** The
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
 
 ## Changes
 
+- **0.19.0** Your to-do list is a drawer on the right, opened with the **To do** button or Ctrl+Shift+6 from any tab. ✕ removes
+  what you don't want to do, also what a card asks, and the Team Lead is told. Optional items come last. Quitting HQ takes
+  under a second instead of 5 to 20.
 - **0.18.0** A busy worker gets the Team Lead's messages at its next step instead of when it stops, and shows them in its
   tab. No more false *needs you* while a message that may answer it is still on its way.
 - **0.17.0** Search in all sessions and notes: the field above the board or Ctrl+Shift+F. A click on a result takes you
@@ -631,14 +652,15 @@ folder (a damaged file is kept aside as `running.json.bad-<time>`, never silentl
 testing Claude's terminal, clipboard, transcripts, installing) and points to the scripts that do the risky steps:
 `npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
 install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
-auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data),
+auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data), `npm run test:todo` (the to-do drawer
+with real clicks and keys),
 `scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do panel's checkbox: `{"type":"tick","text":"…","on":false}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

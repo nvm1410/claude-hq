@@ -80,7 +80,7 @@ const sectionViews = {};   // sections that draw themselves (Playbook, Running, 
 function migrateLayout(raw) {
   const o = raw && typeof raw === 'object' ? raw : {};
   const num = (v, d, lo, hi) => (v != null && Number.isFinite(+v) && +v > 0 ? Math.round(Math.max(lo, Math.min(hi, +v))) : d);
-  const L = { section: 'folders', collapsed: false, widths: {}, board: num(o.board, 380, 240, 760), todoFolded: !!o.todoFolded };
+  const L = { section: 'folders', collapsed: false, widths: {}, board: num(o.board, 380, 240, 760) };
   if (SECTIONS.includes(o.section)) { L.section = o.section; L.collapsed = !!o.collapsed; }
   else if ('sideHidden' in o || 'notesHidden' in o) {
     L.collapsed = !!o.sideHidden && !!o.notesHidden;
@@ -680,25 +680,41 @@ function fitActive() {
 }
 function focusTerm(id) { if (window.Search) Search.toTerminal(); const x = terms.get(id); if (x) x.term.focus(); }
 
-function appShortcut(e) {
+// where the focus is now, as a function that puts it back (the note editor needs its caret too). For what opens over
+// the page and gives the focus back when it closes: the search and the to-do drawer. A terminal's focus goes to the
+// tab in front, which may be another one by then
+function rememberFocus() {
+  const el = document.activeElement, s = getSelection();
+  const keep = el && el.isContentEditable && s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null;
+  return () => {
+    if (!el || el === document.body || !el.isConnected || !el.offsetParent || el.closest('.xterm')) { focusTerm(S.activeTabId); return; }
+    el.focus({ preventScroll: true });
+    if (keep && keep[0].isConnected && keep[2].isConnected) try { getSelection().setBaseAndExtent(...keep); } catch {}
+  };
+}
+
+// what an app shortcut does, as a function, or null when the key is none
+function shortcutFor(e) {
   // Ctrl+B shows / hides the side panel with its last section, like VS Code (in a note, Ctrl+B is still bold: the
   // editor handles it first)
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') { togglePanel(); return true; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') return togglePanel;
   // Ctrl+Shift+1..5 go to Folders, Notes, Playbook, Running, Keys (the icons top to bottom); Ctrl+Shift+E is Folders too,
   // as VS Code's Explorer. Claude Code binds none of these, and the note editor only uses Ctrl+Shift+8/9/Z.
+  // (Ctrl+Shift+6 is the to-do drawer, todo.js; Ctrl+Shift+F the search, search.js)
   if (e.ctrlKey && e.shiftKey && !e.altKey) {
     const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', Digit5: 'keys', KeyE: 'folders' }[e.code];
-    if (sec) { jumpSection(sec); return true; }
+    if (sec) return () => jumpSection(sec);
   }
-  if (e.ctrlKey && e.key === 'Tab') { cycle(e.shiftKey ? -1 : 1); return true; }
+  if (e.ctrlKey && e.key === 'Tab') return () => cycle(e.shiftKey ? -1 : 1);
   // Ctrl+Shift so Claude keeps its own Ctrl+W / Ctrl+T in the prompt
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { newSession(selected); return true; }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'w') { if (S.activeTabId) closeTab(S.activeTabId); return true; }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { hq.devtools(); return true; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'l' && e.shiftKey) { $('#askText').focus(); return true; }
-  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') { if (window.Notes) Notes.capture(); return true; }
-  return false;
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') return () => newSession(selected);
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'w') return () => { if (S.activeTabId) closeTab(S.activeTabId); };
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') return () => hq.devtools();
+  if (e.ctrlKey && e.key.toLowerCase() === 'l' && e.shiftKey) return () => $('#askText').focus();
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') return () => { if (window.Notes) Notes.capture(); };
+  return null;
 }
+function appShortcut(e) { const go = shortcutFor(e); if (go) go(); return !!go; }
 addEventListener('keydown', (e) => { if (!e.target.closest('.xterm') && appShortcut(e)) e.preventDefault(); });
 function cycle(d) {
   const ids = S.tabs.map((t) => t.id);
@@ -741,7 +757,7 @@ function render() {
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
   if (window.Notes) Notes.refresh();
   if (window.Search) Search.refresh(); // its read-only conversation closes when another tab comes to the front (search.js)
-  if (window.renderTodo) window.renderTodo(); // the manager's to-do list in the Team Lead tab (todo.js)
+  if (window.renderTodo) window.renderTodo(); // the To do button and the drawer (todo.js)
   renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
@@ -756,8 +772,9 @@ function render() {
         hq.ensure(ax.id, ax.term.cols, ax.term.rows); // start (or resume) claude when its tab is first shown
         // the side panel sits beside the terminal: never pull the focus out of a note, a lesson or a Running form
         // the manager is typing in (clicking a tab or a card focuses its terminal by itself)
+        // nor out of the open to-do drawer: what is typed there must not land in a terminal
         const inNotes = document.activeElement && document.activeElement.closest('#panel');
-        if (!(inNotes && Date.now() - notesTouched < 3000)) ax.term.focus();
+        if (!(inNotes && Date.now() - notesTouched < 3000) && !(window.Todo && Todo.isOpen())) ax.term.focus();
       });
     }
   }
@@ -1044,6 +1061,7 @@ function renderBoard() {
     card.onclick = () => { if (String(getSelection())) return; if (openCards.has(t.id)) openCards.delete(t.id); else openCards.add(t.id); renderBoard(); };
     card.ondblclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     if (!isOpen) { frag.append(card); continue; }
+    if (c.skipped) card.append(h('div', 'skipd', 'You skipped: ' + c.skipped)); // brought back from the to-do drawer
     if (c.summary) card.append(withLinks(h('div', 'sum'), c.summary));
     if (c.next && c.status !== 'done') card.append(withLinks(h('div', 'next'), 'Next: ' + c.next));
     const meta = h('div', 'meta');
