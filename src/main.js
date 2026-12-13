@@ -639,7 +639,7 @@ function killPty(...tabIds) {
 }
 function disposeScreen(tabId) { const r = rt.get(tabId); if (r && r.screen) { r.screen.dispose(); r.screen = null; } }
 
-// type a message into a session as if the manager typed it (src/typing.js: only while it is idle, one message at a
+// type a message into a session (src/typing.js: only while it is idle, one message at a
 // time and in order, cleaned of control characters, and never an Enter on a prompt that came up after the paste)
 // A look at the session's screen before each paste (an empty input box) and each Enter (HQ's paste in it).
 async function screenAllows(r, phase, message) {
@@ -663,9 +663,10 @@ const typing = createTyping({
 const tabOfRun = (r) => state.tabs.find((x) => rt.get(x.id) === r);
 const canType = typing.canType;
 // lead: a message the Team Lead sent with send_to_session; a busy session may get it between two steps
-function sendText(tab, text, { lead = false } = {}) {
+// (src/step-delivery.js), unless idle: it waits to be typed
+function sendText(tab, text, { lead = false, idle = false } = {}) {
   const r = R(tab.id), t = cleanCtl(String(text));
-  r.queue.push(lead ? steps.leadItem(t) : t);
+  r.queue.push(lead ? steps.leadItem(t, { idle }) : t);
   queueChanged(tab);
   if (!r.proc) startPty(tab);
   else flushQueue(tab);
@@ -1317,9 +1318,10 @@ const LEAD_T = {
     }, required: ['id'] },
   },
   send_to_session: {
-    description: 'Type a message into an existing session, as if the manager typed it (follow-ups, answers, course corrections). Starts the session if it is paused. A session that is working gets it between two of its steps (or when its turn ends), so never send it twice; the answer says which way it goes.',
+    description: 'Send a message to an existing session (follow-ups, answers, course corrections). Claude HQ puts a first line above it that says it comes from you, the Team Lead, and that the manager did not type it. Starts the session if it is paused. A session that is working gets it between two of its steps (or when its turn ends), so never send it twice; the answer says which way it goes.',
     inputSchema: { type: 'object', properties: {
       session: { type: 'string' }, message: { type: 'string' },
+      when_idle: { type: 'boolean', description: 'true for a message that passes on the manager\'s approval: it waits until the session is idle and is typed, not handed over between two steps. What you send after it waits behind it. Default false.' },
     }, required: ['session', 'message'] },
   },
 };
@@ -1600,9 +1602,11 @@ async function callTool(tab, name, a = {}) {
       const tr = R(t.id);
       const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
       const was = liveLabel(tr.live);
-      sendText(t, String(a.message), { lead: true });
+      const idle = a.when_idle === true;
+      sendText(t, String(a.message), { lead: true, idle });
       const way = steps.way(tr);
       if (queued && way) return `On its way to ${t.name} (now ${was}): ${way} No need to send it again.`;
+      if (queued && idle) return `Waiting for ${t.name} (now ${was}) to be idle: Claude HQ then types it in, marked as from you. What you send after it waits behind it. No need to send it again.`;
       // HQ types only into an idle session with an empty input box: say so when the message has to wait
       return queued ? `Queued for ${t.name} (now ${was}): Claude HQ types it in as soon as it is idle at its prompt, with nothing unsent in its input box.` : `Message handed to ${t.name}. If the manager has unsent text in its input box, it waits for that first.`;
     }
@@ -2314,7 +2318,7 @@ function devControl() {
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
     if (c.type === 'raw') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.proc) r.proc.write(c.text); }
-    if (c.type === 'input') { const t = findTab(c.tab); if (t) managerInput(t.id, String(c.text)); } // as if the manager typed it
+    if (c.type === 'input') { const t = findTab(c.tab); if (t) managerInput(t.id, String(c.text)); } // plays the manager's own keys (tests)
     if (c.type === 'screen') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.screen) { await r.screen.settle(); fs.writeFileSync(path.join(DATA, 'screen.txt'), r.screen.rows().join('\n')); } }
     if (c.type === 'osdrop' && win) { // a real file drop through Chromium's input pipeline, like Explorer
       const dbg = win.webContents.debugger;

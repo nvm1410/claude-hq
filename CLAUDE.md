@@ -86,6 +86,10 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   (src/step-delivery.js). That answer holds `additionalContext` and `systemMessage` only, never a decision, and only
   `send_to_session` may mark a message `{ lead: true }`; tests enforce both. Hooks also fire in helper agents
   (`agent_id` in the event): never answer those. Claude Code cuts hook text at 10,000 characters.
+- A message of the Team Lead never looks like the manager's own words: `FROM` (src/step-delivery.js) is the first line of each typed
+  one, and the hook text says it is no approval. Claude Code stores whatever HQ types as typed by a person, so that line is the
+  only difference. Approvals go with `when_idle` (typed): Claude Code's auto-mode check seems not to count hook text as consent.
+  Don't change either to get past that check; that is the manager's decision.
 - A handed message counts as delivered only when the transcript has the `hook_additional_context` attachment and an
   assistant entry after it. After a Claude Code update check that with one message to a busy worker in a dev instance:
   hq.log must say `steps: … is in the conversation`.

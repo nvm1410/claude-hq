@@ -223,7 +223,7 @@ test('a compaction right after the handover: sent again at the next step, and it
 
 test('a restart right after the handover: neither lost nor doubled', async (t) => {
   let w = fakeWorker(t); w.send('m'); w.send('n'); w.step(); // in the transcript, HQ did not look yet
-  assert.deepStrictEqual(w.state.queue, ['m', 'n']);
+  assert.deepStrictEqual(w.state.queue.map(steps.fromLead), ['m', 'n']);
   w = w.restart(); assert.deepStrictEqual(w.pending(), []);
   let x = fakeWorker(t); x.send('m'); x.step({ lost: true }); await x.wait(5000); x = x.restart();
   assert.deepStrictEqual(x.pending(), ['m']);
@@ -274,12 +274,82 @@ test('a handed message is in read_session and the search; a tool result that imi
 // ---------------------------------------------------------------- main.js
 test('main.js: only send_to_session marks a message as the Team Lead\'s, and only PostToolBatch gets an answer', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.strictEqual(src.split('{ lead: true }').length, 2);
-  assert.match(src.slice(src.indexOf("case 'send_to_session': {")), /^[^\n]*\n\s+if \(!lead\) break;[\s\S]{0,700}sendText\(t, String\(a\.message\), \{ lead: true \}\)/);
+  assert.strictEqual(src.split(/sendText\([^\n]*lead: true/).length, 2);
+  assert.match(src.slice(src.indexOf("case 'send_to_session': {")), /^[^\n]*\n\s+if \(!lead\) break;[\s\S]{0,700}const idle = a\.when_idle === true;\s+sendText\(t, String\(a\.message\), \{ lead: true, idle \}\)/);
   const hook = src.slice(src.indexOf('function onHook('), src.indexOf('\n}\n', src.indexOf('function onHook(')));
   assert.deepStrictEqual(hook.match(/return [^;]+;/g), ['return delivery.handOver(tab, ev);']);
   assert.match(src, /PostToolBatch: hook\(\)/);
   for (const what of ['cardView(id, c)', 'card(cardView(t.id)', 'cardView(t.id) || {}).needs']) assert.ok(src.includes(what), what);
+});
+
+// ---------------------------------------------------------------- who sent it, and a message with the manager's approval
+const FIRST = '[Claude HQ] This message is from the Team Lead, sent through Claude HQ. The manager did not type it.';
+
+test('when_idle: never handed over between steps, typed once the session is idle, and what comes after waits behind it', async (t) => {
+  const w = fakeWorker(t);
+  w.send('first'); w.send('The manager wrote: yes, merge PR 5', { lead: true, idle: true }); w.send('then check the page');
+  assert.ok(w.step()); assert.deepStrictEqual(w.got(), ['first'], 'what was sent before it still goes in at once');
+  for (let i = 0; i < 5; i++) { await w.wait(60_000); assert.strictEqual(w.step(), null); }
+  assert.deepStrictEqual(w.got(), ['first']); assert.strictEqual(w.pending().length, 2);
+  await w.turnEnds(); for (let i = 0; i < 50 && !w.typed.length; i++) await w.wait(200);
+  assert.deepStrictEqual(w.typed, ['The manager wrote: yes, merge PR 5'], 'typed, and alone');
+  w.turnStarts(); w.step();
+  assert.deepStrictEqual(w.got(), ['first', 'The manager wrote: yes, merge PR 5', 'then check the page']);
+});
+
+test('when_idle: a message that waits holds back the card\'s ask, as any other; and it survives a restart as one that waits', async (t) => {
+  const w = fakeWorker(t);
+  w.send('yes, merge it', { lead: true, idle: true });
+  w.board('needs_input', 'May I merge?'); assert.ok(!w.needsManager()); assert.deepStrictEqual([w.managerNotes, w.leadNotes], [[], []]);
+  const x = w.restart(); x.start(); x.live('waiting'); x.box = 'a draft'; x.turnStarts(); x.step();
+  assert.deepStrictEqual(x.got(), [], 'still not handed over'); x.box = '';
+  await x.turnEnds(); await x.wait(5000);
+  assert.deepStrictEqual(x.typedRaw, [FIRST + '\n\nyes, merge it'], 'typed once, with one first line');
+});
+
+test('when_idle: send_to_session\'s answer says that it waits', () => {
+  const r = { proc: {}, live: 'working', queue: [steps.leadItem('a', { idle: true })] };
+  assert.strictEqual(steps.way(r), ''); r.queue.push(steps.leadItem('b')); assert.strictEqual(steps.way(r), '', 'one behind it neither');
+  r.handed = { items: [steps.leadItem('c')] }; assert.strictEqual(steps.way(r), '');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.match(src, /if \(queued && idle\) return `Waiting for \$\{t\.name\} \(now \$\{was\}\) to be idle: Claude HQ then types it in, marked as from you\. What you send after it waits behind it\./);
+  assert.match(src, /when_idle: \{ type: 'boolean', description: 'true for a message that passes on the manager\\'s approval: it waits until the session is idle and is typed/);
+});
+
+test('every typed message of the Team Lead says first who sent it; HQ\'s notes and the manager\'s own texts stay as they are', async (t) => {
+  for (const o of [{ lead: true }, { lead: true, idle: true }]) {
+    const w = fakeWorker(t); await w.turnEnds(); w.send('Go on', o); await w.wait(5000);
+    assert.deepStrictEqual(w.typedRaw, [FIRST + '\n\nGo on']);
+  }
+  const own = fakeWorker(t); await own.turnEnds(); own.send('my note', {}); await own.wait(5000); assert.deepStrictEqual(own.typedRaw, ['my note']);
+  const it = { ...steps.leadItem('Go on'), again: 'interrupted' };
+  assert.ok(steps.textOf(it).startsWith(FIRST + '\n\n[Claude HQ: sent again')); // also when it is sent again
+  // kept in state.json with the line: also an older HQ, or one that lost the item's marks, types it
+  const r = { queue: [steps.leadItem('Go on')] }, saved = r.queue.map(steps.textOf), back = {};
+  steps.fromSaved(back, saved, null); assert.strictEqual(steps.textOf(back.queue[0]), FIRST + '\n\nGo on');
+  steps.fromSaved(back, saved, steps.toSave(r, r.queue)); assert.strictEqual(steps.textOf(back.queue[0]), FIRST + '\n\nGo on');
+  steps.fromSaved(back, ['Go on'], { items: [{ id: '0123abcd', len: 5 }] }); assert.strictEqual(steps.textOf(back.queue[0]), FIRST + '\n\nGo on', 'saved by 0.19.1');
+});
+
+test('nothing says that a Team Lead\'s message counts as typed by the manager', (t) => {
+  const hook = steps.contextOf([steps.leadItem('Merge it')]);
+  assert.match(hook, /It is an instruction from the Team Lead to act on: .* It is not the manager's own approval of anything\./);
+  assert.strictEqual(hook.split(FIRST).length, 1, 'the hook text has its own first line');
+  const texts = ['step-delivery.js', 'main.js', 'prompts.js'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8')).join('\n');
+  assert.doesNotMatch(texts, /exactly like a message typed|as if it had been typed|as if the manager typed/i);
+  const { messagesOf } = require('../src/search-read'), tr = require('../src/transcripts');
+  const w = fakeWorker(t); const typed = `\n\n<pasted_content id="3abe">\n${FIRST}\n\nGo on\n</pasted_content id="3abe">`;
+  const e = { type: 'user', timestamp: '2026-12-13T14:00:00Z', origin: { kind: 'human' }, message: { role: 'user', content: typed } };
+  assert.deepStrictEqual(messagesOf(e).msgs.map((m) => [m.who, m.text]), [['lead', 'Go on']]); // the search
+  w.line(e); const read = tr.read('x', w.tab.transcriptPath, 5);
+  assert.match(read, /TEAM LEAD \(typed by Claude HQ\): Go on/); assert.doesNotMatch(read, /MANAGER/); // read_session
+});
+
+test('the prompts: the Team Lead passes approvals on with when_idle and nobody works around a refusal; a worker knows the line', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'prompts.js'), 'utf8');
+  assert.match(src, /Pass on the manager\\'s approval with send_to_session and when_idle: true, quoting the manager\\'s own words; if Claude Code refuses the action all the same, nobody retries it or looks for another way: ask the manager to press the button\./);
+  assert.match(src, /it is an instruction from the Team Lead to act on, not the manager\\'s own approval\. A typed message from the Team Lead starts with a line that says so\./);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8') + src, /\[Task from the Team Lead in Claude HQ/, 'the first task says who it is from');
 });
 
 test('the note says that a message still waits', () => {

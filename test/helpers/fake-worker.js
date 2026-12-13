@@ -17,7 +17,7 @@ const T0 = Date.UTC(2026, 11, 13, 7, 35, 8);
 function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
   dir = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'hq-worker-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const w = { now: T0, typed: [], leadNotes: [], idleNotes: [], managerNotes: [], context: [], terminal: [], state: {}, dir, box: '', answers: [], order: [] };
+  const w = { now: T0, typed: [], typedRaw: [], leadNotes: [], idleNotes: [], managerNotes: [], context: [], terminal: [], state: {}, dir, box: '', answers: [], order: [] };
   // ---- the clock: Date.now is the test's too, because src/typing.js reads it
   const real = Date.now; Date.now = () => w.now; t.after(() => { Date.now = real; });
   let timers = [];
@@ -26,7 +26,7 @@ function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
   if (!fs.existsSync(tab.transcriptPath)) fs.writeFileSync(tab.transcriptPath, '');
   w.card = saved ? saved.card : { status: 'working', headline: 'Loading faster', needs: '', updatedAt: T0 - 1 };
   const r = w.r = { proc: null, ready: true, live: 'working', queue: [], restAt: 0 };
-  w.start = () => { r.proc = { write(d) { const m = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(d); if (m) w.box += m[1]; else if (d === '\r') { w.typed.push(w.box); w.order.push(w.box); w.box = ''; w.prompted = true; } } }; };
+  w.start = () => { r.proc = { write(d) { const m = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(d); if (m) w.box += m[1]; else if (d === '\r') { const x = steps.fromLead(w.box) ?? w.box; w.typedRaw.push(w.box); w.typed.push(x); w.order.push(x); w.box = ''; w.prompted = true; } } }; };
   if (!saved) w.start();
   w.live = (l) => { if (r.live === l) return; r.live = l; r.restAt = ['working', 'starting', 'needs_approval'].includes(l) ? 0 : w.now; if (l === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; };
   const queueChanged = () => { const items = pendingItems(r); w.state = JSON.parse(JSON.stringify({ queue: pending(r), info: steps.toSave(r, items) })); };
@@ -91,10 +91,10 @@ function fakeWorker(t, { handOver = true, saved = null, dir = null } = {}) {
   w.turnEnds = async (left = { background_tasks: [], session_crons: [] }) => { w.hook('Stop', left); w.live('waiting'); const p = w.delivery.turnEnded(tab); if (r.queue.length || r.enterOwed) setT(flush, 1200); await micro(); await w.wait(1); return p; };
   // the manager (or HQ's typed message) starts a turn
   w.turnStarts = () => { w.hook('UserPromptSubmit'); w.live('working'); w.prompted = false; w.quiet = false; };
-  w.send = (text, o = { lead: true }) => { r.queue.push(o.lead ? steps.leadItem(text) : text); queueChanged(); if (r.proc) flush(); };
+  w.send = (text, o = { lead: true }) => { r.queue.push(o.lead ? steps.leadItem(text, { idle: !!o.idle }) : text); queueChanged(); if (r.proc) flush(); };
   w.view = () => hold.view(tab, w.card, pending(r).length);
   w.needsManager = () => { const c = w.view(); return c.status === 'needs_input' || c.status === 'blocked' || !!c.needs; };
-  w.pending = () => pending(r);
+  w.pending = () => pending(r).map((x) => steps.fromLead(x) ?? x); // without the line that says who sent it (typedRaw has it)
   w.got = () => w.order; // everything the session was given, either way, in order
   // HQ stops and starts again with what is in state.json
   w.restart = () => { const s = { tab: JSON.parse(JSON.stringify(tab)), card: w.card, state: w.state }, now = w.now; const x = fakeWorker(t, { handOver, saved: s, dir }); x.now = now; Date.now = () => x.now; return x; };

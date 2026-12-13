@@ -552,6 +552,12 @@ the Team Lead, not *Send to…*, and nothing you type. A message longer than abo
   waits until you answered. A helper agent inside the session never gets it.
 - Code: `src/step-delivery.js`, `src/delivery.js`; `steps:` lines in `hq.log`.
 
+**Who a message is from, and your approvals (since 0.19.2).** Every message the Team Lead sends to a worker says first that it is
+from the Team Lead and that you did not type it: typed ones in their first line, handed-over ones in the text around them.
+`send_to_session` has `when_idle: true` for a message that passes on your approval: it is never handed over between steps, but
+typed once the session is idle, and what was sent after it waits behind it. Claude Code's own safety check decides by itself
+and may still refuse the action; then nobody looks for a way around it, you press the button.
+
 **No "needs you" while the answer is on its way (since 0.18.0).** While a message for a session waits, what its card asks
 is held back: the Team Lead gets no note, and the card, the to-do list, the badges and the phone view do not say it needs
 you. It comes out at the end of the turn that handled the message, if the card still says so. It is never lost: when the
@@ -586,6 +592,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.19.2** Messages from the Team Lead say plainly that they come from the Team Lead, not from you. One that passes on your
+  approval waits until the worker is idle and is typed. If Claude Code refuses the action all the same, you press the button.
 - **0.19.1** A worker that stops with its card still on "working" no longer goes unnoticed: the Team Lead is told once when it
   has been idle for 10 minutes.
 - **0.19.0** Your to-do list is a drawer on the right, opened with the **To do** button or Ctrl+Shift+6 from any tab. ✕ removes

@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { handedOver } = require('./step-delivery');
+const { handedOver, fromLead } = require('./step-delivery');
 
 const BASE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 
@@ -40,6 +40,11 @@ function clipMid(s, n) {
   return s.slice(0, head) + ` …[${s.length - n} characters cut]… ` + s.slice(s.length - tail);
 }
 const BRIEF_RE = /^\[Task from the Team Lead in Claude HQ/;
+// who typed it: HQ marks the Team Lead's messages (src/step-delivery.js); Claude Code puts a tag around pasted text
+function typedLine(s, max) {
+  const lead = fromLead(s.replace(/^\s*<pasted_content\b[^>]*>\s*/, ''));
+  return lead === null ? 'MANAGER/USER: ' + clip(s, max) : 'TEAM LEAD (typed by Claude HQ): ' + clip(lead.replace(/\s*<\/pasted_content\b[^>]*>\s*$/, ''), max);
+}
 const BRIEF_NOTE = "MANAGER/USER: [the Team Lead's brief; pass include_brief to see it]";
 
 function toolLine(b) {
@@ -66,10 +71,10 @@ function read(sessionId, hint, n = 30, opts = {}) {
     if (e.type === 'user') {
       if (typeof c === 'string') {
         if (/^<(command|local-command|system-reminder)/.test(c.trim())) continue;
-        msgs.push(!opts.brief && BRIEF_RE.test(c.trim()) ? BRIEF_NOTE : 'MANAGER/USER: ' + clip(c, userMax));
+        msgs.push(!opts.brief && BRIEF_RE.test(c.trim()) ? BRIEF_NOTE : typedLine(c, userMax));
       } else if (Array.isArray(c)) {
         const t = c.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-        if (t && !/^<(system-reminder|command)/.test(t)) msgs.push(!opts.brief && BRIEF_RE.test(t) ? BRIEF_NOTE : 'MANAGER/USER: ' + clip(t, userMax));
+        if (t && !/^<(system-reminder|command)/.test(t)) msgs.push(!opts.brief && BRIEF_RE.test(t) ? BRIEF_NOTE : typedLine(t, userMax));
       }
     } else if (Array.isArray(c)) {
       const parts = [];

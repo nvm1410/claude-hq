@@ -9,6 +9,11 @@
 //   Claude Code's record of it AND a reply of Claude after it. If the record is missing (the answer came too late), the
 //   message goes back to the front of the queue and is typed like any other. If Claude was interrupted, or the
 //   conversation compacted, before it could reply, it is sent again and says so.
+// - A message with idle: true (when_idle: it passes on the manager's approval) is never handed over: it is typed once the
+//   session is idle, and what was sent after it waits behind it. Claude Code's auto-mode check does not seem to take hook
+//   text as anybody's approval (13 Dec 2026: 2 of 2 merges refused, 5 of 5 allowed after a typed message).
+// - Honest both ways: typed or handed over, the text says first that the Team Lead sent it, not the manager. Nothing here
+//   may make such a message look like the manager's own words.
 const fs = require('fs');
 const crypto = require('crypto');
 
@@ -18,6 +23,8 @@ const SHOWN_MAX = 1500;      // of each message in the terminal line
 const CHUNK = 8_000_000;
 
 const HEAD = '[Claude HQ] The Team Lead sent this session a message while it was working.';
+// the first line of every typed one
+const FROM = '[Claude HQ] This message is from the Team Lead, sent through Claude HQ. The manager did not type it.';
 const ITEM = (m, n, of) => `--- Message from the Team Lead${of > 1 ? ` ${n} of ${of}` : ''} (id ${m.id}) ---`;
 const ITEM_RX = /^--- Message from the Team Lead(?: \d+ of \d+)? \(id [0-9a-f]{8}\) ---$/m;
 const AGAIN = {
@@ -25,14 +32,18 @@ const AGAIN = {
   compacted: '[Claude HQ: sent again, because the conversation was compacted right after the message arrived. If you acted on it already, do not do it twice.]',
 };
 
-// a queue item is a plain string, or { text, lead: true, id, again? } for a message of the Team Lead
-const leadItem = (text) => ({ text: String(text), lead: true, id: crypto.randomBytes(4).toString('hex') });
-const textOf = (m) => (m && typeof m === 'object' ? (m.again && AGAIN[m.again] ? AGAIN[m.again] + '\n\n' : '') + m.text : String(m));
+// a queue item is a plain string, or { text, lead: true, id, idle?, again? } for a message of the Team Lead
+const leadItem = (text, { idle = false } = {}) => ({ text: String(text), lead: true, id: crypto.randomBytes(4).toString('hex'), ...(idle ? { idle: true } : {}) });
+const bodyOf = (m) => (m && typeof m === 'object' ? (m.again && AGAIN[m.again] ? AGAIN[m.again] + '\n\n' : '') + m.text : String(m));
+// as it is typed, and kept in state.json: with the line that says who sent it, also if the rest of the item were lost
+const textOf = (m) => (m && m.lead ? FROM + '\n\n' : '') + bodyOf(m);
+// a typed text -> the Team Lead's message in it, or null when it is not one
+const fromLead = (text) => (String(text).startsWith(FROM) ? String(text).slice(FROM.length).replace(/^\r?\n\r?\n/, '') : null);
 
 function contextOf(items) {
-  return HEAD + ' Claude HQ hands it over here, between two steps, instead of typing it when the turn ends. It counts exactly like a message typed to you: ' +
-    'finish or stop the current step, whichever makes sense, and act on it. It is delivered once.' + (items.length > 1 ? ` There are ${items.length}, the oldest first.` : '') +
-    items.map((m, i) => `\n\n${ITEM(m, i + 1, items.length)}\n${textOf(m)}`).join('');
+  return HEAD + ' Claude HQ hands it over here, between two steps, instead of typing it when the turn ends. It is an instruction from the Team Lead to act on: ' +
+    'finish or stop the current step, whichever makes sense, and do it. It is not the manager\'s own approval of anything. It is delivered once.' + (items.length > 1 ? ` There are ${items.length}, the oldest first.` : '') +
+    items.map((m, i) => `\n\n${ITEM(m, i + 1, items.length)}\n${bodyOf(m)}`).join('');
 }
 // the messages in such a text (what read_session and the search show); null if it is not one
 function messagesIn(text) {
@@ -50,14 +61,14 @@ function handedOver(e) {
 function ready(r) {
   if (!r.proc || r.handed || r.enterOwed || r.inFlight != null) return [];
   const out = [];
-  for (const m of r.queue) { if (!m || !m.lead || contextOf([...out, m]).length > MAX) break; out.push(m); }
+  for (const m of r.queue) { if (!m || !m.lead || m.idle || contextOf([...out, m]).length > MAX) break; out.push(m); }
   return out;
 }
 
 // which way the last message in the queue goes when the session is busy, for send_to_session's answer; '' = the old way
 function way(r) {
   const all = ready(r).length === r.queue.length && r.queue.length > 0;
-  if (r.live === 'working' && (all || (r.handed && r.queue.every((m) => m && m.lead)))) return 'it gets the message at its next step, between two tool calls, or typed in when its turn ends, whichever comes first.';
+  if (r.live === 'working' && (all || (r.handed && r.queue.every((m) => m && m.lead && !m.idle)))) return 'it gets the message at its next step, between two tool calls, or typed in when its turn ends, whichever comes first.';
   if (r.live === 'needs_approval' && all) return 'it waits at a prompt that only the manager can answer, and gets the message at its next step after that.';
   return '';
 }
@@ -71,7 +82,7 @@ function hand(r, file, now = Date.now()) {
   r.handed = { items, at: now, file, pos };
   const clip = (s) => (s.length > SHOWN_MAX ? s.slice(0, SHOWN_MAX) + ' …' : s);
   return {
-    systemMessage: `Message from the Team Lead, handed over by Claude HQ while the session works:\n${items.map((m) => clip(textOf(m))).join('\n\n')}`,
+    systemMessage: `Message from the Team Lead, handed over by Claude HQ while the session works:\n${items.map((m) => clip(bodyOf(m))).join('\n\n')}`,
     hookSpecificOutput: { hookEventName: 'PostToolBatch', additionalContext: contextOf(items) },
   };
 }
@@ -132,14 +143,14 @@ function settle(r, { batch = false, restAt = 0, now = Date.now() } = {}) {
 function toSave(r, items) {
   if (!items.some((m) => m && m.lead)) return null;
   const n = r.handed ? r.handed.items.length : 0;
-  return { items: items.map((m) => (m && m.lead ? { id: m.id, len: textOf(m).length } : null)), ...(n ? { handed: { n, at: r.handed.at, file: r.handed.file, pos: r.handed.pos, found: !!r.handed.found, compacted: !!r.handed.compacted } } : {}) };
+  return { items: items.map((m) => (m && m.lead ? { id: m.id, len: textOf(m).length, ...(m.idle ? { idle: true } : {}) } : null)), ...(n ? { handed: { n, at: r.handed.at, file: r.handed.file, pos: r.handed.pos, found: !!r.handed.found, compacted: !!r.handed.compacted } } : {}) };
 }
 function fromSaved(r, texts, meta) {
   const same = meta && Array.isArray(meta.items) && meta.items.length === texts.length;
-  const items = texts.map((t, i) => { const m = same && meta.items[i]; return m && m.len === t.length && /^[0-9a-f]{8}$/.test(m.id) ? { text: t, lead: true, id: m.id } : t; });
+  const items = texts.map((t, i) => { const m = same && meta.items[i]; return m && m.len === t.length && /^[0-9a-f]{8}$/.test(m.id) ? { text: fromLead(t) ?? t, lead: true, id: m.id, ...(m.idle ? { idle: true } : {}) } : t; });
   const h = same && meta.handed;
   if (h && h.n > 0 && items.slice(0, h.n).every((m) => m.lead) && typeof h.file === 'string') r.handed = { items: items.splice(0, h.n), at: h.at || 0, file: h.file, pos: h.pos || 0, found: !!h.found, compacted: !!h.compacted };
   r.queue = items;
 }
 
-module.exports = { leadItem, textOf, contextOf, messagesIn, handedOver, ready, way, hand, settle, toSave, fromSaved, MAX, FLUSH_MS };
+module.exports = { leadItem, textOf, fromLead, FROM, contextOf, messagesIn, handedOver, ready, way, hand, settle, toSave, fromSaved, MAX, FLUSH_MS };

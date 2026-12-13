@@ -2,7 +2,7 @@
 // conversation. Left out: subagents (isSidechain), Claude Code's own notes (isMeta, summaries after a compaction,
 // system reminders, command output, task notifications) and raw tool output.
 // The format is internal to Claude Code, so everything here is defensive.
-const { handedOver } = require('./step-delivery');
+const { handedOver, fromLead } = require('./step-delivery');
 const BRIEF_RE = /^\[Task from the Team Lead in Claude HQ/;
 const HQ_RE = /^\[Claude HQ, automatic\]/;
 const SYSTEM_RE = /^<(?:command-|local-command|system-reminder|task-notification|agent-message|artifact-content-authored|user-prompt-submit-hook|bash-(?:input|stdout|stderr))/;
@@ -14,7 +14,7 @@ function clean(s) {
 }
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '');
 
-// who: 'user' (the manager, or the Team Lead in a worker: see src/search-worker.js), 'lead' (a brief), 'hq' (an
+// who: 'user' (the manager, or the Team Lead in a worker: see src/search-worker.js), 'lead' (a brief, or a message HQ typed for it), 'hq' (an
 // automatic note), 'session' (another Claude session), 'claude'
 function fromPerson(raw, origin) {
   const kind = origin && typeof origin === 'object' ? origin.kind : null;
@@ -27,6 +27,8 @@ function fromPerson(raw, origin) {
   if (kind === 'peer') return null; // a subagent's answer
   t = clean(t);
   if (!t || SYSTEM_RE.test(t) || /^\[Request interrupted by user[^\]]*\]$/.test(t)) return null;
+  const lead = fromLead(t);
+  if (lead !== null) return lead ? { who: 'lead', text: lead } : null;
   return { who: BRIEF_RE.test(t) ? 'lead' : HQ_RE.test(t) ? 'hq' : 'user', text: t };
 }
 
