@@ -602,6 +602,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.20.4** Sessions can write to the Team Lead again. Claude Code keeps the name "Team Lead" for itself, so the lead's
+  Claude session is now called *HQ Lead*; in Claude HQ it is still the Team Lead.
 - **0.20.3** The search field is directly left of the plan usage, so search, usage, Remote and To do are one group at the
   right end; on a wide screen nothing is far away from the rest. The results open under the field.
 - **0.20.2** **To do** is at the right end of the top row, after the Remote switches, and its list opens under the row,

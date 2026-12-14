@@ -119,6 +119,13 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   terminal's history, read xterm's `buffer.active.type` and `buffer.active.length` on a live session. To show older text,
   read the transcript (src/search-read.js says which entries are messages), not the terminal.
 
+## Session names
+
+- Never give a session others write to with SendMessage a spelling of `main`, `team-lead`, `user` or `system`: Claude Code
+  reserves them "in any spelling", so "Team Lead" was never reached. The lead's Claude session is `HQ Lead` (`HQ Dev Lead`
+  in a dev instance; src/roles.js), passed on resume too; the tab still says "Team Lead". A dev instance's sessions share
+  Claude Code's session list with the installed HQ's, and two of one name are not delivered to.
+
 ## The top row (#topbar)
 
 - General controls go there, never into `#tabbar`: that row belongs to the tabs. Search, usage, Remote and To do are one group at the

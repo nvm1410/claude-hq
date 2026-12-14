@@ -512,8 +512,7 @@ function startPty(tab, cols, rows) {
   const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
   r.freshStart = false;
   const args = [...CLAUDE.pre];
-  if (hasTranscript) args.push('--resume', tab.sessionId);
-  else args.push('--session-id', tab.sessionId, '--name', tab.name);
+  args.push(...roles.sessionArgs(tab, hasTranscript));
   args.push(...remotes.args(tab)); // the Team Lead or the Assistant with its Remote switch on: `--remote-control <name>` (name always given)
   const run = runConfig(tab); // the same choice at every start, so a resume keeps it
   if (run.model) args.push('--model', run.model);

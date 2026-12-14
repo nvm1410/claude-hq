@@ -37,3 +37,22 @@ test('only the Team Lead and the Assistant may add to a note, each with its own 
   assert.match(prompts.mcpInstructions({ role: 'assistant' }), /notes_append/);
   assert.doesNotMatch(prompts.mcpInstructions({ role: 'worker' }), /notes_append/);
 });
+
+// Claude Code keeps these names for itself, "in any spelling": SendMessage to "Team Lead" reaches nobody
+const reserved = (name) => ['main', 'teamlead', 'user', 'system'].includes(name.toLowerCase().replace(/[^a-z]/g, ''));
+
+test('the lead is started under a name SendMessage can reach, also when its conversation is resumed', () => {
+  const lead = { role: 'lead', name: 'Team Lead', sessionId: 's1' };
+  assert.ok(!reserved(R.LEAD_SESSION_NAME), R.LEAD_SESSION_NAME);
+  assert.deepStrictEqual(R.sessionArgs(lead, false), ['--session-id', 's1', '--name', R.LEAD_SESSION_NAME]);
+  assert.deepStrictEqual(R.sessionArgs(lead, true), ['--resume', 's1', '--name', R.LEAD_SESSION_NAME]);
+  const worker = { role: 'worker', name: 'Bakery website', sessionId: 's2' };
+  assert.deepStrictEqual(R.sessionArgs(worker, false), ['--session-id', 's2', '--name', 'Bakery website']);
+  assert.deepStrictEqual(R.sessionArgs(worker, true), ['--resume', 's2']);
+});
+
+test('workers and the Assistant are told that name; the lead is not told to write to itself', () => {
+  const line = `To write to the Team Lead with SendMessage, use the name "${R.LEAD_SESSION_NAME}"`;
+  for (const role of ['worker', 'assistant']) assert.ok(prompts.system({ role }, { roots: [] }).includes(line), role);
+  assert.ok(!prompts.system({ role: 'lead' }, { roots: [] }).includes(line));
+});
