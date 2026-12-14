@@ -125,6 +125,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   reserves them "in any spelling", so "Team Lead" was never reached. The lead's Claude session is `HQ Lead` (`HQ Dev Lead`
   in a dev instance; src/roles.js), passed on resume too; the tab still says "Team Lead". A dev instance's sessions share
   Claude Code's session list with the installed HQ's, and two of one name are not delivered to.
+- A resumed conversation keeps the system prompt it began with (seen with a test worker, 2.1.346): a new line in
+  src/prompts.js reaches new conversations only. Tell sessions that are already running with send_to_session.
 
 ## The top row (#topbar)
 
