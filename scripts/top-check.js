@@ -1,8 +1,9 @@
-// npm run test:top -- [--keep] [--shots <dir>]
+// npm run test:top -- [--keep] [--shots <dir>] [--names]
 // The top row (To do, search, usage, Remote: src/renderer/topbar.js) on a hidden HQ_DEV instance with made-up data and
 // trusted clicks and keys: where it is, what shortens in which order at many window sizes, that nothing is cut or
 // overlaps, where its pop-ups open, and that the terminals still fit. The tabs point at a missing folder, so no claude
-// starts. --shots saves the screenshots there; --keep leaves the last instance running.
+// starts. --shots saves the screenshots there; --keep leaves the first instance running; --names checks only the names
+// on the tabs.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -33,18 +34,21 @@ async function click(sel) { const p = js(`const r = R(${JSON.stringify(sel)}); r
 async function key(keys) { cmd({ type: 'key', keys }); await sleep(250); }
 
 const NAMES = ['Bakery website', 'Newsletter', 'Photo archive', 'Garden shop', 'Invoices 2026', 'Ticket printer', 'Weather page', 'Book club', 'Bike rental', 'Museum map', 'Recipe cards'];
+// long names as real sessions have them; some with a context size
+const LONG = ['Riskline - load time, npm kit, share preview', 'Bakery website - new opening hours', 'Newsletter December', 'Photo archive - sort by year', 'Garden shop - order form and prices', 'Invoices 2026', 'Ticket printer - paper jam warning', 'Weather page - rain map on phones', 'Book club', 'Bike rental - deposit refunds', 'Museum map - audio guide, Vietnamese texts'];
+const launch = () => console.log(run('dev-hidden.js', [...dd, '--claude-dir', path.join(dir, 'claude'), '--no-ci', '--env', 'HQ_DEV_NO_USAGE=1']).trim().split('\n')[0]);
 function begin(name, tabs, o = {}) {
   dir = path.join(root, name); dd = ['--data', dir.replace(/\\/g, '/')];
   const nowhere = path.join(dir, 'no-such-folder').replace(/\\/g, '/'), now = Date.now();
   const id = (i) => (i ? 'b' + String(i).padStart(7, '0') : 'a0ead001');
-  const all = Array.from({ length: tabs }, (_, i) => ({ id: id(i), name: i ? NAMES[i - 1] : 'Team Lead', cwd: nowhere, sessionId: '00000000-0000-4000-8000-0000' + id(i), ...(i ? { assignedBy: 'a0ead001' } : { role: o.role || 'lead' }) }));
+  const all = Array.from({ length: tabs }, (_, i) => ({ id: id(i), name: i ? (o.long ? LONG : NAMES)[i - 1] : 'Team Lead', ...(o.long && i % 3 !== 2 ? { ctx: 38000 + 41000 * i } : {}), cwd: nowhere, sessionId: '00000000-0000-4000-8000-0000' + id(i), ...(i ? { assignedBy: 'a0ead001' } : { role: o.role || 'lead' }) }));
   fs.mkdirSync(path.join(dir, 'claude', 'projects'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
-    roots: [nowhere], expanded: [], selected: nowhere, activeTabId: 'a0ead001', layout: { section: 'folders', collapsed: false, widths: {}, board: 380 }, tabs: all,
+    roots: [nowhere], expanded: [], selected: nowhere, activeTabId: id(o.active || 0), layout: { section: 'folders', collapsed: false, widths: {}, board: 380 }, tabs: all,
     board: Object.fromEntries(all.map((t, i) => [t.id, { status: 'working', headline: i ? 'Working on the ' + t.name.toLowerCase() : 'Coordinating the projects', summary: '', needs: i === 2 ? 'Send me the final price of the Christmas box.' : '', next: '', progress: 40, updatedAt: now, history: [] }])),
   }));
   fs.writeFileSync(path.join(dir, 'todos.json'), JSON.stringify({ version: 1, items: Array.from({ length: 11 }, (_, i) => ({ id: 'T' + (0x1000 + i).toString(16), text: 'Made-up item ' + (i + 1), project: '', session: null, createdAt: now, createdBy: 'Team Lead', doneAt: null, doneBy: null })) }));
-  console.log(run('dev-hidden.js', [...dd, '--claude-dir', path.join(dir, 'claude'), '--no-ci', '--env', 'HQ_DEV_NO_USAGE=1']).trim().split('\n')[0]);
+  launch();
 }
 const usage = (session, week, opus) => {
   const at = (h) => new Date(Date.now() + h * 3600e3).toISOString();
@@ -107,7 +111,77 @@ async function sizes(label, withShots) {
   }
 }
 
+// what is wrong with the tabs' names: every name whole or with 12 letters or more, its marks beside it, no room kept
+// empty while a name is cut, the tab in front in full view, the fade where there are more tabs
+const TABS = `${SETTLE}
+  const bad = [], bar = q('#tabs'), z = bar.getBoundingClientRect(), shown = [], tabs = [...bar.querySelectorAll('.tab')];
+  for (const el of tabs) {
+    const nm = el.querySelector('.nm'), n = nm.getBoundingClientRect(), e = el.getBoundingClientRect(), text = nm.firstChild, cut = nm.scrollWidth > nm.clientWidth;
+    let k = 0; for (; k < text.length; k++) { const g = document.createRange(); g.setStart(text, k); g.setEnd(text, k + 1); if (g.getBoundingClientRect().right > n.right - (cut ? 10 : 0) + .5) break; }
+    shown.push(cut ? text.data.slice(0, k) + '…' : text.data);
+    if (k < 12 && k < text.length) bad.push('only "' + text.data.slice(0, k) + '" of "' + text.data + '"');
+    if (cut && bar.scrollWidth <= bar.clientWidth && Math.abs(tabs[tabs.length - 1].getBoundingClientRect().right - z.right) > 2) bad.push('a name is cut though there is room');
+    const marks = [...el.querySelectorAll('.ctx, .qwait, .rmiss')].map((m) => m.getBoundingClientRect());
+    if (marks.some((m) => m.left < n.right || m.right > e.right)) bad.push('a mark lies over the name or sticks out: ' + text.data);
+    const end = Math.max(n.right, ...marks.map((m) => m.right)), x = el.querySelector('.x').getBoundingClientRect();
+    if (!el.classList.contains('active') && !el.querySelector('.rmiss') && e.right - end > 12) bad.push('empty room at the end of ' + text.data + ': ' + Math.round(e.right - end));
+    if (el.classList.contains('active') && (x.left < end || x.right > e.right || getComputedStyle(el.querySelector('.x')).visibility !== 'visible')) bad.push('the tab in front has no free ✕');
+    if (!el.title.startsWith(S.tabs.find((t) => t.name === text.data).name + '\\n')) bad.push('the tooltip lacks the name');
+  }
+  const a = q('#tabs .tab.active').getBoundingClientRect();
+  if (a.left < z.left - .5 || a.right > z.right + .5) bad.push('the tab in front is not in full view');
+  const max = bar.scrollWidth - bar.clientWidth;
+  if (bar.classList.contains('more-r') !== (max > 1 && bar.scrollLeft < max - 1) || bar.classList.contains('more-l') !== (max > 1 && bar.scrollLeft > 1)) bad.push('the fade is wrong');
+  return { bad: [...new Set(bad)], n: tabs.length, inView: tabs.filter((t) => { const r = t.getBoundingClientRect(); return r.left >= z.left - 1 && r.right <= z.right + 1; }).length, shown };`;
+async function names(tabs, label = '') {
+  for (const [w, h] of [[1480, 900], [1920, 1080], [900, 600], [640, 420]]) {
+    cmd({ type: 'size', width: w, height: h }); await sleep(400);
+    const v = js(TABS);
+    ok(`${tabs} tab${tabs > 1 ? 's' : ''} with long names${label}, ${w}x${h}: ${v.inView} in view, ${v.shown.slice(0, 3).join(' | ')}`, !v.bad.length && v.n === tabs, v);
+    if (w !== 640) shot(`names-${tabs}-tabs${label && '-marks'}-${w}x${h}`);
+  }
+}
+async function tabNames() {
+  begin('names', 12, { long: true, active: 11 });
+  try {
+    console.log('the names on the tabs'); usage(42, 31);
+    cmd({ type: 'assistant', tab: 'b0000002' }); // its ◆ takes some of the name's room
+    let v = js(TABS); ok('after a start the tab in front, the last one, is in view', !v.bad.length, v);
+    await names(12);
+    cmd({ type: 'size', width: 1480, height: 900 }); await sleep(400);
+    v = js(`${SETTLE} const b = q('#tabs'); b.scrollLeft = 0; renderTabs(); const still = b.scrollLeft; b.scrollLeft = 1e6; for (const t of S.tabs) t.ctx = 1234000; renderTabs(); await wait(50); const a = q('#tabs .tab.active').getBoundingClientRect(), z = b.getBoundingClientRect(); return { scrolls: b.scrollWidth > b.clientWidth, still, right: a.right <= z.right + 1, left: a.left >= z.left - 1, cls: q('#tabs .nm').clientWidth };`);
+    ok('a row scrolled by hand stays; the tab in front stays in view when context numbers appear, and its name keeps its room', v.scrolls && v.still === 0 && v.right && v.left && v.cls >= 70, v);
+    v = js(`S.tabs[0].resumeMissed = { why: 'x', busy: [] }; for (const i of [2, 11]) S.tabs[i].waitingNotes = { n: 2, why: 'x' }; renderTabs(); ${TABS}`);
+    ok('names with a context number, "2 notes waiting" and "not sent": ' + v.shown.slice(0, 3).join(' | '), !v.bad.length, v); shot('names-12-tabs-marks-1480x900');
+    js(`q('#tabs').scrollLeft = 0; renderTabs(); return 1;`); shot('names-12-tabs-marks-left-1480x900');
+    stop(); launch(); cmd({ type: 'size', width: 900, height: 600 }); await sleep(400);
+    v = js(TABS); ok('also after a restart in a small window', !v.bad.length, v);
+
+    console.log('the ✕');
+    cmd({ type: 'size', width: 1480, height: 900 }); await sleep(400); js(`q('#tabs').scrollLeft = 0; ${SETTLE} return 1;`);
+    const tab = (i) => js(`const e = document.querySelectorAll('#tabs .tab')[${i}], r = e.getBoundingClientRect(), b = e.querySelector('.x'), x = b.getBoundingClientRect(), hit = document.elementFromPoint(r.right - 12, r.top + r.height / 2); return { name: e.querySelector('.nm').textContent, l: r.left, w: r.width, x: Math.round(r.right - 12), y: Math.round(r.top + r.height / 2), mid: Math.round(r.left + r.width / 3), seen: getComputedStyle(b).visibility === 'visible', over: hit === b, xw: x.width, xh: x.height, inside: x.left >= r.left && x.right <= r.right + 1, tabs: S.tabs.map((t) => t.name), front: S.tabs.find((t) => t.id === S.activeTabId).name, rename: !!q('#tabs input') };`);
+    const was = tab(1);
+    cmd({ type: 'move', x: was.mid, y: was.y }); let on; for (let i = 0; i < 10; i++) { on = tab(1); if (on.seen) break; await sleep(200); }
+    ok('a tab keeps no room for its ✕; with the pointer on it the ✕ comes over its end, and no width changes', !was.seen && on.seen && on.over && on.inside && on.xw >= 24 && on.xh >= 24 && on.w === was.w && on.l === was.l && js(TABS).bad.filter((b) => !/in front is not/.test(b)).length === 0, { was, on });
+    shot('names-hover-1480x900');
+    cmd({ type: 'click', x: on.x, y: on.y }); await sleep(500); v = tab(0);
+    ok('a click on it closes that tab', v.tabs.length === 11 && !v.tabs.includes(was.name), v.tabs);
+    cmd({ type: 'move', x: 400, y: 500 }); await sleep(1500);
+    const t2 = tab(2);
+    cmd({ type: 'click', x: t2.x, y: t2.y, double: true }); await sleep(600); v = tab(0);
+    ok('a quick double click at a tab\'s end opens it for renaming and closes nothing', v.tabs.length === 11 && v.front === t2.name && v.rename, v);
+    js(`const i = q('#tabs input'); if (i) i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return 1;`);
+    const keep = (n) => js(`for (const t of S.tabs.slice(${n})) hq.closeTab(t.id); await wait(600); return S.tabs.length;`);
+    cmd({ type: 'activate', tab: 'b0000003' }); keep(6); await names(6);
+    cmd({ type: 'activate', tab: 'b0000002' }); await sleep(300);
+    js(`for (const t of S.tabs) if (t.role === 'lead') hq.rename(t.id, LONGNAME); await wait(400); return 1;`.replace('LONGNAME', JSON.stringify(LONG[0])));
+    cmd({ type: 'activate', tab: 'a0ead001' }); keep(1); await names(1);
+    ok('no page errors', js(`return window.__errs || [];`).length === 0, js(`return window.__errs || [];`));
+  } finally { console.log(stop()); }
+}
+
 async function main() {
+  if (argv.includes('--names')) return done(await tabNames());
   begin('twelve', 12);
   try {
     usage(42, 31);
@@ -193,6 +267,10 @@ async function main() {
       ok('both switches are there', js(`return !!q('#topbar #rcAssistant') && !!q('#rcAssistant').offsetParent && S.tabs.length === 1 && S.tabs[0].role === 'assistant';`), js(`return S.tabs.map((t) => [t.name, t.role]);`));
     } finally { console.log(stop()); }
   }
+  if (!argv.includes('--keep')) await tabNames();
+  done();
+}
+function done() {
   console.log(`top-check: ${passed} ok, ${failed} failed`);
   if (failed) process.exitCode = 1;
 }
