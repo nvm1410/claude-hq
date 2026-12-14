@@ -358,12 +358,13 @@ function stripFade(el) {
   el.classList.toggle('more-l', max > 1 && el.scrollLeft > 1);
   el.classList.toggle('more-r', max > 1 && el.scrollLeft < max - 1);
 }
-// scroll a strip (only the strip, never the page) so its active tab is fully visible
+// scroll a strip (only the strip, never the page) so its active tab is fully visible, clear of the fade at the edges
 function revealIn(strip, tab) {
   if (!strip || !tab) return;
   const sr = strip.getBoundingClientRect(), ar = tab.getBoundingClientRect();
-  if (ar.left < sr.left) strip.scrollLeft -= sr.left - ar.left;
-  else if (ar.right > sr.right) strip.scrollLeft += ar.right - sr.right;
+  const pad = Math.max(0, Math.min(24, (sr.width - ar.width) / 2));
+  if (ar.left < sr.left + pad || ar.width > sr.width) strip.scrollLeft += ar.left - sr.left - pad;
+  else if (ar.right > sr.right - pad) strip.scrollLeft += ar.right - sr.right + pad;
   stripFade(strip);
 }
 addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(); });
@@ -850,14 +851,14 @@ for (const { id, which } of RC) {
   });
 }
 
-let dragTab = null, revealedTab = null;
+let dragTab = null, revealedTab = null, tabPressed = 0;
 const CTX_BIG = 150000; // above this a tab's context size is highlighted
 function renderTabs() {
   const bar = tabStrip($('#tabs'));
   const editing = bar.querySelector('input');
   if (editing) return;
   tabsKey = tabsSig();
-  const keep = bar.scrollLeft;
+  const keep = bar.scrollLeft, inView = activeInView(bar);
   bar.replaceChildren();
   for (const t of S.tabs) {
     const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : t.role === 'assistant' ? ' assistant' : ''));
@@ -867,7 +868,8 @@ function renderTabs() {
     const dot = h('span', 'dot ' + t.live);
     const nm = h('span', 'nm', t.name);
     const x = h('button', 'x', '✕'); x.title = 'Close (Ctrl+Shift+W)';
-    x.onclick = (e) => { e.stopPropagation(); closeTab(t.id); };
+    // a tab just brought to the front has its ✕ where the pointer is: the second press of a double click must not close it
+    x.onclick = (e) => { e.stopPropagation(); if (Date.now() - tabPressed > 500) closeTab(t.id); };
     el.append(dot, nm);
     if (typeof t.ctx === 'number') el.append(h('span', 'ctx' + (big ? ' big' : ''), Math.round(t.ctx / 1000) + 'k'));
     // messages HQ has not typed yet (src/typing.js): it waits until the input box is empty and the session idle
@@ -875,7 +877,6 @@ function renderTabs() {
       const { n, why } = t.waitingNotes, hint = h('span', 'qwait', `${n} note${n > 1 ? 's' : ''} waiting`);
       hint.title = `Claude HQ has ${n} message${n > 1 ? 's' : ''} for this session and types ${n > 1 ? 'them' : 'it'} in as soon as the session is idle and its input box is empty.` + (t.waitingNotes.step ? ` From the Team Lead: it gets ${n > 1 ? 'them' : 'it'} at its next step already.` : '') + (why ? `\nWaiting now: ${why}.` : '');
       el.append(hint);
-      el.classList.add('wide');
     }
     // auto-resume gave up after a restart HQ started (src/restart-note.js): say so on the lead's tab; a click dismisses it
     if (t.resumeMissed) {
@@ -888,7 +889,7 @@ Click to dismiss.`;
       el.append(hint);
     }
     el.append(x);
-    el.onclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
+    el.onclick = () => { tabPressed = Date.now(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     el.onauxclick = (e) => { if (e.button === 1) closeTab(t.id); };
     el.ondblclick = () => renameTab(el, t);
     el.oncontextmenu = (e) => {
@@ -931,11 +932,27 @@ Click to dismiss.`;
   if (!S.tabs.some((t) => t.role === 'lead')) {
     if (S.closedLead) bar.prepend(closedLeadTab());
   }
+  tabFloors(bar);
   bar.scrollLeft = keep;
   // bring the active tab into view only when it changes: this re-renders on every state update, and a strip
-  // the manager scrolled by hand must not jump back each time
-  if (revealedTab !== S.activeTabId) { revealedTab = S.activeTabId; revealIn(bar, bar.querySelector('.tab.active')); }
+  // the manager scrolled by hand must not jump back each time. One that was in view stays so when a tab got wider (a
+  // longer name, a context number)
+  if (revealedTab !== S.activeTabId || (inView && !activeInView(bar))) { revealedTab = S.activeTabId; revealIn(bar, bar.querySelector('.tab.active')); }
   stripFade(bar);
+}
+// When the tabs don't all fit they get narrower, but a name keeps its first NAME_MIN pixels (about 14 letters; a shorter
+// one stays whole) beside whatever marks its tab has; from there on the row scrolls
+const NAME_MIN = 100;
+function tabFloors(bar) {
+  bar.classList.add('natural');
+  const wants = [...bar.children].map((el) => [el, el.getBoundingClientRect().width, el.querySelector('.nm').getBoundingClientRect().width]);
+  bar.classList.remove('natural');
+  for (const [el, w, name] of wants) el.style.minWidth = Math.ceil(w - Math.max(0, name - NAME_MIN)) + 'px';
+}
+function activeInView(strip) {
+  const a = strip.querySelector('.tab.active'); if (!a) return false;
+  const s = strip.getBoundingClientRect(), r = a.getBoundingClientRect();
+  return r.left >= s.left - 1 && r.right <= s.right + 1;
 }
 // the closed Team Lead keeps its slot: one click resumes the same conversation
 function closedLeadTab() {
@@ -951,7 +968,7 @@ ${p} worker report(s) are waiting for it.` : '');
 function renameTab(el, t) {
   const nm = el.querySelector('.nm');
   const inp = h('input'); inp.value = t.name;
-  nm.replaceWith(inp); inp.focus(); inp.select();
+  nm.replaceWith(inp); el.style.minWidth = ''; inp.focus(); inp.select();
   revealIn($('#tabs'), el); // the input is wider than the name: keep the whole tab in view
   let finished = false; // Enter or Escape removes the input, which fires blur: finish only once
   const done = (ok) => { if (finished) return; finished = true; if (ok && inp.value.trim()) hq.rename(t.id, inp.value); inp.remove(); renderTabs(); };

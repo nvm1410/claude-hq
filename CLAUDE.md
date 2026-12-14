@@ -124,6 +124,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   `position: fixed` that must not cover it starts at `var(--toph)`.
 - Its parts never shrink or cut their text. When one can change its width, call `fitTopbar()` after changing it, and give a new
   part a shorter form as a step in src/renderer/topbar.js. Measure there; no pixel widths.
+- The names on the tabs: `tabFloors` (app.js) gives each tab its least width, measured, so a new mark on a tab takes nothing
+  from the name. Check with long names: `npm run test:top -- --names` (1 minute).
 - Keep a switch's elements and change only their text: an element replaced between mouse down and up loses the click.
 
 ## What opens over the page (the to-do drawer, the search)

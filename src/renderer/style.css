@@ -143,13 +143,20 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #rcs .rcsw[data-state="failed"] .trk { background: var(--bad); }
 #rcs .rcsw.arm, #rcs .rcsw.arm:hover { color: var(--need); }
 #rcs .rcsw.arm .trk { background: var(--need); animation: none; }
-.tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; max-width: 230px; min-width: 110px; position: relative; }
+.tab { display: flex; align-items: center; gap: 7px; padding: 0 8px 0 12px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; position: relative; }
 .tab:hover { background: #1e2227; color: var(--text); }
 .tab.active { background: var(--bg); color: var(--text); }
 .tab.active::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
-.tab .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.tab .nm { overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; max-width: 290px; }
+/* how narrow a tab may get: app.js tabFloors, which measures them all at their full width first */
+#tabs.natural .tab { flex: none; min-width: 0 !important; }
 .tab .x { border: 0; background: transparent; padding: 0 4px; color: var(--faint); visibility: hidden; }
 .tab:hover .x, .tab.active .x { visibility: visible; }
+/* the ✕ of a tab that is not in front takes no room from the name: it comes over the tab's end while the pointer is on
+   the tab, a moment later, so a quick click at the end opens the tab. Not over "not sent", which is a button itself */
+#tabs .tab:not(.active):not(:has(.rmiss)) .x { position: absolute; right: 0; top: 0; bottom: 0; width: 34px; padding: 0 0 0 8px; border-radius: 0; background: linear-gradient(to right, transparent, #1e2227 10px); }
+#tabs .tab:not(.active):hover .x { transition: visibility 0s .15s; }
+#tabs .tab:not(.active):not(:has(.rmiss)) .x:hover { background: linear-gradient(to right, transparent, #333 10px); }
 .tab .x:hover { color: var(--text); background: #333; }
 .tab input { background: #0e1013; color: var(--text); border: 1px solid var(--accent); font: inherit; width: 140px; }
 .tab.lead .nm::before { content: "★ "; color: var(--accent); }
@@ -157,7 +164,6 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #tabs .tab .ctx { flex: none; font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 #tabs .tab .ctx.big { color: var(--need); font-weight: 600; }
 #tabs .tab .qwait { flex: none; font-size: 10.5px; color: var(--accent); border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; white-space: nowrap; }
-#tabs .tab.wide { max-width: 330px; min-width: 250px; }
 #tabs .tab .rmiss { flex: none; font-size: 10.5px; color: var(--need); border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; cursor: pointer; white-space: nowrap; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
