@@ -113,7 +113,7 @@ async function main() {
     const before = dims();
     await click('#todoBtn'); v = look();
     ok('a click opens it', v.open && v.seen, v);
-    ok('full height, at the right edge, about the board\'s width', v.box[1] === 0 && v.box[3] === v.win[1] && v.box[2] === v.win[0] && Math.abs(v.box[2] - v.box[0] - v.board) <= 6, v);
+    ok('under the top row down to the bottom, at the right edge, about the board\'s width', v.box[1] === 32 && v.box[3] === v.win[1] && v.box[2] === v.win[0] && Math.abs(v.box[2] - v.box[0] - v.board) <= 6, v);
     ok('it has the keyboard', v.focus === 'drawer', v.focus);
     ok('groups in order, old Optional / No hurry items last', JSON.stringify(v.groups) === JSON.stringify(['Asked by a session · 2', 'From the Team Lead · 3', 'Optional, no hurry · 2']), v.groups);
     shot('02-open');
@@ -237,9 +237,9 @@ async function main() {
         for (const e of b.querySelectorAll('*')) { const p = e.getBoundingClientRect(); if (p.width && (p.right > r.right + 1 || p.left < r.left - 1)) bad.push(e.className + ' sticks out'); if (getComputedStyle(e).display !== 'inline' && e.clientWidth && e.scrollWidth > e.clientWidth + 1) bad.push(e.className + ' is wider than its box'); }
         const q = document.querySelector('#todoBtn').getBoundingClientRect(); y.scrollTop = 1e6; await new Promise((f) => setTimeout(f, 100));
         const last = y.lastElementChild.getBoundingClientRect(), end = last.bottom <= r.bottom + 1 && last.top >= 0; y.scrollTop = 0;
-        return { bad: [...new Set(bad)].slice(0, 8), scrolls: y.scrollHeight > y.clientHeight, end, asked: document.querySelector('#todo .tq').scrollHeight <= document.querySelector('#todo .tq').clientHeight + 1, tabs: document.querySelector('#tabs').clientWidth, page: document.documentElement.scrollWidth <= innerWidth, btnFree: q.width > 40 && q.left >= 0 && q.right <= r.left + 1 };`);
+        return { bad: [...new Set(bad)].slice(0, 8), scrolls: y.scrollHeight > y.clientHeight, end, asked: document.querySelector('#todo .tq').scrollHeight <= document.querySelector('#todo .tq').clientHeight + 1, tabs: document.querySelector('#tabs').clientWidth, page: document.documentElement.scrollWidth <= innerWidth, btnFree: q.width > 40 && q.bottom <= r.top + 1 && Math.abs(q.right - r.right) < 1 };`);
       const name = `${v.win[0]}x${v.win[1]}, board ${v.board}px, drawer ${v.box[2] - v.box[0]}px`;
-      ok(name + ': inside the window, at full height', v.box[0] >= 0 && v.box[1] === 0 && v.box[2] === v.win[0] && v.box[3] === v.win[1] && out.page, { v, out });
+      ok(name + ': inside the window, under the top row', v.box[0] >= 0 && v.box[1] === 32 && v.box[2] === v.win[0] && v.box[3] === v.win[1] && out.page, { v, out });
       ok(name + ': nothing sticks out, the list scrolls to its end, the button stays in sight', !out.bad.length && out.scrolls && out.end && out.btnFree && out.asked && out.tabs >= 100, out);
       if (w === 640 || (w === 900)) shot(`07-small-${w}x${hgt}`);
       if (board === 760) shot('08-forty-items');

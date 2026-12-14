@@ -120,7 +120,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 ## The top row (#topbar)
 
-- General controls go there, never into `#tabbar`: that row belongs to the tabs. `--toph` is its height; anything
+- General controls go there, never into `#tabbar`: that row belongs to the tabs. Search is at the left end; usage, Remote and
+  To do at the right end, To do last (the manager scans them together). The To do button never gets shorter. `--toph` is its height; anything
   `position: fixed` that must not cover it starts at `var(--toph)`.
 - Its parts never shrink or cut their text. When one can change its width, call `fitTopbar()` after changing it, and give a new
   part a shorter form as a step in src/renderer/topbar.js. Measure there; no pixel widths.
@@ -130,6 +131,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 ## What opens over the page (the to-do drawer, the search)
 
+- The drawer and its click-catcher (`#todoBack`) start at `var(--toph)`: the top row stays usable while it is open. A new
+  control or pop-up in that row must work with the drawer open (check it in scripts/top-check.js).
 - It lies outside `#app`'s grid, so no terminal changes size. Never give it room in `#terms`: every resize redraws Claude.
 - Focus: take `rememberFocus()` before opening and call it on closing. Esc is caught on `window` in the capture phase and acts
   on keyup. App shortcuts go through `shortcutFor(e)` (app.js): the drawer closes first, then the shortcut acts. A new

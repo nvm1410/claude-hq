@@ -50,8 +50,8 @@ Notifications never take the focus either; only your click on one brings the win
 
 ## Using it
 
-- **The top row** (since 0.20.0) runs over the whole window and stays put whatever is open below it: **To do** on the left,
-  the **search** in the middle, the **plan usage** and the **Remote** switches on the right. The session tabs have the row
+- **The top row** (since 0.20.0) runs over the whole window and stays put whatever is open below it: the **search** on the left, the
+  **plan usage**, the **Remote** switches and **To do** on the right (To do at the right end since 0.20.2). The session tabs have the row
   below it to themselves, level with the headings of the side panel and the Board. In a narrow window its texts get shorter
   in this order, only as far as needed: no *Ctrl+Shift+F* in the search field, *Search* instead of *Search sessions and
   notes*, no reset times in the usage, ★ and ◆ instead of *Lead* and *Assistant*, and last only the magnifying glass. The
@@ -476,11 +476,12 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
 
 ## Your to-do list (since 0.16.0)
 
-Everything only you can do, in one place. The **To do** button at the left end of the top row shows how many things are open and is in
-sight from every tab. Press it (or **Ctrl+Shift+6**) and the list slides in on the right, over the board, as high as the
-window (a drawer since 0.19.0; before, it was a panel above the Team Lead's terminal). It lies on top: no terminal changes
+Everything only you can do, in one place. The **To do** button at the right end of the top row shows how many things are open and is in
+sight from every tab. Press it (or **Ctrl+Shift+6**) and the list slides in on the right, under its button, over the board
+(a drawer since 0.19.0; before, it was a panel above the Team Lead's terminal; under the top row since 0.20.2). It lies on top: no terminal changes
 size. A click outside, Esc or the button closes it, and the keyboard goes back to where it was. That click only closes
-it: it does not press what is under it. After a start it is closed.
+it: it does not press what is under it. The top row stays usable beside it: the usage and the Remote switches work
+with the list open, the search closes it, and a click on an empty spot of the row closes it. After a start it is closed.
 
 The button is **orange** while a session waits for your answer. In this order:
 
@@ -600,6 +601,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.20.2** **To do** is at the right end of the top row, after the Remote switches, and its list opens under the row,
+  so the usage and Remote stay in sight and usable beside it. The search starts at the left end.
 - **0.20.1** The names on the tabs are readable: a short one in full, a long one with about 12 letters or more.
 - **0.20.0** To do, search, plan usage and the Remote switches have a row of their own at the top of the window. The session
   tabs sit below it with their whole row to themselves, so more of them fit.

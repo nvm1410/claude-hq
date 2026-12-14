@@ -1,5 +1,5 @@
 // npm run test:top -- [--keep] [--shots <dir>] [--names]
-// The top row (To do, search, usage, Remote: src/renderer/topbar.js) on a hidden HQ_DEV instance with made-up data and
+// The top row (search, usage, Remote, To do: src/renderer/topbar.js) on a hidden HQ_DEV instance with made-up data and
 // trusted clicks and keys: where it is, what shortens in which order at many window sizes, that nothing is cut or
 // overlaps, where its pop-ups open, and that the terminals still fit. The tabs point at a missing folder, so no claude
 // starts. --shots saves the screenshots there; --keep leaves the first instance running; --names checks only the names
@@ -70,8 +70,14 @@ const LOOK = `${SETTLE}
     if (on.length) { const last = on[on.length - 1]; bar.classList.remove(last); if (bar.scrollWidth <= bar.clientWidth) bad.push('shortened without need: ' + last); bar.classList.add(last); }
     if (Math.abs(R('#tabbar').t - t.b) > 1) bad.push('the tabs are not right below');
   }
-  const parts = ['#todoBtn', '#searchBar', '#usage', '#rcSwitch', '#rcAssistant'].filter((s) => q(s).offsetParent).map((s) => ({ s, ...R(s) })).sort((a, b) => a.l - b.l);
+  const parts = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).map((s) => ({ s, ...R(s) })).sort((a, b) => a.l - b.l);
   if (parts.length < 4) bad.push('a control is missing');
+  const order = parts.map((p) => p.s).join(' '), want = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).join(' ');
+  if (order !== want) bad.push('wrong order: ' + order);
+  const todo = R('#todoBtn'), first = R('#searchBar');
+  if (Math.abs(todo.r - innerWidth) > .5) bad.push('To do is not at the right end');
+  if (first.l > 12) bad.push('a gap at the left end: ' + first.l);
+  if (!/^To do\\s*\\d*$/.test(q('#todoBtn').innerText.trim()) || (S.todos.length && !(R('#todoBtn .tn').w > 0))) bad.push('To do or its number is shortened: ' + q('#todoBtn').innerText);
   parts.forEach((p, i) => {
     if (p.l < 0 || p.r > innerWidth + .5) bad.push(p.s + ' leaves the window');
     if (t && (p.t < t.t || p.b > t.b)) bad.push(p.s + ' is not in the row');
@@ -219,7 +225,7 @@ async function main() {
       const u = js(`const r = R('#usage'); return { x: Math.round(r.l + r.w / 2), y: Math.round(r.t + r.h / 2) };`);
       cmd({ type: 'move', ...u }); const over = await popIs(true);
       cmd({ type: 'move', x: over.x, y: over.y }); await sleep(1800); const inside = pop();
-      cmd({ type: 'move', x: 100, y: h - 120 }); const away = await popIs(false);
+      cmd({ type: 'move', x: 30, y: h - 40 }); const away = await popIs(false);
       ok(at + 'hovering the usage shows the details under the row, also while the mouse is in them, and leaving closes them', over.open && over.under && !over.pinned && inside.open && !away.open, { over, inside, away });
       js(`focusTerm(S.activeTabId); return 1;`); await key('Ctrl+Shift+N');
       v = js(`const c = R('#capture'), t = R('#tabbar'); return { c, t, win: [innerWidth, innerHeight], typing: !!document.activeElement.closest('#capture'), row: !!q('#topbar') };`);
@@ -238,10 +244,35 @@ async function main() {
       await key('Escape');
       js(`window.__n = 0; if (!window.__on) { __on = 1; for (const x of terms.values()) x.term.onResize(() => __n++); } return 1;`);
       await click('#todoBtn');
-      v = js(`await wait(300); const p = R('#todo'), b = R('#todoBtn'); return { p, b, win: [innerWidth, innerHeight], open: Todo.isOpen(), left: !!q('#topbar .tleft #todoBtn'), resizes: __n };`);
-      ok(at + 'the to-do drawer has the full height, leaves its button free and resizes no terminal', v.open && v.left && v.b.r <= v.p.l && v.p.t === 0 && v.p.b === v.win[1] && v.p.r === v.win[0] && v.resizes === 0, v);
+      const drawer = () => js(`await wait(300); const p = R('#todo'), b = R('#todoBtn'), t = R('#topbar'); const free = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).filter((s) => { const r = R(s); return !document.elementFromPoint(r.l + r.w / 2, r.t + r.h / 2).closest(s); }); return { p, b, t, win: [innerWidth, innerHeight], open: Todo.isOpen(), focus: q('#todo').contains(document.activeElement), covered: free, resizes: __n };`);
+      v = drawer();
+      ok(at + 'the to-do drawer opens under the row, right-aligned under its button, covers nothing in the row and resizes no terminal', v.open && v.focus && !v.covered.length && v.p.t === v.t.b && v.b.b <= v.p.t && Math.abs(v.b.r - v.p.r) < .5 && v.p.b === v.win[1] && v.p.r === v.win[0] && v.resizes === 0, v);
       if (w !== 900) shot(`popup-todo-${w}x${h}`);
+      await click('#usage');
+      v = js(`const p = R('#usagePop'), t = R('#topbar'), e = document.elementFromPoint(p.l + p.w / 2, p.t + p.h / 2); return { p, t, win: [innerWidth, innerHeight], pinned: q('#usage').classList.contains('pinned'), top: !!e.closest('#usagePop'), open: Todo.isOpen() };`);
+      ok(at + 'with the drawer open the usage details open over it, under the row, and it stays open', v.open && v.pinned && v.top && v.p.t >= v.t.b && v.p.r <= v.win[0] && v.p.b <= v.win[1], v);
+      if (w !== 900) shot(`popup-todo-usage-${w}x${h}`);
       await key('Escape');
+      v = drawer();
+      ok(at + 'Escape closes the usage details first, the drawer stays with the keyboard', v.open && v.focus && js(`return q('#usagePop').classList.contains('hidden');`), v);
+      const was = js(`return S.remote.on;`);
+      await click('#rcSwitch'); await sleep(300);
+      if (was) { await click('#rcSwitch'); await sleep(300); }
+      v = drawer();
+      ok(at + 'the Remote switch works with the drawer open, which stays with the keyboard', v.open && v.focus && js(`return S.remote.on;`) === !was, v);
+      const spot = js(`const t = R('#topbar'), a = R('#searchBar'), b = R('#usage'); return { x: Math.round((a.r + b.l) / 2), y: Math.round(t.t + t.h / 2), room: Math.round(b.l - a.r) };`);
+      if (spot.room > 4) {
+        cmd({ type: 'click', x: spot.x, y: spot.y }); await sleep(250);
+        ok(at + 'a click on an empty spot of the row closes the drawer', !js(`return Todo.isOpen();`), spot);
+        await click('#todoBtn');
+      }
+      await click('#searchBar');
+      v = js(`const p = R('#search'), e = document.elementFromPoint(p.l + p.w / 2, p.t + 20); return { todo: Todo.isOpen(), open: !q('#search').classList.contains('hidden'), top: !!e.closest('#search') };`);
+      ok(at + 'the search opens from the row with the drawer open, which closes', !v.todo && v.open && v.top, v);
+      await key('Escape');
+      await click('#todoBtn'); await click('#todoBtn');
+      v = js(`return Todo.isOpen();`);
+      ok(at + 'the To do button closes the drawer again', !v, v);
     }
     cmd({ type: 'size', width: 640, height: 420 }); await sleep(400);
     v = js(`showSection('folders'); await wait(300); const t = R('#topbar'), p = R('#panel'); return { t, p, win: innerHeight, over: document.body.classList.contains('panel-open') };`);

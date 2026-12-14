@@ -1,5 +1,5 @@
-// The manager's to-do list: the "To do 10" button in the top row (or Ctrl+Shift+6) opens a drawer over the board, as
-// high as the window. Groups, in this order:
+// The manager's to-do list: the "To do 10" button at the right end of the top row (or Ctrl+Shift+6) opens a drawer under
+// it, over the board, down to the bottom of the window. Groups, in this order:
 // - a session that waits at a Claude Code prompt (src/prompt-watch.js), with the prompt's text and "Go to it". The
 //   manager answers it in that session's own terminal: nothing here answers a prompt. The button is orange meanwhile;
 // - what a board card says it needs from the manager: it goes away when the card no longer does, or with its ✕
@@ -9,7 +9,9 @@
 // - "Recently finished": what was ticked, removed or skipped, to bring it back.
 // The drawer lies on top of everything: it is outside the page's grid, so no terminal changes size. While it is open it
 // has the keyboard: a click outside, Escape or the button closes it and the focus goes back where it was. Such a click
-// only closes it (#todoBack catches it), and Escape never goes on to a terminal, where it would stop Claude's turn.
+// only closes it (#todoBack catches it), and Escape never goes on to a terminal, where it would stop Claude's turn. The
+// top row is left free: usage and the Remote switches work with the drawer open, the search closes it (search.js), and a
+// click on an empty spot of the row closes it.
 (() => {
   const btn = $('#todoBtn');
   const back = h('div', 'hidden'), box = h('div'), body = h('div', 'tbody'), cnt = h('span', 'tcnt');
@@ -147,11 +149,10 @@
   }
 
   // ------------------------------------------------------------ open and close
-  // About as wide as the board; a narrow board is widened up to the button, which stays in sight
+  // About as wide as the board; a narrow board is widened to what the lines need
   const WIDE = 360;
   function size() {
-    const room = innerWidth - Math.ceil(btn.getBoundingClientRect().right) - 8;
-    box.style.width = Math.min(innerWidth, Math.max(Math.round($('#board').getBoundingClientRect().width) + 4, Math.min(WIDE, room))) + 'px';
+    box.style.width = Math.min(innerWidth, Math.max(Math.round($('#board').getBoundingClientRect().width) + 4, WIDE)) + 'px';
   }
   let giveBack = null, backTimer = null;
   function open() {
@@ -183,7 +184,11 @@
   const toggle = () => (isOpen() ? close(true) : open());
 
   btn.onmousedown = (e) => e.preventDefault(); // the focus stays where it was, so closing can give it back
-  btn.onclick = toggle;
+  btn.onclick = (e) => { if (e.detail < 2) toggle(); }; // the second half of a double click does not close it again
+  // the top row beside the drawer: a press there leaves the keyboard with the drawer; an empty spot is "outside"
+  const topRow = $('#topbar');
+  topRow.addEventListener('mousedown', (e) => { if (isOpen()) e.preventDefault(); });
+  topRow.addEventListener('click', (e) => { if (!e.target.closest('button')) close(true); });
   back.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
   back.onclick = (e) => { e.stopPropagation(); if (e.detail < 2) close(true, true); }; // detail 2: the double click that opened it
   back.oncontextmenu = (e) => { e.preventDefault(); close(true, true); };

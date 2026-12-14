@@ -11,10 +11,6 @@
 <div id="app">
   <!-- the top row, over the whole window: the general controls. What shrinks in a narrow window is src/renderer/topbar.js -->
   <header id="topbar">
-    <div class="tleft">
-      <!-- the manager's to-do list: opens the drawer on the right (src/renderer/todo.js) -->
-      <button id="todoBtn" aria-haspopup="dialog" aria-expanded="false"><span class="tl">To do</span><span class="tn hidden"></span></button>
-    </div>
     <!-- search in all conversations and notes (src/renderer/search.js) -->
     <button id="searchBar" title="Search all sessions and notes (Ctrl+Shift+F)" aria-label="Search all sessions and notes"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg><span class="st">Search<span class="sm"> sessions and notes</span></span><span class="sk">Ctrl+Shift+F</span></button>
     <div class="tright">
@@ -26,6 +22,8 @@
         <button id="rcSwitch" class="rcsw" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl"><span class="lw"></span><span class="ls"></span></span></button>
         <button id="rcAssistant" class="rcsw hidden" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl"><span class="lw"></span><span class="ls"></span></span></button>
       </div>
+      <!-- the manager's to-do list, at the right end: opens the drawer under it (src/renderer/todo.js) -->
+      <button id="todoBtn" aria-haspopup="dialog" aria-expanded="false"><span class="tl">To do</span><span class="tn hidden"></span></button>
     </div>
   </header>
   <!-- activity bar (like VS Code's): one icon per section; the chosen one opens in the side panel next to it -->
