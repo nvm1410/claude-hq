@@ -82,7 +82,9 @@ Notifications never take the focus either; only your click on one brings the win
 - **Folder tree**: click a folder to select or expand it. Double-click it, or right-click > *New Claude session here*, or press
   Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (only folders, text, Markdown, images, PDF, audio and video open; everything else, programs and scripts included, is only revealed in Explorer, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
-  Ctrl+Tab to cycle. With more tabs than fit, scroll the tab row with the mouse wheel; the active tab is kept in view. The dot shows live state: blue pulsing = working, green = waiting for you,
+  Ctrl+Tab to cycle. With more tabs than fit, the names get shorter, but never below about 12 letters (a short name stays whole, the full one
+  is in the tooltip); from there on scroll the tab row with the mouse wheel. A fade at the edge shows there are more; the active
+  tab is kept in view. The ✕ of another tab comes over its end while the pointer is on it. The dot shows live state: blue pulsing = working, green = waiting for you,
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it (paths follow the same rule as the tree: harmless kinds open, the rest is only revealed). Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
@@ -598,6 +600,7 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.20.1** The names on the tabs are readable: a short one in full, a long one with about 12 letters or more.
 - **0.20.0** To do, search, plan usage and the Remote switches have a row of their own at the top of the window. The session
   tabs sit below it with their whole row to themselves, so more of them fit.
 - **0.19.2** Messages from the Team Lead say plainly that they come from the Team Lead, not from you. One that passes on your
