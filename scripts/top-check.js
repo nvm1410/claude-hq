@@ -33,11 +33,11 @@ async function click(sel) { const p = js(`const r = R(${JSON.stringify(sel)}); r
 async function key(keys) { cmd({ type: 'key', keys }); await sleep(250); }
 
 const NAMES = ['Bakery website', 'Newsletter', 'Photo archive', 'Garden shop', 'Invoices 2026', 'Ticket printer', 'Weather page', 'Book club', 'Bike rental', 'Museum map', 'Recipe cards'];
-function begin(name, tabs) {
+function begin(name, tabs, o = {}) {
   dir = path.join(root, name); dd = ['--data', dir.replace(/\\/g, '/')];
   const nowhere = path.join(dir, 'no-such-folder').replace(/\\/g, '/'), now = Date.now();
   const id = (i) => (i ? 'b' + String(i).padStart(7, '0') : 'a0ead001');
-  const all = Array.from({ length: tabs }, (_, i) => ({ id: id(i), name: i ? NAMES[i - 1] : 'Team Lead', cwd: nowhere, sessionId: '00000000-0000-4000-8000-0000' + id(i), ...(i ? { assignedBy: 'a0ead001' } : { role: 'lead' }) }));
+  const all = Array.from({ length: tabs }, (_, i) => ({ id: id(i), name: i ? NAMES[i - 1] : 'Team Lead', cwd: nowhere, sessionId: '00000000-0000-4000-8000-0000' + id(i), ...(i ? { assignedBy: 'a0ead001' } : { role: o.role || 'lead' }) }));
   fs.mkdirSync(path.join(dir, 'claude', 'projects'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
     roots: [nowhere], expanded: [], selected: nowhere, activeTabId: 'a0ead001', layout: { section: 'folders', collapsed: false, widths: {}, board: 380 }, tabs: all,
@@ -51,8 +51,12 @@ const usage = (session, week, opus) => {
   cmd({ type: 'usage', fake: { at: -60000, payload: { subscription_type: 'max', rate_limits_available: true, rate_limits: { five_hour: { utilization: session, resets_at: at(3) }, seven_day: { utilization: week, resets_at: at(70) }, ...(opus ? { seven_day_opus: { utilization: opus, resets_at: at(70) } } : {}) } } } });
 };
 
+// Waits for the page to be laid out and the terminals to follow. A hidden window draws about once a second, and the
+// terminals' new size comes with the next two frames, so never look after a fixed wait: 5 s, then it is a fault
+const SETTLE = `await new Promise((f) => requestAnimationFrame(f)); await wait(30);
+  for (let i = 0; i < 250; i++) { if ([...terms.values()].every((x) => { const p = x.fit.proposeDimensions(); return p.cols === x.term.cols && p.rows === x.term.rows; })) break; await wait(20); }`;
 // what is wrong with the row and the terminals as they stand now
-const LOOK = `
+const LOOK = `${SETTLE}
   const STEPS = ['nokey', 'short', 'noreset', 'tight', 'icon'], bad = [], bar = q('#topbar'), t = bar && R('#topbar');
   if (!bar) bad.push('no top row');
   else {
@@ -89,7 +93,7 @@ const LOOK = `
   return { bad: [...new Set(bad)], steps: bar ? bar.className : '', win: [innerWidth, innerHeight], head: [...bh.children].map((e) => e.innerText).filter(Boolean).join(' '), parts: parts.map((p) => [p.s, Math.round(p.l), Math.round(p.r)]), text: q('#searchBar').innerText.trim(), rows: terms.get(S.activeTabId).term.rows };`;
 const look = (before = '') => js(before + LOOK);
 // the side panel shown (or opened over the terminal in a narrow window) or hidden
-const panel = (on) => js(`LAY.collapsed = ${!on}; overlay = false; applyLayout(); await wait(150); fitActive(); await wait(250); return document.body.className;`);
+const panel = (on) => js(`LAY.collapsed = ${!on}; overlay = false; applyLayout(); return 1;`);
 
 const SIZES = [[1920, 1080], [1480, 900], [1280, 860], [1100, 700], [900, 600], [640, 420]];
 async function sizes(label, withShots) {
@@ -117,7 +121,7 @@ async function main() {
     js(`S.lessons = Array.from({ length: 12 }, (_, i) => ({ id: 'L' + i, status: 'proposed', flagged: true, text: 'x', title: 'x' })); S.running = Array.from({ length: 24 }, (_, i) => ({ id: 'R' + i, name: 'x', status: 'running' })); for (const t of S.tabs) S.board[t.id] = { ...S.board[t.id], needs: 'x', status: 'needs_input' }; return 1;`);
     for (const [w, h, b] of [[640, 420, 240], [1480, 900, 240], [1480, 900, 300], [1480, 900, 380]]) {
       cmd({ type: 'size', width: w, height: h }); await sleep(400);
-      const v = look(`LAY.board = ${b}; applyLayout(); renderBoard(); await wait(150); fitActive(); await wait(250);`);
+      const v = look(`LAY.board = ${b}; applyLayout(); renderBoard();`);
       ok(`long Board heading, ${w}x${h}, board ${b}: ${v.head}`, !v.bad.length && /12 need you$/.test(v.head), v);
       if (w === 640) shot('long-board-heading-640x420');
     }
@@ -132,8 +136,20 @@ async function main() {
     ok('the question before turning it off fits', js(`return q('#rcSwitch').classList.contains('arm');`) && !v.bad.length, v);
     await sleep(4500);
     for (const [w, h] of [[640, 420], [900, 600], [1480, 900]]) {
-      cmd({ type: 'size', width: w, height: h }); await sleep(400);
+      cmd({ type: 'size', width: w, height: h }); await sleep(400); js(SETTLE + ' return 1;');
       const at = `${w}x${h}: `;
+      const pop = () => js(`const p = R('#usagePop'), t = R('#topbar'); return { open: p.w > 0, under: !!t && p.t >= t.b && p.t - t.b < 10, x: Math.round(p.l + 20), y: Math.round(p.t + 20), pinned: q('#usage').classList.contains('pinned') };`);
+      const popIs = async (open) => { let p; for (let i = 0; i < 8; i++) { p = pop(); if (p.open === open) break; await sleep(200); } return p; }; // a hidden window sees the mouse about once a second
+      const u = js(`const r = R('#usage'); return { x: Math.round(r.l + r.w / 2), y: Math.round(r.t + r.h / 2) };`);
+      cmd({ type: 'move', ...u }); const over = await popIs(true);
+      cmd({ type: 'move', x: over.x, y: over.y }); await sleep(1800); const inside = pop();
+      cmd({ type: 'move', x: 100, y: h - 120 }); const away = await popIs(false);
+      ok(at + 'hovering the usage shows the details under the row, also while the mouse is in them, and leaving closes them', over.open && over.under && !over.pinned && inside.open && !away.open, { over, inside, away });
+      js(`focusTerm(S.activeTabId); return 1;`); await key('Ctrl+Shift+N');
+      v = js(`const c = R('#capture'), t = R('#tabbar'); return { c, t, win: [innerWidth, innerHeight], typing: !!document.activeElement.closest('#capture'), row: !!q('#topbar') };`);
+      ok(at + 'quick capture opens below both rows, in the middle', v.row && v.typing && v.c.t >= v.t.b && v.c.b <= v.win[1] && Math.abs(v.c.l + v.c.r - v.win[0]) < 2, v);
+      if (w !== 900) shot(`popup-capture-${w}x${h}`);
+      await key('Escape');
       await click('#usage');
       v = js(`const p = R('#usagePop'), b = R('#usage'), t = R('#topbar'); return { p, b, t, win: [innerWidth, innerHeight], pinned: q('#usage').classList.contains('pinned') };`);
       ok(at + 'the usage details open right under the row, inside the window', v.pinned && v.t && v.p.t >= v.t.b && v.p.t - v.t.b < 10 && v.p.l >= 0 && v.p.r <= v.win[0] && v.p.b <= v.win[1] && v.p.l < v.b.r && v.p.r > v.b.l, v);
@@ -158,6 +174,7 @@ async function main() {
     cmd({ type: 'size', width: 1480, height: 900 }); await sleep(400);
     v = js(`const b = q('#board'); b.style.display = 'none'; await wait(50); const r = R('#searchBar'), seen = r.w > 50 && !!document.elementFromPoint(r.l + 20, r.t + 8).closest('#searchBar'); b.style.display = ''; return seen;`);
     ok('the search does not depend on the board being there', v);
+    ok('no page errors', js(`return window.__errs || [];`).length === 0, js(`return window.__errs || [];`));
     console.log('Windows light / dark');
     const seen = [];
     for (const s of ['light', 'dark']) { cmd({ type: 'media', features: { 'prefers-color-scheme': s } }); await sleep(200); seen.push(js(`const c = q('#topbar') && getComputedStyle(q('#topbar')); return [matchMedia('(prefers-color-scheme: light)').matches, c && c.backgroundColor, getComputedStyle(q('#searchBar')).color];`)); shot('windows-' + s); }
@@ -166,6 +183,13 @@ async function main() {
   if (!argv.includes('--keep')) {
     begin('one', 1);
     try { console.log('1 tab, usage not read'); await sizes('1 tab', '1-tab'); } finally { console.log(stop()); }
+    begin('one-assistant', 1, { role: 'assistant' });
+    try {
+      console.log('1 tab, the Assistant'); usage(42, 31);
+      js(`hq.closeTab(S.tabs.find((t) => t.role === 'lead').id); return 1;`); await sleep(600); // HQ always starts with a Team Lead
+      await sizes('1 tab, Assistant', '1-tab-assistant');
+      ok('both switches are there', js(`return !!q('#topbar #rcAssistant') && !!q('#rcAssistant').offsetParent && S.tabs.length === 1 && S.tabs[0].role === 'assistant';`), js(`return S.tabs.map((t) => [t.name, t.role]);`));
+    } finally { console.log(stop()); }
   }
   console.log(`top-check: ${passed} ok, ${failed} failed`);
   if (failed) process.exitCode = 1;
