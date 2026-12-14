@@ -45,6 +45,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   instead. It draws about once a second: mouse moves, `ResizeObserver` and the terminals' refit come that late (1.5 s after a
   board resize, in old versions too), so wait for the result, never a fixed time (`SETTLE` in scripts/top-check.js).
   `dev:cmd shot` already keeps the second of two shots.
+- **Page code in a script's template string** (`js(`...`)`) loses single backslashes (`\s` arrives as `s`): double them.
 - **Commands:** `dev:cmd` checks the JSON and waits for HQ's `dev <type>` line in hq.log. Write paths with forward
   slashes: a backslash path is bad JSON and HQ drops it silently.
 - **Testing hq tools:** use `{"type":"tool","name":...,"tab":...}` and `{"type":"reopen"}`. Put test workers in a
