@@ -1,6 +1,6 @@
 {
   "name": "claude-hq",
-  "version": "0.19.2",
+  "version": "0.20.0",
   "description": "Claude HQ: a desktop home for a team of Claude Code sessions",
   "main": "src/main.js",
   "scripts": {
@@ -12,7 +12,8 @@
     "dev:cmd": "node scripts/dev-cmd.js",
     "install:hq": "node scripts/install.js",
     "test:ui": "node scripts/ui-check.js",
-    "test:todo": "node scripts/todo-check.js"
+    "test:todo": "node scripts/todo-check.js",
+    "test:top": "node scripts/top-check.js"
   },
   "keywords": [],
   "author": "Claude HQ",

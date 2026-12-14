@@ -1,4 +1,4 @@
-// Presses on the top bar's Remote switch, decided here in main so nothing can skip the confirmation.
+// Presses on the top row's Remote switch, decided here in main so nothing can skip the confirmation.
 //
 // ON is one press. OFF needs a second press 0.5-4 s after the first ("Click again to turn off" shows on the switch
 // meanwhile): one stray input (a phantom touch or pen tap when the PC wakes, a key on a focused button, one UI

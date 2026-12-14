@@ -50,6 +50,12 @@ Notifications never take the focus either; only your click on one brings the win
 
 ## Using it
 
+- **The top row** (since 0.20.0) runs over the whole window and stays put whatever is open below it: **To do** on the left,
+  the **search** in the middle, the **plan usage** and the **Remote** switches on the right. The session tabs have the row
+  below it to themselves, level with the headings of the side panel and the Board. In a narrow window its texts get shorter
+  in this order, only as far as needed: no *Ctrl+Shift+F* in the search field, *Search* instead of *Search sessions and
+  notes*, no reset times in the usage, ★ and ◆ instead of *Lead* and *Assistant*, and last only the magnifying glass. The
+  Board's heading does the same (*⏱ 9* instead of *⏱ 9 running*). Code: `src/renderer/topbar.js`. Check: `npm run test:top`.
 - **Activity bar and side panel** (since 0.5.0): click an icon to open that section in the side panel next to the
   bar; only one section shows at a time. Click the active icon again (or the « in the panel's header) to collapse the
   panel, leaving just the sessions and the board. The active icon is brighter with an orange bar on its left edge.
@@ -381,10 +387,10 @@ between your devices): no public port, no password page. It is **off until you s
 
 ## Plan usage meter (since 0.12.4)
 
-The top bar (left of the Remote switch) shows how much of your Claude plan limits is used, the same numbers as Claude
+The top row (left of the Remote switch) shows how much of your Claude plan limits is used, the same numbers as Claude
 Code's `/usage`: `5h 42% · 16:00 | Week 35% · Wed` (the 5-hour session limit and the all-models weekly limit, with
 when each resets: the time if within a day, else the weekday). A per-model weekly limit (e.g. Opus) joins the bar once
-it reaches 80 %. Amber from 80 %, red from 95 %. A narrow top bar drops the reset times.
+it reaches 80 %. Amber from 80 %, red from 95 %. A narrow window drops the reset times.
 
 - **Details**: hover the meter, or click it to keep the panel open (click again, Escape or a click elsewhere closes it;
   that Escape never reaches the terminal). It lists every limit Claude Code reports with its percentage, a bar and the
@@ -407,7 +413,7 @@ it reaches 80 %. Amber from 80 %, red from 95 %. A narrow top bar drops the rese
 
 ## Remote Control for the Team Lead (since 0.9.0) and the Assistant (since 0.14.0)
 
-**The Assistant has its own**: while a tab has the Assistant role, the top bar shows two switches, *Remote: Lead* and
+**The Assistant has its own**: while a tab has the Assistant role, the top row shows two switches, *Remote: Lead* and
 *Remote: Assistant* (★ and ◆ in a narrow window). It works exactly like the Team Lead's below (its own state, two clicks
 to turn off, starts by itself after HQ starts), except that it is **on until you turn it off**. In the Claude app it is
 called **Claude HQ - Assistant** (a session made the Assistant while it runs keeps its tab's name there until its Claude
@@ -415,7 +421,7 @@ next starts). Turning one switch on or off never touches the other. When the rol
 old tab's Remote Control is turned off at its next idle moment (also after a restart of HQ). `hq.log` marks its lines
 `remote control (Assistant):`. Everything below says "the lead"; it is the same for the Assistant.
 
-The **Remote** switch at the right end of the top bar (next to the tabs) keeps Claude Code's
+The **Remote** switch at the right end of the top row keeps Claude Code's
 [Remote Control](https://code.claude.com/docs/en/remote-control) on for the **Team Lead**, while Claude HQ is
 open, so you can chat with the lead from the Claude app on your phone (Code tab) or from claude.ai/code. Worker tabs
 never get it. The switch is remembered across restarts. Its colour shows the state: grey **off**, amber
@@ -468,7 +474,7 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
 
 ## Your to-do list (since 0.16.0)
 
-Everything only you can do, in one place. The **To do** button in the top bar shows how many things are open and is in
+Everything only you can do, in one place. The **To do** button at the left end of the top row shows how many things are open and is in
 sight from every tab. Press it (or **Ctrl+Shift+6**) and the list slides in on the right, over the board, as high as the
 window (a drawer since 0.19.0; before, it was a panel above the Team Lead's terminal). It lies on top: no terminal changes
 size. A click outside, Esc or the button closes it, and the keyboard goes back to where it was. That click only closes
@@ -506,7 +512,7 @@ it, at a prompt, or while it is paused. After an Esc or a resume HQ can't know a
 
 ## Search (since 0.17.0)
 
-The field above the board, or **Ctrl+Shift+F** from anywhere (a terminal, the note editor). It finds text in the whole of
+The field in the top row, or **Ctrl+Shift+F** from anywhere (a terminal, the note editor). It finds text in the whole of
 every conversation and in your notes. Escape closes it and the focus goes back where it was.
 
 - **Where it looks**: open tabs, closed sessions, the Assistant, the Team Lead's earlier conversations, and, for those
@@ -592,6 +598,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.20.0** To do, search, plan usage and the Remote switches have a row of their own at the top of the window. The session
+  tabs sit below it with their whole row to themselves, so more of them fit.
 - **0.19.2** Messages from the Team Lead say plainly that they come from the Team Lead, not from you. One that passes on your
   approval waits until the worker is idle and is typed. If Claude Code refuses the action all the same, you press the button.
 - **0.19.1** A worker that stops with its card still on "working" no longer goes unnoticed: the Team Lead is told once when it
@@ -671,7 +679,7 @@ testing Claude's terminal, clipboard, transcripts, installing) and points to the
 `npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
 install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
 auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data), `npm run test:todo` (the to-do drawer
-with real clicks and keys),
+with real clicks and keys), `npm run test:top` (the top row at many window sizes),
 `scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or

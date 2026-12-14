@@ -262,7 +262,7 @@ const phone = createPhone({
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
 });
-// the top bar's "Remote" switches: Claude Code's Remote Control on the Team Lead and on the Assistant, each its own
+// the top row's "Remote" switches: Claude Code's Remote Control on the Team Lead and on the Assistant, each its own
 // (src/remotes.js, src/remote.js)
 const remotes = createRemotes({
   log, R, dev: DEV, save: () => save(), changed: () => changed(), push: () => push(),
@@ -318,7 +318,7 @@ const CLAUDE = findClaude();
 log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
 
 // ---------------------------------------------------------------- plan usage meter (0.12.x)
-// The 5-hour and weekly plan limits, as Claude Code's /usage shows them, for the meter in the top bar. A short-lived
+// The 5-hour and weekly plan limits, as Claude Code's /usage shows them, for the meter in the top row. A short-lived
 // `claude -p` answers Claude Code's own get_usage request (src/usage-read.js): Claude Code reads its sign-in and calls
 // the usage endpoint itself, HQ never sees a token. Read 5 s after start, every 5 minutes while the manager is around
 // (window focused, or the PC used in the last 15 minutes), when the window gets the focus (at most once a minute),

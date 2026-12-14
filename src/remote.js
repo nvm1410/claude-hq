@@ -1,4 +1,4 @@
-// Remote Control for the Team Lead: the "Remote" switch in the top bar.
+// Remote Control for the Team Lead: the "Remote" switch in the top row.
 //
 // ON: the lead's claude is started with Claude Code's own launch flag `--remote-control <name>`, so every start,
 // restart, resume and new conversation of the lead connects by itself (worker tabs never get the flag). Claude Code
