@@ -12,6 +12,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Install a build over the running HQ | `npm run dist`, then `npm run install:hq` from an HQ session (`--dry-run` first): refuses while others are busy, calls `announce_restart`, relaunches without Claude shell variables, checks grey text and auto-resume in hq.log |
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
+| The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
 | Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
 | Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
@@ -41,7 +42,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - **Clicking by position:** get coordinates from `getBoundingClientRect` in a `js` command. Screenshots are about 1.5
   times CSS pixels.
 - **Painting:** don't time it with `requestAnimationFrame` in a hidden window (it rarely fires). Log when the DOM changed
-  instead. `dev:cmd shot` already keeps the second of two shots.
+  instead. It draws about once a second: mouse moves, `ResizeObserver` and the terminals' refit come that late (1.5 s after a
+  board resize, in old versions too), so wait for the result, never a fixed time (`SETTLE` in scripts/top-check.js).
+  `dev:cmd shot` already keeps the second of two shots.
 - **Commands:** `dev:cmd` checks the JSON and waits for HQ's `dev <type>` line in hq.log. Write paths with forward
   slashes: a backslash path is bad JSON and HQ drops it silently.
 - **Testing hq tools:** use `{"type":"tool","name":...,"tab":...}` and `{"type":"reopen"}`. Put test workers in a
@@ -114,6 +117,14 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - Claude's tabs use the terminal's alternate screen and keep no scrollback, only the rows on screen. Before building on a
   terminal's history, read xterm's `buffer.active.type` and `buffer.active.length` on a live session. To show older text,
   read the transcript (src/search-read.js says which entries are messages), not the terminal.
+
+## The top row (#topbar)
+
+- General controls go there, never into `#tabbar`: that row belongs to the tabs. `--toph` is its height; anything
+  `position: fixed` that must not cover it starts at `var(--toph)`.
+- Its parts never shrink or cut their text. When one can change its width, call `fitTopbar()` after changing it, and give a new
+  part a shorter form as a step in src/renderer/topbar.js. Measure there; no pixel widths.
+- Keep a switch's elements and change only their text: an element replaced between mouse down and up loses the click.
 
 ## What opens over the page (the to-do drawer, the search)
 

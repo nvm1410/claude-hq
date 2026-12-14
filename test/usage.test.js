@@ -1,4 +1,4 @@
-// Tests for the plan usage meter: src/usage.js (parse Claude Code's get_usage answer, what the top bar shows) and
+// Tests for the plan usage meter: src/usage.js (parse Claude Code's get_usage answer, what the top row shows) and
 // src/usage-read.js (talking to a `claude -p` over stream-json), with the answer captured live from Claude Code
 // 2.1.337 (test/fixtures/usage-answer.json) and a fake claude process. Run from the repo folder: node --test
 const test = require('node:test');

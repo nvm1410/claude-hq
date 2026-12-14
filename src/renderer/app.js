@@ -1016,13 +1016,13 @@ function renderBoard() {
   const pl = $('#pbLink');
   // in a narrow board only the sign and the number stay (topbar.js)
   const [pn, pw] = lf ? [`⚑ ${lf}`, ` lesson${lf > 1 ? 's' : ''} flagged for you`] : lp ? [`📘 ${lp}`, ` lesson${lp > 1 ? 's' : ''} pending`] : ['', ''];
-  pl.replaceChildren(pn, h('span', 'w', pw));
+  pl.firstChild.textContent = pn; pl.lastChild.textContent = pw; // the same elements, or a press during an update is lost
   pl.title = (pn ? pn + pw + '\n' : '') + 'Open the Playbook';
   pl.classList.toggle('flagged', !!lf);
   pl.onclick = () => showSection('playbook');
   // Running opens from here too, in the side panel
   const rl = $('#runLink'), rn = (S.running || []).filter((p) => p.status === 'running').length;
-  rl.replaceChildren(`⏱ ${rn}`, h('span', 'w', ' running'));
+  rl.firstChild.textContent = `⏱ ${rn}`;
   rl.title = `${rn} running\nOpen Running: everything that keeps running on its own`;
   rl.onclick = () => showSection('running');
   const wrap = $('#cards');

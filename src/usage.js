@@ -1,6 +1,6 @@
 // Claude plan usage (the numbers Claude Code's /usage shows): the 5-hour session limit and the weekly limits, as a
 // percentage used plus the reset time. Shared by the main process (parse what Claude Code answers) and the tab
-// window (the meter in the top bar): plain functions, no require; loaded with require() in main and as a <script>
+// window (the meter in the top row): plain functions, no require; loaded with require() in main and as a <script>
 // (window.Usage) in the renderer.
 //
 // Source: Claude Code's own SDK control request `get_usage` (with skip_behaviors, which its schema describes as "for
@@ -92,7 +92,7 @@
   const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-  // short reset time for the top bar: "14:00" within a day, else the weekday ("Mon")
+  // short reset time for the top row: "14:00" within a day, else the weekday ("Mon")
   function resetShort(t, now) {
     if (t == null) return '';
     const d = new Date(t);
@@ -164,7 +164,7 @@
     return { state: 'ok', items, rows, notes, level: worst, reason: '', lines, title: 'Claude plan usage\n' + lines.join('\n') };
   }
 
-  // one line for the top bar: "5h 42% · 14:00 | Week 31% · Mon"
+  // one line for the top row: "5h 42% · 14:00 | Week 31% · Mon"
   const barText = (v) => v.items.map((i) => `${i.short} ${i.text}${i.reset ? ' · ' + i.reset : ''}`).join(' | ');
 
   // when to read again because a window resets: the earliest reset still ahead, else null

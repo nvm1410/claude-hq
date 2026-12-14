@@ -127,6 +127,8 @@ async function main() {
     }
     js(`LAY.board = 380; applyLayout(); return 1;`);
 
+    js(`window.__a = [...document.querySelectorAll('#runLink *, #pbLink *')]; renderBoard(); return 1;`);
+    ok('the links in the Board heading keep their elements (a press during an update is not lost)', js(`const now = [...document.querySelectorAll('#runLink *, #pbLink *')]; return now.length === 4 && now.every((e, i) => e === __a[i]);`));
     console.log('the smallest window: presses and pop-ups');
     cmd({ type: 'size', width: 640, height: 420 }); await sleep(400); panel(true);
     js(`window.__lw = q('#rcSwitch .lbl').firstChild; return 1;`);
