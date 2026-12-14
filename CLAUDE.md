@@ -121,10 +121,11 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 ## The top row (#topbar)
 
-- General controls go there, never into `#tabbar`: that row belongs to the tabs. Search is at the left end; usage, Remote and
-  To do at the right end, To do last (the manager scans them together). The To do button never gets shorter. `--toph` is its height; anything
+- General controls go there, never into `#tabbar`: that row belongs to the tabs. Search, usage, Remote and To do are one group at the
+  right end, To do last (the manager scans them together); the room left of it stays empty. The search field is 460 px at
+  most and shrinks first. The To do button never gets shorter. `--toph` is its height; anything
   `position: fixed` that must not cover it starts at `var(--toph)`.
-- Its parts never shrink or cut their text. When one can change its width, call `fitTopbar()` after changing it, and give a new
+- Apart from the search field, its parts never shrink, and none cuts its text. When one can change its width, call `fitTopbar()` after changing it, and give a new
   part a shorter form as a step in src/renderer/topbar.js. Measure there; no pixel widths.
 - The names on the tabs: `tabFloors` (app.js) gives each tab its least width, measured, so a new mark on a tab takes nothing
   from the name. Check with long names: `npm run test:top -- --names` (1 minute).

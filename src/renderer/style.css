@@ -88,8 +88,9 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #newTab { border: 0; border-radius: 0; background: transparent; font-size: 18px; padding: 0 14px; color: var(--dim); }
 /* the top row: search at the left end | usage, the Remote switches and To do at the right end. No part
    gets narrower than its text; topbar.js shortens the texts step by step (the classes) until the row fits */
-#topbar { display: grid; grid-template-columns: minmax(max-content, 480px) minmax(max-content, 1fr); align-items: stretch; background: #111317; border-bottom: 1px solid var(--line); white-space: nowrap; }
-#topbar .tright { display: flex; align-items: stretch; justify-content: flex-end; }
+/* one group at the right end: search, usage, Remote, To do. Safe: what does not fit runs over at the right, where topbar.js sees it */
+#topbar { display: flex; justify-content: safe flex-end; align-items: stretch; background: #111317; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#topbar .tright { flex: none; display: flex; align-items: stretch; }
 #topbar.nokey #searchBar .sk, #topbar.short #searchBar .sm, #topbar.icon #searchBar .st { display: none; }
 #topbar.noreset #usage .seg i { display: none; }
 #topbar.tight #rcs .cap, #topbar .lbl .ls, #topbar.tight .lbl .lw { display: none; }
@@ -594,13 +595,15 @@ h3.lflagged { color: #f0aa3c; }
 
 /* search: the field in the top row, the box with the results, the read-only conversation over the terminals
    (src/renderer/search.js) */
-#searchBar { flex: none; display: flex; align-items: center; gap: 8px; align-self: center; height: 24px; margin: 0 10px; padding: 0 8px; background: var(--panel2); border: 1px solid #3a414b; border-radius: 6px; color: var(--dim); font-size: 12.5px; text-align: left; white-space: nowrap; }
+/* 460 px wide, never wider; in a narrow window it shrinks before any text does */
+#searchBar { anchor-name: --search; flex: 0 1 460px; min-width: max-content; display: flex; align-items: center; gap: 8px; align-self: center; height: 24px; margin: 0 10px; padding: 0 8px; background: var(--panel2); border: 1px solid #3a414b; border-radius: 6px; color: var(--dim); font-size: 12.5px; text-align: left; white-space: nowrap; }
 #searchBar:hover { border-color: var(--accent); color: var(--text); background: var(--panel2); }
 #searchBar:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 #searchBar svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 #searchBar .st { flex: 1; }
 #searchBar .sk { flex: none; font-size: 11px; color: var(--faint); }
-#search { position: fixed; z-index: 65; top: calc(var(--toph) + 4px); left: 50%; transform: translateX(-50%); width: min(780px, calc(100vw - 24px)); max-height: calc(100vh - 90px); display: flex; flex-direction: column; background: #1e2227; border: 1px solid #3c434d; border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.6); overflow: hidden; }
+/* under the search field, centred on it as far as the window allows */
+#search { position: fixed; position-anchor: --search; z-index: 65; top: calc(var(--toph) + 4px); left: 12px; right: 12px; justify-self: anchor-center; width: min(780px, calc(100vw - 24px)); max-height: calc(100vh - 90px); display: flex; flex-direction: column; background: #1e2227; border: 1px solid #3c434d; border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.6); overflow: hidden; }
 #search .stop { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px 8px; }
 #search input { flex: 1 1 220px; min-width: 0; font: 15px/1.4 var(--ui); color: var(--text); background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; padding: 6px 10px; outline: none; }
 #search .schips { flex: none; display: flex; gap: 4px; }

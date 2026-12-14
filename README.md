@@ -50,8 +50,9 @@ Notifications never take the focus either; only your click on one brings the win
 
 ## Using it
 
-- **The top row** (since 0.20.0) runs over the whole window and stays put whatever is open below it: the **search** on the left, the
-  **plan usage**, the **Remote** switches and **To do** on the right (To do at the right end since 0.20.2). The session tabs have the row
+- **The top row** (since 0.20.0) runs over the whole window and stays put whatever is open below it: the **search**, the **plan
+  usage**, the **Remote** switches and **To do** in one group at the right end (To do last since 0.20.2, the search beside
+  the usage since 0.20.3). The session tabs have the row
   below it to themselves, level with the headings of the side panel and the Board. In a narrow window its texts get shorter
   in this order, only as far as needed: no *Ctrl+Shift+F* in the search field, *Search* instead of *Search sessions and
   notes*, no reset times in the usage, ★ and ◆ instead of *Lead* and *Assistant*, and last only the magnifying glass. The
@@ -601,6 +602,8 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.20.3** The search field is directly left of the plan usage, so search, usage, Remote and To do are one group at the
+  right end; on a wide screen nothing is far away from the rest. The results open under the field.
 - **0.20.2** **To do** is at the right end of the top row, after the Remote switches, and its list opens under the row,
   so the usage and Remote stay in sight and usable beside it. The search starts at the left end.
 - **0.20.1** The names on the tabs are readable: a short one in full, a long one with about 12 letters or more.

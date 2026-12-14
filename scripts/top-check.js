@@ -76,7 +76,11 @@ const LOOK = `${SETTLE}
   if (order !== want) bad.push('wrong order: ' + order);
   const todo = R('#todoBtn'), first = R('#searchBar');
   if (Math.abs(todo.r - innerWidth) > .5) bad.push('To do is not at the right end');
-  if (first.l > 12) bad.push('a gap at the left end: ' + first.l);
+  const use = R('#usage');
+  if (use.l - first.r > 12) bad.push('the search is not directly left of the usage: ' + (use.l - first.r));
+  if (first.w > 461) bad.push('the search field is wider than 460: ' + first.w);
+  // the empty room is at the left, and only once the field has its full width or nothing is shortened by need
+  if (first.l > 12 && first.w < 459) bad.push('the search field gave up width though there is room: ' + first.w + ', left ' + first.l);
   if (!/^To do\\s*\\d*$/.test(q('#todoBtn').innerText.trim()) || (S.todos.length && !(R('#todoBtn .tn').w > 0))) bad.push('To do or its number is shortened: ' + q('#todoBtn').innerText);
   parts.forEach((p, i) => {
     if (p.l < 0 || p.r > innerWidth + .5) bad.push(p.s + ' leaves the window');
@@ -105,7 +109,9 @@ const look = (before = '') => js(before + LOOK);
 // the side panel shown (or opened over the terminal in a narrow window) or hidden
 const panel = (on) => js(`LAY.collapsed = ${!on}; overlay = false; applyLayout(); return 1;`);
 
-const SIZES = [[1920, 1080], [1480, 900], [1280, 860], [1100, 700], [900, 600], [640, 420]];
+const SIZES = [[2560, 1440], [1920, 1080], [1480, 900], [1280, 860], [1100, 700], [900, 600], [640, 420]];
+// the search's box under its field: centred on it, moved only as far as a 12 px margin at the window's edges needs
+const underField = (v) => Math.abs(v.p.l - Math.max(12, Math.min((v.f.l + v.f.r - v.p.w) / 2, v.win[0] - 12 - v.p.w))) < 1.5;
 async function sizes(label, withShots) {
   for (const [w, h] of SIZES) {
     cmd({ type: 'size', width: w, height: h }); await sleep(400);
@@ -238,8 +244,9 @@ async function main() {
       if (w !== 900) shot(`popup-usage-${w}x${h}`);
       await key('Escape');
       await click('#searchBar');
-      v = js(`const p = R('#search'), t = R('#topbar'); return { p, t, win: [innerWidth, innerHeight], open: !q('#search').classList.contains('hidden') };`);
-      ok(at + 'the search opens right under the row', v.open && v.t && v.p.t >= v.t.b && v.p.t - v.t.b < 10 && v.p.l >= 0 && v.p.r <= v.win[0] && v.p.b <= v.win[1], v);
+      v = js(`const p = R('#search'), t = R('#topbar'), f = R('#searchBar'); return { p, t, f, win: [innerWidth, innerHeight], open: !q('#search').classList.contains('hidden') };`);
+      ok(at + 'the search opens right under the row, inside the window', v.open && v.t && v.p.t >= v.t.b && v.p.t - v.t.b < 10 && v.p.l >= 0 && v.p.r <= v.win[0] && v.p.b <= v.win[1], v);
+      ok(at + 'its list is under the field: centred on it, or as near as the window allows', underField(v), v);
       if (w !== 900) shot(`popup-search-${w}x${h}`);
       await key('Escape');
       js(`window.__n = 0; if (!window.__on) { __on = 1; for (const x of terms.values()) x.term.onResize(() => __n++); } return 1;`);
@@ -260,8 +267,8 @@ async function main() {
       if (was) { await click('#rcSwitch'); await sleep(300); }
       v = drawer();
       ok(at + 'the Remote switch works with the drawer open, which stays with the keyboard', v.open && v.focus && js(`return S.remote.on;`) === !was, v);
-      const spot = js(`const t = R('#topbar'), a = R('#searchBar'), b = R('#usage'); return { x: Math.round((a.r + b.l) / 2), y: Math.round(t.t + t.h / 2), room: Math.round(b.l - a.r) };`);
-      if (spot.room > 4) {
+      const spot = js(`const t = R('#topbar'), a = R('#searchBar'); return { x: Math.round(a.l / 2), y: Math.round(t.t + t.h / 2), room: Math.round(a.l) };`);
+      if (spot.room > 20) {
         cmd({ type: 'click', x: spot.x, y: spot.y }); await sleep(250);
         ok(at + 'a click on an empty spot of the row closes the drawer', !js(`return Todo.isOpen();`), spot);
         await click('#todoBtn');
