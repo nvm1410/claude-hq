@@ -200,3 +200,10 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   took another session's browsers for its own). Compare start times, and hold a handle before ending one.
 - A relaunch from a Claude Code shell must not inherit its variables (NO_COLOR, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and
   similar). After the restart, check that tabs draw grey text: the `colours:` line in hq.log (install:hq reports it).
+
+## Rules from past work
+
+- To get data that Claude Code shows in a slash command (usage, context, cost):
+  - search the installed claude.exe for its SDK control requests;
+  - send one to a short-lived `claude -p` over stream-json;
+  - only then reach for its endpoint or credentials.
