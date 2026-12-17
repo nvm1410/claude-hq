@@ -7,7 +7,7 @@ const path = require('path');
 const { createTodos, closedNote, reopenedNote, unskippedNote, isOptional } = require('../src/todos');
 const skipped = require('../src/skipped');
 const hold = require('../src/note-hold');
-const { readPrompt, waitingPrompt, promptLine } = require('../src/prompt-watch');
+const { readPrompt, waitingPrompt, answeredElsewhere, promptLine } = require('../src/prompt-watch');
 const SCREENS = require('./fixtures/prompt-screens.json');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hq-todo-'));
@@ -170,6 +170,10 @@ test('prompts: only a session that really waits counts', () => {
   assert.ok(waitingPrompt({ ...w, live: 'starting', lastOut: now - 5000 }, snap(SCREENS.trust), now));
   assert.strictEqual(waitingPrompt({ ...w, live: 'waiting', lastOut: now - 5000 }, snap(SCREENS.question), now), null, 'a menu the manager opened');
   assert.strictEqual(waitingPrompt({ ...r, proc: null }, snap(SCREENS.permission), now), null);
+  // answered "No" in the Claude app: no key and no hook reach HQ. Two looks at the input box in a row, never one
+  const a = { ...r, ready: true }, looks = (...s) => s.map((x) => answeredElsewhere(a, snap(x)));
+  assert.deepStrictEqual(looks(SCREENS.permission, SCREENS.permission, IDLE, SCREENS.permission, IDLE, IDLE), [false, false, false, false, false, true]);
+  a.live = 'working'; assert.deepStrictEqual(looks(IDLE, IDLE), [false, false]);
   assert.ok(waitingPrompt(r, snap(['Something new', 'Continue?']), now).text.includes('Continue?'), 'an unknown prompt still shows');
 });
 

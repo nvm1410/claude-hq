@@ -49,6 +49,16 @@ function readPrompt(rows) {
   return { text: body, options: options.slice(0, 8) };
 }
 
+// A prompt answered in the Claude app (Remote Control): no key came through HQ, and a "No" sends no hook, so the session
+// would stay "needs approval" for good. The input box back on two looks in a row says it (one look is not enough: the
+// hook can come a moment before its prompt is drawn). Call it at every look; it only reads.
+function answeredElsewhere(r, snap) {
+  const back = !!r && !!r.proc && !!r.ready && r.live === 'needs_approval' && !!snap && inputText(snap) !== null;
+  const twice = back && !!r.answeredSeen;
+  if (r) r.answeredSeen = back;
+  return twice;
+}
+
 // Does the session wait for the manager? r: its runtime record, snap: its screen now. null, or { text, options }.
 // A hook says so for permissions (live "needs_approval"); some questions send none, and leave it "working" or
 // "starting" with nothing printed for QUIET_MS. A menu the manager opened in an idle session is not one.
@@ -68,4 +78,4 @@ function promptLine(p, max = 300) {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
-module.exports = { readPrompt, waitingPrompt, promptLine, QUIET_MS };
+module.exports = { readPrompt, waitingPrompt, answeredElsewhere, promptLine, QUIET_MS };

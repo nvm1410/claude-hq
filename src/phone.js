@@ -1,4 +1,4 @@
-// Phone view: while the app is open, send a view-only snapshot (Board, Running register, lessons waiting for a
+// Phone view: while the app is open, send a snapshot (to-do list, Board, Running register, lessons waiting for a
 // decision) to the manager's own small server (phone-view/ in this repo), reachable only over Tailscale.
 // Off until both keys exist in Keys: HQ_PHONE_URL (e.g. http://hq-phone) and HQ_PHONE_TOKEN.
 // Every 30 s: the snapshot goes out only when it changed; otherwise a heartbeat at least every 2 minutes, so the page

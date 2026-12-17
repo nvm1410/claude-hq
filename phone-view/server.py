@@ -56,9 +56,10 @@ lock = threading.Lock()
 
 MAX_ASK = 8 * 1024      # one ask from the phone
 MAX_WAITING = 20        # asks without an answer yet
+MAX_KEPT = 500          # asks in memory, with the answered ones
 EXPIRE_S = 60           # an ask Claude HQ did not take by then is dropped (Claude HQ checks the age again itself)
 KEEP_S = 600            # an answer stays this long, for a page that was closed meanwhile
-PRIVATE_S = 60          # ... a note's text at most this long
+PRIVATE_S = 60          # ... a note's text or a new pairing at most this long
 POLL_S, ANSWER_S = 20, 10
 PC_GONE_S = 45          # Claude HQ has not asked for work for this long: the PC is off, asleep, or Claude HQ is closed
 COOKIE = 'hqphone'
@@ -76,7 +77,8 @@ def tidy(now):
         if a['state'] == 'sent' and now - a['at'] > EXPIRE_S:
             a.update(state='expired', body=None, doneAt=now)
         done = a.get('doneAt')
-        if done is not None and now - done > (PRIVATE_S if (a.get('answer') or {}).get('private') else KEEP_S):
+        answer = a.get('answer') or {}
+        if done is not None and now - done > (PRIVATE_S if answer.get('private') or answer.get('token') else KEEP_S):
             del asks[i]
         elif done is None and now - a['at'] > KEEP_S:
             del asks[i]
@@ -250,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
             if i not in asks:  # the page sends it again when it got no reply: one id is one ask
                 if not pc_there(now):
                     return self.send(503, '{"error":"pc"}')
-                if sum(a['state'] in ('sent', 'taken') for a in asks.values()) >= MAX_WAITING:
+                if len(asks) >= MAX_KEPT or sum(a['state'] in ('sent', 'taken') for a in asks.values()) >= MAX_WAITING:
                     return self.send(429, '{"error":"too many"}')
                 asks[i] = {'at': now, 'state': 'sent', 'body': q, 'cookie': self.cookie()}
                 news.notify_all()

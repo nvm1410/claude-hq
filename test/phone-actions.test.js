@@ -260,6 +260,10 @@ test('server: the PC is off: refused at once. The PC goes to sleep with an ask o
   const k = id(); assert.strictEqual((await s.ask(k, TICK, c)).status, 200);
   assert.strictEqual((await s.answer(k, c)).json.state, 'expired');
   assert.deepStrictEqual((await s.poll({ wait: 0 })).json.asks, [], 'and the PC does not get it when it is back');
+  // a flood: 20 at a time, no more
+  await s.poll({ wait: 0 });
+  const many = await Promise.all(Array.from({ length: 25 }, () => s.ask(id(), TICK, c)));
+  assert.deepStrictEqual([200, 429].map((x) => many.filter((r) => r.status === x).length), [20, 5]);
   await sleep(4200); assert.strictEqual((await s.ask(id(), TICK, c)).status, 503);
   assert.strictEqual(JSON.parse((await s.get('/data.json')).text).pc, false);
 });

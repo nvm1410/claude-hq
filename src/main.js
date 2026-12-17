@@ -26,7 +26,7 @@ const { endTrees } = require('./tree-end');
 const idleNote = require('./idle-note');
 const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
 const skipped = require('./skipped');
-const { waitingPrompt, promptLine } = require('./prompt-watch');
+const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -867,19 +867,12 @@ async function lookForPrompts() {
     for (const id of [...prompting.keys()]) if (!tabById(id)) { prompting.delete(id); news = true; }
     for (const t of state.tabs.slice()) {
       const r = rt.get(t.id), was = prompting.get(t.id);
-      let p = null, answered = false;
+      let p = null, snap = null;
       if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
         await r.screen.settle();
-        if (r.screen) {
-          const snap = r.screen.snap();
-          p = waitingPrompt(r, snap);
-          answered = r.live === 'needs_approval' && !!r.ready && !p && inputText(snap) !== null;
-        }
+        if (r.screen) { snap = r.screen.snap(); p = waitingPrompt(r, snap); }
       }
-      // A prompt answered in the Claude app: no key came through HQ, and a "No" sends no hook. The input box is back on
-      // two looks in a row (the hook can come a moment before its prompt is drawn): no longer at a prompt.
-      if (answered && r.answeredSeen) { log('prompt:', t.name, 'was answered elsewhere (the input box is back)'); r.approvalAnswered = false; setLive(t, 'working'); }
-      if (r) r.answeredSeen = answered;
+      if (answeredElsewhere(r, snap)) { log('prompt:', t.name, 'was answered elsewhere (the input box is back)'); r.approvalAnswered = false; setLive(t, 'working'); }
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }

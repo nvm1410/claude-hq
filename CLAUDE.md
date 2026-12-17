@@ -13,6 +13,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
+| The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
 | Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
 | Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
 | Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
@@ -54,7 +55,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - **Conversations in a dev instance:** `dev:hidden -- --claude-dir <dir>` reads `<dir>/projects` (copies or made-up
   .jsonl files) instead of `~/.claude`; give those tabs a folder that does not exist, so no claude starts. Tab ids in a
   made-up state.json must be hex: HQ's server takes no others, and the session then stays "starting".
-- **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, `HQ_DEV_IDLE_NOTE`, and the dev commands
+- **Knobs** (README "Dev"): `--env HQ_DEV_IDLE=0`, `HQ_DEV_RESUME_DELAY`, `HQ_DEV_RESUME_WAIT`, `HQ_DEV_IDLE_NOTE`, `HQ_DEV_RC_GRACE` (seconds a finished worker stays in the Claude app), and the dev commands
   `idle`, `focus`, `power`, `size`.
 
 ## Testing session states and timing
@@ -127,6 +128,33 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   Claude Code's session list with the installed HQ's, and two of one name are not delivered to.
 - A resumed conversation keeps the system prompt it began with (seen with a test worker, 2.1.346): a new line in
   src/prompts.js reaches new conversations only. Tell sessions that are already running with send_to_session.
+
+## Remote Control on the workers
+
+- Claude Code (2.1.351) has no supported way to connect a session that already sits at a prompt: the documented ways are the
+  launch flag, typing `/remote-control`, and the setting `remoteControlAtStartup`, which is read at the start only (tried live).
+  Its internal session socket has an undocumented message for it; don't use that. So a worker is connected before a prompt can
+  come up (src/worker-remote.js).
+- A worker's controller never starts its tab (`startTab` is empty) and only types when idle; keep both. What it owes is
+  `tab.rcUp` ("its Claude may be connected"), set before the Enter and cleared only when Claude confirms the disconnect.
+- A prompt answered in the Claude app sends no key through HQ, and a *No* no hook: `answeredElsewhere` (src/prompt-watch.js).
+- Live check after a Claude Code update: a worker in a trusted folder whose `.claude/settings.json` sets `defaultMode: default`,
+  a Write outside its folder, then `rcscreen` and `screen` with `"tab"`. The dev Team Lead closes finished workers it spawned:
+  use `{"type":"new"}` for a worker that should stay.
+
+## The phone page
+
+- `ACTIONS` in src/phone-actions.js is the whole list of what a phone can do. Never add prompts, messages to sessions, Keys,
+  files, or opening and closing sessions. Every check is there, never only in `phone-view/`: the server is not trusted to decide.
+- An action runs the function of the same button on the PC, with `'phone'` as its last argument for the record. No second copy.
+- The snapshot (`phoneSnapshot`, src/phone-data.js) lies on the server's disk and needs no pairing: never a note, a prompt's text
+  or a Keys name in it. Notes go out one at a time as answers marked `private`.
+- A text added to a note goes through the window (`phoneAppend`, renderer/notes.js), never `notes.setText` in main: the
+  editor can be some letters ahead and would write over it.
+- HQ and the server are updated at different times: a new field needs a page that does without it, and the other way round.
+- A refused request on the server goes through `refuse()`: closing with unread bytes, or without `Connection: close`, loses the
+  answer or the browser's next request.
+- The phone browser may open the page over http: no `crypto.randomUUID`, no clipboard.
 
 ## The top row (#topbar)
 
