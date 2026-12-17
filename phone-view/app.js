@@ -117,6 +117,29 @@ function say(key) {
   e.setAttribute('role', 'status');
   return e;
 }
+// Deciding a lesson and ticking a to-do take a second tap on the same one. The page redraws by itself and new things come
+// on top, so a single tap can land on something that slid under the finger. k: the thing, as it reads now, and what to do
+// with it. The first tap is forgotten after a few seconds, and when the thing is gone or changed (disarm).
+const SURE_MS = 5000, SOON_MS = 350;
+let armed = '', armedAt = 0, armedTimer = 0;
+function arm(k) {
+  armed = k; armedAt = Date.now(); clearTimeout(armedTimer);
+  if (k) armedTimer = setTimeout(() => { armed = ''; draw(); }, SURE_MS);
+  draw();
+}
+function twice(button, k, go) {
+  button.onclick = () => {
+    if (armed !== k) return arm(k);
+    if (Date.now() - armedAt < SOON_MS) return; // a double tap is one tap
+    if (Date.now() - armedAt > SURE_MS) return arm(k); // a phone that slept in between: its timer did not run
+    arm(''); go();
+  };
+}
+function disarm(s) {
+  const t = s.todo || {}, keys = [...(t.items || []), ...(t.optional || [])].map((x) => ['tick:' + x.id, x.rev].join())
+    .concat((s.lessons || []).flatMap((l) => ['approve', 'reject'].map((d) => ['lesson:' + l.id, l.rev, d].join())));
+  if (armed && !keys.includes(armed)) { armed = ''; clearTimeout(armedTimer); }
+}
 // can a button be pressed now? else a box that says why not
 const canAct = () => !!data && data.pc === true && data.paired === true;
 function whyNotBox() {
@@ -140,12 +163,13 @@ function drawTodo(snap, main) {
   group('Waiting for your answer', t.prompts, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', from(x)), el('div', 'needs', atPrompt(x.app)), el('div', 'meta', ago(since(x.since)))); return c; });
   group('Asked by a session', t.needs, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', x.text), el('div', 'meta', `from ${from(x)}'s card${x.at ? ' · ' + ago(since(x.at)) : ''}`)); return c; });
   const item = (x) => {
-    const key = 'tick:' + x.id, on = busyKey(key);
-    const c = el('div', 'card todo' + (on ? ' gone' : '')), b = el('button', 'tick' + (on ? ' on' : '')), tx = el('div', 'tx');
-    b.append(el('i')); b.disabled = on || !canAct(); b.setAttribute('aria-label', 'Done: ' + x.text);
-    b.onclick = () => act(key, 'tick', { item: x.id, rev: x.rev }, 'Done. The Team Lead is told.');
+    const key = 'tick:' + x.id, on = busyKey(key), k = [key, x.rev].join(), sure = armed === k;
+    const c = el('div', 'card todo' + (on ? ' gone' : '')), b = el('button', 'tick' + (on ? ' on' : sure ? ' sure' : '')), tx = el('div', 'tx');
+    b.append(el('i')); b.disabled = on || !canAct(); b.setAttribute('aria-label', (sure ? 'Tap again, done: ' : 'Done: ') + x.text);
+    twice(b, k, () => act(key, 'tick', { item: x.id, rev: x.rev }, 'Done. The Team Lead is told.'));
     tx.append(el('div', 'head', x.text));
-    if (say(key)) tx.append(say(key));
+    if (sure && !on) tx.append(el('div', 'say', 'Tap the circle again to tick it as done.'));
+    else if (say(key)) tx.append(say(key));
     tx.append(el('div', 'meta', [x.project, x.session, x.createdAt ? 'added ' + ago(since(x.createdAt)) : ''].filter(Boolean).join(' · ')));
     c.append(b, tx); return c;
   };
@@ -332,7 +356,11 @@ function drawLessons(snap, main) {
     card.append(...more);
     if (l.rev) { // an older Claude HQ sends none: nothing to press
       const key = 'lesson:' + l.id, acts = el('div', 'acts');
-      const button = (cls, text, decision, done) => { const b = el('button', 'btn' + cls, text); b.disabled = busyKey(key) || !canAct(); b.onclick = () => act(key, 'lesson', { lesson: l.id, rev: l.rev, decision }, done); acts.append(b); };
+      const button = (cls, text, decision, done) => {
+        const k = [key, l.rev, decision].join(), sure = armed === k, b = el('button', 'btn' + (sure ? ' sure' : cls), sure ? 'Tap again to ' + decision : text);
+        b.disabled = busyKey(key) || !canAct(); acts.append(b);
+        twice(b, k, () => act(key, 'lesson', { lesson: l.id, rev: l.rev, decision }, done));
+      };
       button(' go', 'Approve', 'approve', 'Approved.'); button('', 'Reject', 'reject', 'Rejected.');
       card.append(acts); if (say(key)) card.append(say(key));
     }
@@ -388,7 +416,7 @@ async function poll() {
     const r = await fetch('data.json', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     data = await r.json(); fetchedAt = Date.now(); skew = pcSkew(data);
-    forget();
+    forget(); disarm(data.snapshot || {});
     const key = [data.changedAt, data.pc, data.paired].join();
     if (key !== lastDrawn) { lastDrawn = key; draw(); } else drawUsage();
     drawAge();

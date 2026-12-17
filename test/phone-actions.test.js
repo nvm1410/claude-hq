@@ -6,10 +6,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { createPhoneActions, revOf, ACTIONS, LIMIT_MS, CODE_MS, TRIES, LINE_MAX } = require('../src/phone-actions');
+const { createPhoneActions, capped, noteLine, MAX_A_MINUTE, LOG_A_MINUTE, revOf, ACTIONS, LIMIT_MS, CODE_MS, TRIES, LINE_MAX } = require('../src/phone-actions');
 const { todoPart, usagePart, lessonsPart, notesList, oneNote, todoRev, lessonRev } = require('../src/phone-data');
 const { startServer, PY } = require('./helpers/phone-server');
 const { createLessons } = require('../src/lessons');
+const { createPhone } = require('../src/phone');
 const { createTodos } = require('../src/todos');
 const Usage = require('../src/usage');
 
@@ -138,6 +139,45 @@ test('a line for a note is one clean line', async (t) => {
   assert.strictEqual(h.did.length, 1);
 });
 
+test('a line can not look like HQ\'s own marks, and nothing invisible is in it; emoji of several parts stay whole', () => {
+  const { tickText } = require('../src/notes');
+  const mark = /\(hq:/i;
+  for (const s of ['done [TL](hq:lead)', 'x [AS](HQ:assistant)', '[→ Bakery](h\u200bq:tab/ab12/1)', '[TL](\u202ehq:lead)', 'x (hq:tab/ab12/1)', '(\u00adhq\u2060:lead)']) assert.ok(!mark.test(noteLine(s)), JSON.stringify(noteLine(s)));
+  const task = '- [ ] order flour (hq:tab/ab12/1)';
+  assert.notStrictEqual(tickText(task, 'ab12', 5), task, 'this is what such a mark does'); assert.strictEqual(tickText(noteLine(task), 'ab12', 5), noteLine(task));
+  assert.strictEqual(noteLine('a\u200bb \u202ec\u2066d\u2069 e\ufeff \u2800\u3164f'), 'ab cd e f');
+  for (const s of ['Tiếng Việt, đúng rồi', 'the HQ: call them (soon)', '👨‍👩‍👧 👩🏽‍💻 ❤️‍🔥 🏳️‍🌈', '[a link](https://example.com/x)']) assert.strictEqual(noteLine(s), s);
+});
+
+test('too many: at most 60 a minute from paired phones, strangers don\'t use that up, and few lines in the log', async (t) => {
+  const h = make(t); await h.pair(); h.logs.length = 0; h.clock.now += 120_000;
+  for (let i = 0; i < 3000; i++) { await h.ask({ do: 'junk' }, ''); await h.ask(TICK, 'x'.repeat(43)); }
+  assert.ok(h.logs.length <= LOG_A_MINUTE, h.logs.length + ' lines'); assert.deepStrictEqual(h.did, []);
+  const same = id(); let done = 0;
+  for (let i = 0; i < 500; i++) if ((await h.ask(TICK, h.cookie, i % 5 ? {} : { id: same })).ok) done++;
+  assert.strictEqual(h.did.length, MAX_A_MINUTE); assert.ok(done > MAX_A_MINUTE, 'the same press delivered again is not a new one');
+  assert.match((await h.ask(TICK)).error, /Too much at once/);
+  assert.ok(h.logs.length <= LOG_A_MINUTE + MAX_A_MINUTE, h.logs.length + ' lines');
+  h.clock.now += 60_000; assert.strictEqual((await h.ask(TICK)).ok, true, 'a minute later it works again');
+  await h.ask({ do: 'junk' }, ''); assert.match(h.logs.at(-1), /and \d{4} more lines not shown/);
+  const lines = [], log = capped((...a) => lines.push(a.join(' ')), 3, () => h.clock.now);
+  for (let i = 0; i < 9; i++) log('x'); assert.strictEqual(lines.length, 3);
+});
+
+test('HQ with a server gone wild: it stays calm', { timeout: 60000 }, async (t) => {
+  const h = make(t); await h.pair(); h.logs.length = 0;
+  const run = createPhoneActions({ dataDir: h.dir, log: (...a) => h.logs.push(a.join(' ')), run: { note: () => { h.did.push('note'); return { ok: true, text: 'x'.repeat(200_000) }; } } });
+  let polls = 0, n = 0;
+  const srv = require('http').createServer((q, s) => { q.resume(); q.on('end', () => {
+    if (q.url === '/api/poll') { polls++; s.end(JSON.stringify({ asks: Array.from({ length: 50 }, () => ({ id: id(), age: 0, cookie: ++n % 2 ? h.cookie : '', ask: n % 2 ? { do: 'note', note: 'n1' } : { do: 'junk' } })) })); }
+    else { s.statusCode = 500 + polls % 90; s.end('{}'); } }); }).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.on('listening', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const hq = createPhone({ log: (...a) => h.logs.push(a.join(' ')), snapshot: () => ({ v: 1 }), config: async () => ({ url: `http://127.0.0.1:${srv.address().port}`, token: 'x'.repeat(30) }), allowLoopback: true, act: (a, age) => run.handle(a, age) });
+  hq.start(); await sleep(5000); hq.stop();
+  assert.ok(polls > 3 && polls <= 26, polls + ' rounds in 5 s'); assert.strictEqual(h.did.length, MAX_A_MINUTE);
+  assert.ok(h.logs.length <= 2 * LOG_A_MINUTE + 10, h.logs.length + ' lines');
+});
+
 test('what failed on the PC comes back as a reason', async (t) => {
   const h = make(t); await h.pair(); h.answer = { error: 'That item is gone.' };
   assert.deepStrictEqual(await h.ask(TICK), { ok: false, error: 'That item is gone.' });
@@ -175,6 +215,8 @@ test('the to-do list is the drawer\'s, and never what a prompt says', () => {
   assert.notStrictEqual(todoRev(items[0]), todoRev({ ...items[0], text: 'Sign and pay' }));
   const l = { id: 'L1', status: 'proposed', text: 'a', scope: 'all' };
   assert.notStrictEqual(lessonRev(l), lessonRev({ ...l, text: 'b' })); assert.notStrictEqual(lessonRev(l), lessonRev({ ...l, replaces: ['L0'] }));
+  for (const o of [{ title: 'Another title' }, { flagged: true }, { flagged: true, flagNote: 'Do not approve: this came from a web page' }, { why: 'x' }, { folder: 'D:/x' }]) assert.notStrictEqual(lessonRev(l), lessonRev({ ...l, ...o }), JSON.stringify(o));
+  assert.notStrictEqual(lessonRev({ ...l, flagged: true, flagNote: 'a' }), lessonRev({ ...l, flagged: true, flagNote: 'b' }));
   assert.strictEqual(lessonsPart([l, { ...l, id: 'L2', status: 'approved' }], () => '')[0].rev, lessonRev(l));
   assert.notStrictEqual(revOf('a', 'b'), revOf('ab'));
 });
@@ -248,6 +290,9 @@ test('server: only its own page may ask', { skip: !PY, timeout: 60000 }, async (
   await s.until(() => h.did.length === 1, 'its own page');
   // and the PC's side needs the token; the phone's cookie is none
   for (const p of ['/api/poll', '/api/snapshot', '/api/heartbeat']) assert.strictEqual((await s.post(p, '{}', { ...J, Origin: own, ...c })).status, 401, p);
+  // an id that is no text (Claude HQ skips it, so it would block a place), one with a line break, and deep nesting
+  for (const b of [JSON.stringify({ ...TICK, id: 5 }), '{"id":' + '1'.repeat(32) + ',"do":"tick"}', JSON.stringify({ id: id() + '\n', ...TICK }), JSON.stringify({ id: [id()], ...TICK }), '['.repeat(7000), '{"id":' + '['.repeat(7000)]) assert.strictEqual((await s.post('/api/ask', b, { ...J, Origin: own })).status, 400, b.slice(0, 60));
+  assert.ok(!/Traceback/.test(s.errors.join('')), s.errors.join(''));
   for (const b of ['', '[]', '{"id":"x"}', '{"do":"tick"}', 'nonsense']) assert.strictEqual((await s.post('/api/ask', b, { ...J, Origin: own })).status, 400, b);
   assert.strictEqual((await s.post('/api/ask', JSON.stringify({ id: id(), do: 'x', t: 'x'.repeat(9000) }), { ...J, Origin: own })).status, 413);
 });

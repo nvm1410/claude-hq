@@ -137,6 +137,13 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   come up (src/worker-remote.js).
 - A worker's controller never starts its tab (`startTab` is empty) and only types when idle; keep both. What it owes is
   `tab.rcUp` ("its Claude may be connected"), set before the Enter and cleared only when Claude confirms the disconnect.
+- What comes before a prompt (measured live, 2.1.351): a turn that starts by itself (background command done, message from
+  another session, also over Remote Control) sends UserPromptSubmit about 2 s before; a background agent's prompt in a session
+  at rest only PermissionRequest, about 14 ms before, and that answer is not waited for. PreToolUse comes before both, and
+  Claude Code waits for its answer. `src/step-gate.js` builds on that: never answer PreToolUse while `r.rcTyping`, never with
+  anything but `{}`, and every key of src/remote.js goes through `key()`. Check again after a Claude Code update: start with
+  `--env HQ_DEV_TRACE=1`, ask for a background agent that runs `sleep 12` and then writes a file outside its folder, and read
+  `trace.jsonl` in the data folder (every key, every hook and all output with its time).
 - A prompt answered in the Claude app sends no key through HQ, and a *No* no hook: `answeredElsewhere` (src/prompt-watch.js).
 - Live check after a Claude Code update: a worker in a trusted folder whose `.claude/settings.json` sets `defaultMode: default`,
   a Write outside its folder, then `rcscreen` and `screen` with `"tab"`. The dev Team Lead closes finished workers it spawned:
@@ -146,6 +153,10 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 - `ACTIONS` in src/phone-actions.js is the whole list of what a phone can do. Never add prompts, messages to sessions, Keys,
   files, or opening and closing sessions. Every check is there, never only in `phone-view/`: the server is not trusted to decide.
+- Deciding a lesson and ticking a to-do go through `twice` in `phone-view/app.js` (a second tap on the same item, as it reads
+  now): the page redraws by itself under the finger. A new button that decides something needs it too.
+- What counts for a decision belongs in `lessonRev` / `todoRev` (src/phone-data.js): everything the manager should have seen.
+- Whatever somebody outside can cause a log line with goes through `capped` (src/phone-actions.js).
 - An action runs the function of the same button on the PC, with `'phone'` as its last argument for the record. No second copy.
 - The snapshot (`phoneSnapshot`, src/phone-data.js) lies on the server's disk and needs no pairing: never a note, a prompt's text
   or a Keys name in it. Notes go out one at a time as answers marked `private`.

@@ -9,6 +9,7 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const { spawn, spawnSync } = require('child_process');
+const { startServer } = require('./helpers/phone-server');
 const { createPhone, tailnetIp, destinationOk } = require('../src/phone');
 
 test('which addresses count as the tailnet', () => {
@@ -44,7 +45,8 @@ test('server.py refuses unknown Host headers; Claude HQ refuses non-tailnet addr
     });
     assert.strictEqual(await get(port, `127.0.0.1:${port}`), 200);
     assert.strictEqual(await get(port, 'hq-phone'), 200);
-    assert.strictEqual(await get(port, 'hq-phone.example.ts.net'), 200);
+    // only the names it was given: any other *.ts.net name can belong to somebody else
+    for (const h of ['hq-phone.example.ts.net', 'evil.ts.net', 'hq-phone.evil.example']) assert.strictEqual(await get(port, h), 421, h);
     assert.strictEqual(await get(port, 'attacker.example.com'), 421);
     assert.strictEqual(await get(port, `attacker.example.com:${port}`), 421);
 
@@ -65,4 +67,9 @@ test('server.py refuses unknown Host headers; Claude HQ refuses non-tailnet addr
   } finally {
     srv.kill();
   }
+});
+
+test('the machine\'s full name works once it is listed', { skip: !PY, timeout: 30000 }, async (t) => {
+  const s = await startServer(t, null, undefined, { HQ_PHONE_HOSTS: 'hq-phone,hq-phone.example.ts.net' });
+  for (const [h, code] of [['hq-phone', 200], ['HQ-Phone.example.ts.net.', 200], ['hq-phone.example.ts.net:80', 200], [`127.0.0.1:${s.port}`, 200], ['other.example.ts.net', 421]]) assert.strictEqual(await get(s.port, h), code, h);
 });

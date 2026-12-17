@@ -68,8 +68,24 @@ const text = (sel = '#main') => page.locator(sel).innerText();
 const shot = async (name, full = true) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: full }); } };
 const hqShot = (name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true });
   js(`for (const x of terms.values()) { x.term.reset(); x.term.write('\\x1b[?25l\\r\\n  (made-up data for this picture)'); } return 1;`); run('dev-cmd.js', [...dd, 'shot', path.join(SHOTS, name + '.png').replace(/\\/g, '/')]); } };
-async function openPage() { page = await context.newPage(); errors = kit.watchPageErrors(page); await page.goto(server.own); await page.waitForSelector('#main > *'); }
+async function openPage() { page = await context.newPage(); errors = kit.watchPageErrors(page); page.on('request', (r) => { if (/api\/ask$/.test(r.url())) asks.push(JSON.parse(r.postData())); }); await page.goto(server.own); await page.waitForSelector('#main > *'); }
 const card = (sel, t) => page.locator(sel, { hasText: t }).first();
+// lessons and to-dos take a second tap on the same one
+const twice = async (b) => { await b().click(); await page.waitForTimeout(450); await b().click(); };
+const asks = []; // every ask the page sent
+// A finger down on a button; the page redraws with something new on top; the finger up. sel(): the button; change(data):
+// the new snapshot
+async function movedTap(sel, change) {
+  const cdp = await context.newCDPSession(page), b = await sel().boundingBox(), p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await page.route('**/data.json', async (r) => { const a = await r.fetch(), d = await a.json(); change(d.snapshot); d.changedAt++; await r.fulfill({ response: a, json: d }); });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+  await page.evaluate(() => poll());
+  const under = await page.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y), c = e && e.closest('.card'); return { tag: e && e.closest('button') ? 'button' : '', card: c ? c.innerText : '' }; }, p);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(700);
+  return { under, p, cdp };
+}
+const sentSince = (n) => asks.slice(n).filter((a) => !/^notes?$/.test(a.do));
 
 async function layout(name) {
   const bad = [];
@@ -133,7 +149,15 @@ async function main() {
 
   console.log('to do');
   await show('todo');
-  let t0 = Date.now(); await card('.todo', 'domain renewal').locator('.tick').click();
+  // a new item comes on top between finger down and finger up
+  let n0 = asks.length;
+  const addTodo = (s) => { s.todo.items.unshift({ ...s.todo.items[0], id: 'T9999', rev: 'x', text: 'A new item nobody has read yet' }); };
+  let m = await movedTap(() => page.locator('.todo .tick').first(), addTodo);
+  ok('a tap that lands on an item that slid under the finger ticks nothing', /A new item nobody/.test(m.under.card) && m.under.tag === 'button' && !sentSince(n0).length, [m.under, sentSince(n0)]);
+  ok('it only asks for a second tap there', /Tap the circle again/.test(await text()), await text()); await shot('todo-second-tap');
+  await page.unroute('**/data.json'); await page.evaluate(() => poll());
+  ok('and that is forgotten when the item is gone', !/Tap the circle again/.test(await text()));
+  let t0 = Date.now(); await twice(() => card('.todo', 'domain renewal').locator('.tick'));
   ok('it says "sent" at once', /Sent to your PC/.test(await card('.todo', 'domain renewal').innerText()));
   ok('done within 5 seconds, and gone from the list', !!await until(async () => /Recently finished/.test(await text()) && await page.locator('.todo', { hasText: 'domain renewal' }).count() === 0, 5000), await text());
   console.log(`        (${Date.now() - t0} ms)`);
@@ -145,14 +169,30 @@ async function main() {
   console.log('lessons');
   await show('lessons');
   ok('a merge names what it replaces', /Merges and replaces:[\s\S]*Links A[\s\S]*Links B/.test(await card('.card', 'One lesson about links').innerText()));
-  await card('.card', 'opening hours on a phone').locator('.btn', { hasText: 'Approve' }).click();
+  const approve = (t) => () => card('.card', t).locator('.btn', { hasText: /approve/i });
+  const addLesson = (s) => { const a = s.lessons.find((l) => l.id === 'L1'); s.lessons.push({ ...a, id: 'L999', rev: 'x', title: a.title, text: a.text.replace('opening hours', 'pictures'), createdAt: Date.now() }); };
+  n0 = asks.length; m = await movedTap(approve('new opening hours'), addLesson);
+  ok('a tap that lands on a lesson that slid under the finger approves nothing', /before you report new pictures/.test(m.under.card) && m.under.tag === 'button' && !sentSince(n0).length, [m.under, sentSince(n0)]);
+  // the second tap meant for L1, and the new lesson is under the finger
+  await page.unroute('**/data.json'); await page.evaluate(() => poll()); await approve('new opening hours')().click(); await page.waitForTimeout(450);
+  ok('the first tap says what the second does', await approve('new opening hours')().innerText() === 'Tap again to approve'); await shot('lesson-second-tap');
+  m = await movedTap(approve('new opening hours'), addLesson);
+  ok('also when it was the second tap', /before you report new pictures/.test(m.under.card) && !sentSince(n0).length, [m.under, sentSince(n0)]);
+  await page.unroute('**/data.json'); await page.evaluate(() => poll());
+  await approve('new opening hours')().click(); await page.waitForTimeout(5400);
+  ok('the first tap is forgotten after a few seconds', await approve('new opening hours')().innerText() === 'Approve');
+  await approve('new opening hours')().click(); await page.waitForTimeout(450); await page.route('**/data.json', async (r) => { const a = await r.fetch(), d = await a.json(); d.snapshot.lessons.find((l) => l.id === 'L1').rev = 'changed'; d.changedAt += 2; await r.fulfill({ response: a, json: d }); });
+  await page.evaluate(() => poll()); ok('and when the lesson changes', await approve('new opening hours')().innerText() === 'Approve'); await page.unroute('**/data.json'); await page.evaluate(() => poll());
+  await approve('new opening hours')().dblclick(); ok('a double tap is one tap', await approve('new opening hours')().innerText() === 'Tap again to approve' && !sentSince(n0).length, sentSince(n0)); await page.waitForTimeout(5400);
+  await twice(approve('opening hours on a phone'));
   ok('approved', !!await until(() => file('lessons.json').lessons.some((l) => l.id === 'L1' && l.status === 'approved' && l.decidedBy === 'manager' && l.decidedVia === 'phone'), 5000));
-  await card('.card', 'ordering pictures').locator('.btn', { hasText: 'Reject' }).click();
+  ok('one press, for that lesson', sentSince(n0).length === 1 && sentSince(n0)[0].lesson === 'L1', sentSince(n0));
+  await twice(() => card('.card', 'ordering pictures').locator('.btn', { hasText: /reject/i }));
   ok('rejected', !!await until(() => !file('lessons.json').lessons.some((l) => l.id === 'L2'), 5000));
   // the text changes on the PC and the phone presses before it knows
   await page.route('**/data.json', (r) => r.abort());
   js(`return hq.lessonUpdate('L3', { text: 'Never write links at all.' });`);
-  await card('.card', 'One lesson about links').locator('.btn', { hasText: 'Approve' }).click();
+  await twice(approve('One lesson about links'));
   ok('a lesson that changed meanwhile is not approved', !!await until(async () => /changed since your phone showed it/.test(await text())) && file('lessons.json').lessons.find((l) => l.id === 'L3').status === 'proposed', await text());
   await shot('lesson-failed');
   await page.unroute('**/data.json');
@@ -189,7 +229,7 @@ async function main() {
   await show('todo');
   ok('a waiting session is named, what it asks is not, and nothing there can be pressed', !!await until(async () => /WAITING FOR YOUR ANSWER \(1\)\s+Photo archive\s+Waits for your answer to a question/i.test(await text()), 60000) && !/very\/secret/.test(await page.content()) && await page.locator('.card.need button').count() === 0, await text());
   await shot('todo-with-prompt');
-  await card('.todo', 'Press Publish').locator('.tick').click(); await page.waitForTimeout(80); await page.close();
+  await twice(() => card('.todo', 'Press Publish').locator('.tick')); await page.waitForTimeout(80); await page.close();
   ok('done with no page open', !!await until(() => file('todos.json').items.find((x) => x.id === 'T1002').doneAt, 5000));
   await openPage(); ok('the page opened again shows it', !!await until(async () => !/Press Publish/.test(await page.locator('.todo').allInnerTexts().then((a) => a.join()))));
   ok('and forgets the press', !!await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('hq-asks') || '[]').length === 0)));
@@ -197,7 +237,7 @@ async function main() {
   console.log('removed, and the PC off');
   js(`openPhone(); const b = document.querySelector('#phoneBox .prow button'); b.click(); await new Promise((r) => setTimeout(r, 100)); b.click(); return 1;`);
   ok('removed in Claude HQ after a second click', !!await until(() => file('phones.json').phones.length === 0));
-  await card('.todo', 'Ask Anna').locator('.tick').click();
+  await twice(() => card('.todo', 'Ask Anna').locator('.tick'));
   ok('its next press does nothing and says why', !!await until(async () => /not paired/.test(await text())) && !file('todos.json').items.find((x) => x.id === 'T1003').doneAt, await text());
   await show('notes'); ok('the notes are gone from the page', await page.locator('#code').count() === 1 && !/Ideas/.test(await text()));
   errors.check();

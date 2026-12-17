@@ -13,12 +13,14 @@ const https = require('https');
 const crypto = require('crypto');
 const dns = require('dns');
 const net = require('net');
+const { capped } = require('./phone-actions');
 
 const TICK_MS = 30_000;
 const HEARTBEAT_MS = 120_000;
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 1_500_000; // the server takes 2 MB at most
 const POLL_S = 20, POLL_TIMEOUT_MS = 28_000;
+const ROUND_MS = 200; // after a round with presses: a server that sends more and more must not keep HQ busy
 const AGAIN_MS = [2_000, 5_000, 15_000, 30_000]; // after a failed poll
 const OLD_SERVER_MS = 10 * 60_000;               // the server does not know polls yet
 
@@ -53,7 +55,8 @@ function guardedLookup(u, allowLoopback) {
   };
 }
 
-function createPhone({ log, snapshot, config, allowLoopback = false, act = null, onLink = () => {} }) {
+function createPhone({ log: logLine, snapshot, config, allowLoopback = false, act = null, onLink = () => {} }) {
+  const log = capped(logLine); // what the server answers can cause these lines
   let timer = null, busy = false, lastHash = null, lastOk = 0, failing = null, offLogged = false, connected = false;
 
   function post(url, token, path, body, { timeout = TIMEOUT_MS, max = 4000, onReq = () => {} } = {}) {
@@ -139,7 +142,7 @@ function createPhone({ log, snapshot, config, allowLoopback = false, act = null,
         }
         if (!first && !results.length && !sent.length && Date.now() - askedAt < 1000) await pause(1000); // a server that doesn't hold the question
         // the page's data first, so it is there when the page hears "done"
-        if (results.length) await Promise.race([tick(false), pause(2000)]);
+        if (results.length) { await Promise.race([tick(false), pause(2000)]); await pause(ROUND_MS); }
       } catch (e) {
         pollReq = null;
         if (!polling) break;

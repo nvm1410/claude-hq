@@ -16,6 +16,12 @@
 // "Disconnect this session" selected. Anything else: the typed text is erased (the manager's draft stays as it was)
 // or the panel is closed with Esc. The manager's own keystrokes to the lead are held during those few seconds.
 //
+// The copy of the screen runs some milliseconds behind Claude, so a prompt could come up between HQ's look and its key.
+// Therefore (src/step-gate.js): Claude Code gets its go-ahead for a tool only after HQ's last key, HQ starts only when no
+// step may still ask, and before every key it stops if any hook came since it began. What it typed is taken back at
+// once if no prompt can be there, else later, when the input box is surely back (r.rcLeft, cleanUp). The manager's keys
+// held meanwhile are dropped when a prompt came up: they were not meant for it.
+//
 // Since 0.14.0 the Assistant (src/roles.js) has its own: the same code, one controller per role (createRemote is called
 // once for each), each with its own saved state and its own switch. A tab that stops being the Assistant while its
 // switch was on is a worker from then on, and the workers' switch decides.
@@ -24,11 +30,14 @@
 // Since 0.21.0 every worker tab has one too, under one switch for all of them: src/worker-remote.js says when a worker
 // is wanted connected, src/remotes.js has the controllers.
 
+const gate = require('./step-gate');
+
 const CMD = '/remote-control';
 const FLAG_WAIT_MS = 45_000;      // after a start with the flag: how long "is active" gets before HQ checks itself
 const TYPED_WAIT_MS = 20_000;     // after a typed /remote-control: how long "is active" gets
 const RETRY_MS = [30_000, 90_000, 240_000]; // wait before the next try after a failed one
 const MAX_TRIES = 3;              // typed tries per start of the lead (or per click on the switch)
+const HOOK_MS = 1500;             // a hook came less than this ago: something is going on, wait
 const QUIET_MS = 8_000;           // the manager typed into the lead less than this ago: wait
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -106,9 +115,9 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (!rs.some((l) => /Disconnect this session/i.test(l)) || !rs.some((l) => /enter to select/i.test(l))) return null;
     return { onDisconnect: rs.some((l) => /[❯>]\s*Disconnect this session/i.test(l)) };
   }
-  async function waitFor(fn, ms) {
+  async function waitFor(fn, ms, stop = () => false) { // stop: give up at once
     const end = Date.now() + ms;
-    for (;;) { await settle(); const v = fn(); if (v || Date.now() > end) return v; await sleep(150); }
+    for (;;) { await settle(); const v = fn(); if (v || Date.now() > end || stop()) return v; await sleep(100); }
   }
   // (a screen thrown away meanwhile never answers: go on after 1 s)
   const settle = () => new Promise((r) => { const term = screenTerm(); if (!term) return r(); term.write('', r); setTimeout(r, 1000); });
@@ -197,6 +206,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
   function idleProblem(r) {
     if (!r.proc || !r.ready) return `${who} is starting`;
     if (r.rcTyping) return 'HQ is typing there';
+    if (Date.now() - (r.lastHookAt || 0) < HOOK_MS || gate.mayAsk(r)) return `a step is running in ${who}'s session`;
     const steady = screenIdle();
     if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? `${who} is waiting for an approval` : `${who} is busy`;
     if ((r.queue && r.queue.length && !(connectFirst && P().on)) || Date.now() < (r.typingUntil || 0)) return `a message is waiting to be typed into ${who}`;
@@ -220,6 +230,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (busy) return;
     const p = P();
     const lead = getTab();
+    if (lead && R(lead.id).rcLeft) { cleanUp(lead, R(lead.id)); if (busy || R(lead.id).rcLeft) return; }
     if (!p.on && !p.owed) { pending = null; if (status !== 'off') setStatus('off'); return; }
     if (!lead) { setStatus(p.on ? 'connecting' : 'disconnecting', p.on ? `There is no ${who.replace(/^the /, '')} tab` : `Turning off when ${who} is reopened`); return; }
     const r = R(lead.id);
@@ -252,19 +263,61 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     run(lead, r, p.on ? 'enable' : 'disable');
   }
 
+  // What HQ had to leave behind because a prompt came up (or may have): the typed command, or the Remote Control panel.
+  // Taken back once the input box (the panel) shows on two looks in a row and no prompt can come up meanwhile, so nobody
+  // sends it by accident and later tries find an empty box. Text that was changed since belongs to the manager.
+  async function cleanUp(tab, r) {
+    const left = r.rcLeft, proc = r.proc;
+    const gone = (why) => { r.rcLeft = null; log(logName + ':', why); };
+    if (left.proc !== proc || !r.screen) { r.rcLeft = null; return; }
+    const steady = screenIdle();
+    if (!r.ready || (r.live === 'needs_approval' && !steady) || Date.now() - (r.lastHookAt || 0) < HOOK_MS || gate.mayAsk(r) || Date.now() - (r.lastManagerInput || 0) < QUIET_MS) { left.seen = false; return; }
+    const there = () => (left.what === 'panel' ? !!panel() : (inputText() || '').endsWith(CMD));
+    if (!there()) {
+      left.seen = false;
+      if (inputText() !== null && Date.now() - left.at > 30_000) gone('what HQ had typed is not in the input box any more');
+      return;
+    }
+    if (!left.seen) { left.seen = true; return; }
+    busy = true; runTab = tab; r.rcTyping = true;
+    const hooks0 = r.hooks || 0, live0 = r.live;
+    try {
+      await settle();
+      if (r.proc === proc && r.live === live0 && (r.hooks || 0) === hooks0 && there()) { proc.write(left.what === 'panel' ? '\x1b' : '\x7f'.repeat(CMD.length)); gone('took back what it had typed'); }
+      await sleep(100);
+    } finally {
+      busy = false; runTab = null; r.rcTyping = false;
+      if (r.rcHeld) { const d = r.rcHeld; r.rcHeld = ''; if (r.proc === proc && r.live !== 'needs_approval') proc.write(d); }
+      setTimeout(() => flush(tab), 500);
+    }
+  }
+
   async function run(lead, r, kind) {
     busy = true; runTab = lead; r.rcTyping = true; // main's canType() holds HQ's own typed messages meanwhile
-    const proc = r.proc;
+    const proc = r.proc, live0 = r.live, hooks0 = r.hooks || 0, perm0 = r.permSeq || 0;
+    const moved = () => r.proc !== proc || r.live !== live0 || (r.hooks || 0) !== hooks0;
+    const prompted = () => r.live === 'needs_approval' && live0 !== 'needs_approval' || (r.permSeq || 0) !== perm0;
+    const MOVED = { wait: 'it started to work' };
     const write = (s) => { if (r.proc === proc) proc.write(s); };
-    const erase = () => write('\x7f'.repeat(CMD.length));
+    // one key: only when the screen, read again right before it, still shows what it is meant for and no hook came
+    const key = async (k, ok) => { await settle(); if (moved() || !ok()) return false; write(k); return true; };
+    // take back what HQ typed. Not when a prompt came up or the box is not there: cleanUp does it later
+    const takeBack = async (what = 'cmd') => {
+      r.rcLeft = { what, proc, at: Date.now() };
+      // it may not be drawn yet
+      await waitFor(() => (what === 'panel' ? panel() : (inputText() || '').endsWith(CMD)), 600, () => prompted() || r.proc !== proc);
+      if (prompted() || r.proc !== proc) return;
+      if (what === 'panel' ? !!panel() : (inputText() || '').endsWith(CMD)) { write(what === 'panel' ? '\x1b' : '\x7f'.repeat(CMD.length)); r.rcLeft = null; }
+    };
     let outcome = null; // null = nothing typed is left behind
     try {
-      write(CMD);
+      if (!await key(CMD, () => inputText() !== null)) { outcome = MOVED; return; }
       const noCmd = () => screenRows().some((l) => /No commands match "\/remote-control"/.test(l));
-      const h = await waitFor(() => (inputText() === CMD ? hint() || (noCmd() && 'none') : null), 2500);
+      const h = await waitFor(() => (inputText() === CMD ? hint() || (noCmd() && 'none') : null), 2500, moved);
       const typed = inputText();
+      if (moved()) { await takeBack(); outcome = MOVED; return; }
       if (!h || h === 'none' || typed !== CMD) {
-        erase(); // takes back exactly what HQ typed: a draft the manager left in the box stays as it was
+        await takeBack(); // exactly what HQ typed: a draft the manager left in the box stays as it was
         outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: `${who}'s input box has unsent text` }
           : h === 'none' && kind === 'disable' ? { off: true } // no Remote Control here: nothing to disconnect
           : h === 'none' ? { fail: `Remote Control is not available in ${who}'s Claude Code (it needs a claude.ai subscription login, and no setting or variable that turns it off)` }
@@ -273,37 +326,42 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
       }
       const connected = /^Disconnect/i.test(h);
       const notConnected = /^Control this session/i.test(h);
-      if (!connected && !notConnected) { erase(); outcome = { fail: 'unknown hint for /remote-control: ' + h.slice(0, 60) }; return; }
+      if (!connected && !notConnected) { await takeBack(); outcome = { fail: 'unknown hint for /remote-control: ' + h.slice(0, 60) }; return; }
+      const asTyped = () => inputText() === CMD && hint() === h;
       if (kind === 'enable') {
-        if (connected) { erase(); outcome = { active: true }; return; }
+        if (connected) { await takeBack(); outcome = { active: true }; return; }
         const base = count(ACTIVE_RE);
         mayBeUp(lead);
-        write('\r');
+        if (!await key('\r', asTyped)) { await takeBack(); outcome = MOVED; return; }
         pending = { kind, base, until: Date.now() + TYPED_WAIT_MS };
         outcome = { typed: 'enable' };
         return;
       }
       // disable
-      if (notConnected) { erase(); outcome = { off: true }; return; }
+      if (notConnected) { await takeBack(); outcome = { off: true }; return; }
       const base = count(DISC_RE);
-      write('\r');
-      let pn = await waitFor(panel, 3000);
-      if (!pn) {
+      if (!await key('\r', asTyped)) { await takeBack(); outcome = MOVED; return; }
+      let pn = await waitFor(panel, 3000, moved);
+      if (!pn && !moved()) {
         // a panel worded in a new way: close it, so the tab is not left at a menu
-        if (inputText() === null && screenRows().some((l) => /Disconnect this session/i.test(l))) write('\x1b');
+        await key('\x1b', () => inputText() === null && screenRows().some((l) => /Disconnect this session/i.test(l)));
         outcome = { fail: 'the Remote Control panel did not open, or looks different now' }; return;
       }
-      for (let i = 0; i < 4 && !pn.onDisconnect; i++) { write('\x1b[A'); await sleep(250); pn = await waitFor(panel, 1000); if (!pn) break; }
-      if (!pn || !pn.onDisconnect) { if (pn) write('\x1b'); outcome = { fail: 'could not select "Disconnect this session"' }; return; }
-      write('\r');
-      pending = { kind, base, until: Date.now() + 8000 };
-      outcome = { typed: 'disable' };
+      for (let i = 0; i < 4 && pn && !pn.onDisconnect; i++) { if (!await key('\x1b[A', () => !!panel())) break; await sleep(250); pn = await waitFor(panel, 1000, moved); }
+      if (!moved() && pn && pn.onDisconnect && await key('\r', () => !!(panel() || {}).onDisconnect)) {
+        pending = { kind, base, until: Date.now() + 8000 };
+        outcome = { typed: 'disable' };
+        return;
+      }
+      outcome = moved() ? MOVED : { fail: 'could not select "Disconnect this session"' };
+      await takeBack('panel');
     } catch (e) {
       outcome = { fail: 'error: ' + (e && e.message) };
     } finally {
       busy = false; runTab = null; r.rcTyping = false;
+      if (r.rcLeft && r.proc === proc) log(logName + ': stopped typing,', r.live === 'needs_approval' ? 'a prompt came up;' : 'something came up;', r.rcLeft.what === 'panel' ? 'the panel' : CMD, 'is taken back when the input box is back');
       // give back what the manager typed meanwhile, then any held messages
-      if (r.rcHeld) { const d = r.rcHeld; r.rcHeld = ''; if (r.proc === proc) proc.write(d); }
+      if (r.rcHeld) { const d = r.rcHeld; r.rcHeld = ''; if (prompted()) log(logName + ': keys typed just before a prompt came up were dropped'); else if (r.proc === proc) proc.write(d); }
       const now = getTab();
       if (!now || now.id !== lead.id) pending = null; // the role moved meanwhile: this says nothing about the tab it is on now
       else if (outcome) {

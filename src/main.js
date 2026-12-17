@@ -19,6 +19,7 @@ const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
+const stepGate = require('./step-gate');
 const { createPhoneActions } = require('./phone-actions');
 const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
@@ -233,8 +234,9 @@ function publicState() {
 const cardView = (id, c = state.board[id]) => skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0));
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
-// Never keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task texts,
-// session ids or file paths beyond a folder's name.
+// Never added here: keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task
+// texts, session ids, a folder's path beyond its name. But cards, to-dos, lessons and Running entries go as somebody wrote
+// them, and such a text can name a file, an address or a key.
 const folderName = (p) => (p ? path.basename(String(p).replace(/[\\/]+$/, '')) || String(p) : '');
 function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
@@ -521,6 +523,7 @@ function writeSessionFiles(tab) {
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
       UserPromptSubmit: hook(), PostToolUse: hook(),
+      PreToolUse: hook(), PostToolUseFailure: hook(), SubagentStop: hook(), // may a prompt come up now? (src/step-gate.js)
       PostToolBatch: hook(), // between two steps: HQ's answer may carry a message of the Team Lead (src/step-delivery.js)
       PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
     },
@@ -589,8 +592,9 @@ function startPty(tab, cols, rows) {
     return;
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
+  if (TRACE) { const w = proc.write.bind(proc); proc.write = (d) => { trace(tab, { in: d }); w(d); }; }
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
-  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r);
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r); stepGate.started(r);
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
@@ -599,6 +603,7 @@ function startPty(tab, cols, rows) {
   proc.onData(d => {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
     r.lastOut = Date.now();
+    if (TRACE) trace(tab, { out: d });
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
     if (r.screen) r.screen.write(d);
     colourCheck(tab, d);
@@ -1695,9 +1700,15 @@ async function handleRpc(tab, msg) {
 }
 
 // ---------------------------------------------------------------- hooks
+// HQ_DEV_TRACE=1 (dev only): every key HQ types, everything Claude prints and every hook with its time, in trace.jsonl:
+// what comes first when a prompt appears? (CLAUDE.md, "Remote Control on the workers")
+const TRACE = DEV && process.env.HQ_DEV_TRACE === '1';
+function trace(tab, o) { try { fs.appendFileSync(path.join(DATA, 'trace.jsonl'), JSON.stringify({ t: Date.now(), tab: tab.name, ...o }) + '\n'); } catch {} }
 function onHook(tab, ev) {
-  log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
+  if (TRACE) trace(tab, { hook: ev.hook_event_name, agent: ev.agent_id, tool: ev.tool_name, kind: ev.notification_type, prompt: ev.prompt && String(ev.prompt).slice(0, 160) });
   const r = R(tab.id);
+  stepGate.hook(r, ev);
+  if (!/^(PreToolUse|SubagentStop)$/.test(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
@@ -1732,6 +1743,9 @@ function onHook(tab, ev) {
     case 'UserPromptSubmit': case 'PostToolUse':
       setLive(tab, 'working');
       if (ev.hook_event_name === 'PostToolUse') updateContext(tab); // at most every 20 s
+      break;
+    case 'PreToolUse': // the answer waits while HQ types there (below). An agent's step does not mean the session works
+      if (r.live === 'waiting' && !ev.agent_id) setLive(tab, 'working');
       break;
     case 'PermissionRequest':
       setLive(tab, 'needs_approval'); break;
@@ -1770,7 +1784,11 @@ const server = http.createServer(async (req, res) => {
     if (m[1] === 'hook') {
       const body = await readBody(req);
       let out = null;
-      try { out = onHook(tab, JSON.parse(body)); } catch (e) { log('hook: failed', tab.name, e.message); }
+      try {
+        const ev = JSON.parse(body);
+        out = onHook(tab, ev);
+        if (ev && ev.hook_event_name === 'PreToolUse') await stepGate.wait(R(tab.id)); // no prompt comes up before HQ's last key
+      } catch (e) { log('hook: failed', tab.name, e.message); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(out || {})); // only PostToolBatch gets an answer, and never a decision
     }

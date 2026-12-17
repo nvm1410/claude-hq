@@ -1,19 +1,23 @@
 // Tabs that are fake Claudes for tests of Remote Control (src/remotes.js): each draws an input box on a real headless
 // screen and answers /remote-control the way Claude Code does. f.keys: everything typed into it; f.sent: messages sent
 // with Enter; f.prompt(text): a permission prompt in place of the input box, f.answer(): the prompt is gone.
+// delay: HQ's copy of the screen shows what Claude drew that many ms later, as in real life.
+// f.before(what, fn): fn runs once, at the moment HQ reads the screen before the key meant for what it shows: 'hint' (the
+// Enter after /remote-control), 'panel' (the arrow key), 'selected' (the Enter on "Disconnect this session").
 const assert = require('node:assert');
 const { createScreen } = require('../../src/screen');
 const { createRemotes } = require('../../src/remotes');
 
 const RULE = '─'.repeat(100);
-function fakeClaude(r, { connected = false, name = 'x' } = {}) {
+function fakeClaude(r, { connected = false, delay = 0 } = {}) {
   const f = { connected, keys: '', enters: 0, sent: [], atPrompt: '' };
   let box = '', panel = false, up = false, q = ''; // the panel as Claude Code 2.1.346 draws it, opened on "Continue"
   const lines = [];
   const draw = () => {
     const hint = box === '/remote-control' ? '❯ /remote-control      ' + (f.connected ? 'Disconnect Remote Control' : 'Control this session from your phone or claude.ai/code') : '';
     const body = q ? [...lines, RULE, ' Do you want to create ' + q + '?', ' ❯ 1. Yes', '   2. No', ' esc to cancel'] : panel ? [...lines, ' Remote Control', (up ? ' ❯' : '  ') + ' Disconnect this session', '   Show QR code', (up ? '  ' : ' ❯') + ' Continue', ' ↑/↓ to navigate · enter to select · esc to close'] : [...lines, RULE, '❯ ' + box, RULE, hint];
-    r.screen.write('\x1b[2J\x1b[H' + body.join('\r\n') + (panel || q ? '' : `\x1b[${lines.length + 2};${3 + box.length}H`));
+    const show = (d) => { if (delay) setTimeout(() => r.screen.write(d), delay); else r.screen.write(d); };
+    show('\x1b[2J\x1b[H' + body.join('\r\n') + (panel || q ? '' : `\x1b[${lines.length + 2};${3 + box.length}H`));
   };
   f.say = (l) => { lines.push(l); draw(); };
   f.connect = () => { f.connected = true; f.say('/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/x'); };
@@ -24,6 +28,7 @@ function fakeClaude(r, { connected = false, name = 'x' } = {}) {
     const m = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(d);
     if (m) box += m[1];
     else if (panel && d === '\x1b[A') up = true;
+    else if (panel && d === '\x1b') { panel = false; box = ''; }
     else if (d === '\r') {
       f.enters++;
       if (panel) { panel = false; f.connected = false; f.say('  ⎿  Remote Control disconnected.'); }
@@ -31,7 +36,20 @@ function fakeClaude(r, { connected = false, name = 'x' } = {}) {
     } else if (/^\x7f+$/.test(d)) box = box.slice(0, -d.length); else box += d;
     draw();
   } };
-  r.screen = createScreen(110, 30); r.ready = true; r.live = 'waiting'; r.queue = [];
+  r.screen = createScreen(110, 30);
+  const term = r.screen.term, real = term.write.bind(term);
+  let wait = null;
+  f.before = (what, fn) => { wait = { what, fn }; };
+  term.write = (d, cb) => { // '' with a callback: HQ waits for the screen, and reads it when this returns
+    if (d === '' && cb && wait) {
+      const rows = r.screen.rows(), has = (re) => rows.some((l) => re.test(l));
+      const now = has(/❯ Disconnect this session/) ? 'selected' : has(/Disconnect this session/) ? 'panel' : has(/\/remote-control\s{2,}\S/) ? 'hint' : '';
+      if (now === wait.what) { const { fn } = wait; wait = null; fn(); }
+    }
+    return real(d, cb);
+  };
+  f.box = () => box; f.panel = () => panel;
+  r.ready = true; r.live = 'waiting'; r.queue = [];
   draw();
   return f;
 }

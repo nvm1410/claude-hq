@@ -6,7 +6,8 @@ const Usage = require('./usage');
 
 const NOTE_MAX = 200_000; // characters of one note; the page says so when a note is longer
 const todoRev = (x) => revOf(x.text, x.project || '');
-const lessonRev = (l) => revOf(l.text || '', l.scope || '', l.folder || '', l.why || '', [...(l.replaces || [])].sort());
+// everything that counts for the decision: also the title, and the Team Lead's flag with its note ("don't approve this")
+const lessonRev = (l) => revOf(l.title || '', !!l.flagged, l.flagNote || '', l.text || '', l.scope || '', l.folder || '', l.why || '', [...(l.replaces || [])].sort());
 
 // The same lines as the drawer in Claude HQ (src/renderer/todo.js), in its order. tabs: [{ id, name, role }]; card(id):
 // the board card as the manager sees it; prompts: Map tab id -> { since }; inApp(tab): Remote Control is on, so it can

@@ -364,7 +364,8 @@ register and the plan usage. It runs on a small server of your own and is reacha
 it up**.
 
 **What you can do there** once the phone is paired, and nothing else: tick a to-do as done, approve or reject a waiting
-lesson, read a note, add a line at the end of a note. Permission prompts, messages to sessions, Keys, files and opening or
+lesson, read a note, add a line at the end of a note. Ticking and deciding take a second tap on the same one within 5
+seconds, because the list moves when something new arrives. Permission prompts, messages to sessions, Keys, files and opening or
 closing sessions are not on this page. Where a session waits at a prompt, the page says so and sends you to the Claude app
 (see Remote Control below) or to the PC; what the prompt asks is not sent to the page.
 
@@ -373,9 +374,10 @@ closing sessions are not on this page. Where a session waits at a prompt, the pa
   that window. The same window lists the paired phones (5 at most); *Remove* (two clicks) ends a phone's access at once.
 - **What a press does**: the page shows *Sent to your PC…*, then *done* or why not. It normally takes well under a second.
   It runs the same function as the button on the PC and is recorded as yours, made on the phone (*Approved by you on the
-  phone*, *ticked by you on the phone*, and `on the phone` in `hq.log`). A lesson or to-do that changed since your phone
-  showed it is not decided; look at it again. A line for a note goes to its end, also while you type in that note on the
-  PC; nothing already in it changes.
+  phone*, *ticked by you on the phone*, and `on the phone` in `hq.log`). A lesson (also its title, its flag
+  or the Team Lead's note on it) or a to-do that changed since your phone showed it is not decided; look at it again. A line for a note goes to its end, also while you type in that note on the
+  PC; nothing already in it changes. It can't carry HQ's own marks (who wrote a line, which session it was sent to) or
+  invisible characters.
 - **When the PC is off**, asleep or Claude HQ is closed, the page says so within about a minute and its buttons are off. A
   press Claude HQ did not pick up within 60 seconds is dropped and never runs later.
 - **Notes** are never in what the server keeps. The page asks for one, Claude HQ sends it, and the server hands it over
@@ -389,6 +391,8 @@ How it is kept safe (`src/phone-actions.js` decides everything; the server only 
   and never writes it down. So whoever controls that server could act as your phone within that fixed list, no further.
 - Each press has an id that is written down before it runs, so it runs once, also when it is delivered twice or Claude HQ
   restarts in the middle.
+- At most 60 presses and readings a minute from paired phones (and 60 from others, all refused), with a pause between
+  rounds, and refused ones write at most 10 lines a minute to `hq.log`. So a server gone wild can't keep Claude HQ busy.
 - Only the page itself can press: the server refuses a request whose Origin is not its own address and port.
 - Claude HQ always calls out (it asks the server for presses, and the server answers when there is one). No port is opened
   on the PC.
@@ -412,12 +416,15 @@ The rest:
   To update it, copy the folder over and run `sh install.sh` again (the token stays). It listens only on the machine's Tailscale address and never falls
   back to all addresses. Setup on a Debian server: install Tailscale and log it in, copy the folder over and run
   `sh install.sh` as root. It installs a hardened systemd service (`hq-phone`, starts at boot, restarts on failure),
+  (64 MB of memory, no swap, a quarter of one processor and 200 threads at most),
   makes a random token in `/etc/hq-phone/token` (root only) and allows port 80 on the `tailscale0` interface only.
 - **Only to the tailnet** (since 0.11.0): Claude HQ sends only when the server's name resolves to a Tailscale
   address (100.64.0.0/10, or fd7a:115c:a1e0::/48), checked in the same lookup it connects with, so a network that
   answers for `hq-phone` while Tailscale is down gets nothing; an `https://…ts.net` address is accepted as it is.
-  `server.py` answers only requests whose Host is its own address, a `*.ts.net` name or a name in `HQ_PHONE_HOSTS`
-  (default `hq-phone`); anything else gets 421 (DNS rebinding). Update the server to get this check.
+  `server.py` answers only requests whose Host is its own address or a name in `HQ_PHONE_HOSTS` (default `hq-phone`);
+  anything else gets 421 (DNS rebinding). If you open the page, or let Claude HQ send, by the machine's full name, list that
+  name too (since 0.21.0 it is not enough that it ends in `.ts.net`): `systemctl edit hq-phone`, add the two lines
+  `[Service]` and `Environment=HQ_PHONE_HOSTS=hq-phone,hq-phone.<your tailnet>.ts.net`, then `systemctl restart hq-phone`. Update the server to get this check.
 - **Connect Claude HQ**: add two keys in Keys: `HQ_PHONE_URL` (the server's Tailscale name, e.g. `http://hq-phone`)
   and `HQ_PHONE_TOKEN` (the one line in the server's `/etc/hq-phone/token`). Sending starts within 30 s; delete
   `HQ_PHONE_URL` to stop it. Each key's usage log shows one line when Claude HQ starts using it.
@@ -467,6 +474,10 @@ waits at a prompt you can answer it there. HQ itself never answers one.
 - A tab you rename keeps its old name in the app until its Claude starts again.
 - The tooltip lists who is connected and who is not yet, with the reason. The switch is green while all that should be
   connected are, amber while one is not yet, red when one failed. A paused worker is not started by it.
+- **No key of HQ's into a prompt**: while HQ types `/remote-control`, Claude Code gets its go-ahead for the next tool only
+  after HQ's last key (the `PreToolUse` hook; the answer is always empty, never a decision), and HQ stops before the next key
+  when anything happened in the session. HQ does not start typing while a tool call is open, so a worker whose helpers are
+  busy can stay connected, or not connected, until they are through (`src/step-gate.js`). What HQ had typed is taken back.
 - After an answer in the Claude app HQ sees the prompt go within a few seconds, also after a *No*.
 - The steps below (the launch flag, typing only when idle, checks before Enter, owed disconnects) are the same for each worker.
   A worker's tab remembers that its Claude may still be connected, also across a restart of HQ. `hq.log` marks the lines
@@ -700,6 +711,7 @@ active one start when you first click them.
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
 | The Assistant role, who may add to notes | `src/roles.js` |
 | Remote Control for the Team Lead, the Assistant and the workers | `src/remotes.js` (which tabs), `src/worker-remote.js` (when a worker), `src/remote.js` (one tab), `src/remote-switch.js` (presses: two clicks to turn off, the wake guard, where each came from); read on the tab's headless screen (`src/screen.js`) |
+| No key into a prompt: which hook comes before one, and the answer that waits | `src/step-gate.js` |
 | The X hides to the tray, quitting asks first | `src/closing.js` |
 | Phone page: sending it and asking for presses / what a phone may do, pairing / what it shows | `src/phone.js` / `src/phone-actions.js` / `src/phone-data.js`; the server and the page are in `phone-view/`, the Phone window is `src/renderer/phone.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |

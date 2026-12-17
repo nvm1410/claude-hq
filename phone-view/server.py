@@ -28,8 +28,9 @@ Settings (environment):
   HQ_PHONE_DATA        folder for snapshot.json / meta.json (default: $STATE_DIRECTORY or ./data)
   HQ_PHONE_TOKEN_FILE  file holding the token (default: $CREDENTIALS_DIRECTORY/token)
   HQ_PHONE_HOSTS       host names the page may be opened by, comma separated (default "hq-phone"); the listening
-                       address and any *.ts.net name are always accepted. Any other Host header is refused (421), so a
-                       web page elsewhere cannot reach /data.json by pointing its own name at this address (DNS rebinding).
+                       address always works. To use the machine's full name, list it too:
+                       "hq-phone,hq-phone.<your tailnet>.ts.net". Any other Host header is refused (421), so a web page
+                       elsewhere cannot reach /data.json by pointing its own name at this address (DNS rebinding).
 """
 import hmac
 import json
@@ -146,7 +147,7 @@ def host_name(header):
 
 def host_ok(header, bound):
     h = host_name(header)
-    return bool(h) and (h == bound or h in HOSTS or h.endswith('.ts.net'))
+    return bool(h) and (h == bound or h in HOSTS)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -239,9 +240,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             q = json.loads(body)
-            if not isinstance(q, dict) or not ID_RE.match(str(q.get('id'))):
-                raise ValueError
-        except ValueError:
+            if not isinstance(q, dict) or not isinstance(q.get('id'), str) or not ID_RE.fullmatch(q['id']):
+                raise ValueError  # Claude HQ skips any other id, and the ask would block a place until it expires
+        except (ValueError, RecursionError):
             return self.send(400, '{"error":"bad request"}')
         return self.ask(q) if path == '/api/ask' else self.answer(q)
 
@@ -292,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
             wait = min(POLL_S, max(0, float(q.get('wait', POLL_S))))
             if not all(isinstance(r, dict) and isinstance(r.get('id'), str) for r in results):
                 raise ValueError
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, RecursionError):
             return self.send(400, '{"error":"bad poll"}')
         end = time.monotonic() + wait
         with news:
@@ -367,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
             obj = json.loads(body)
             if not isinstance(obj, dict) or obj.get('v') != 1:
                 raise ValueError('not a v1 snapshot')
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             return self.send(400, json.dumps({'error': 'bad snapshot: ' + str(e)[:80]}))
         raw = json.dumps(obj, separators=(',', ':')).encode()
         with lock:
@@ -381,6 +382,15 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 64  # several connections are held open now, and 5 waiting ones are soon full
+    said = 0.0
+
+    def handle_error(self, request, client_address):
+        # A connection that broke off, or one too many for TasksMax: it is closed and the server goes on. One short line
+        # in 10 seconds, not an error trace for each.
+        now = time.monotonic()
+        if now - Server.said > 10:
+            Server.said = now
+            log('a connection failed:', sys.exc_info()[0].__name__)
 
 
 def tailscale_ip(wait_s=180):

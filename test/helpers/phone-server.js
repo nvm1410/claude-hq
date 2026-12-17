@@ -12,7 +12,7 @@ const VIEW = path.join(__dirname, '..', '..', 'phone-view');
 const PY = ['python', 'python3'].find((p) => { try { return spawnSync(p, ['--version']).status === 0; } catch { return false; } });
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-async function startServer(t, limits = null, view = VIEW) {
+async function startServer(t, limits = null, view = VIEW, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-phone-')), token = 'made-up-test-token-' + 'x'.repeat(16);
   fs.writeFileSync(path.join(dir, 'token'), token);
   let file = path.join(view, 'server.py');
@@ -23,7 +23,7 @@ async function startServer(t, limits = null, view = VIEW) {
     for (const f of ['index.html', 'app.js']) fs.copyFileSync(path.join(view, f), path.join(dir, f));
   }
   const port = await freePort();
-  const srv = spawn(PY, [file], { env: { ...process.env, HQ_PHONE_BIND: '127.0.0.1', HQ_PHONE_PORT: String(port), HQ_PHONE_DATA: dir, HQ_PHONE_TOKEN_FILE: path.join(dir, 'token') }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const srv = spawn(PY, [file], { env: { ...process.env, HQ_PHONE_BIND: '127.0.0.1', HQ_PHONE_PORT: String(port), HQ_PHONE_DATA: dir, HQ_PHONE_TOKEN_FILE: path.join(dir, 'token'), ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
   const errors = [];
   t.after(async () => { const gone = new Promise((r) => srv.on('exit', r)); srv.kill(); await gone; fs.rmSync(dir, { recursive: true, force: true }); });
   await new Promise((resolve, reject) => {

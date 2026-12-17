@@ -1,5 +1,7 @@
 // What the manager can do from the phone page (phone-view/), decided here and nowhere else. The small server in between
-// only passes things on: it is not trusted to say who pressed, what may be done, or whether it was done already.
+// only passes things on: it does not decide what may be done or whether it was done already. It does see a phone's token
+// on its way, so whoever took that server over could act as that phone: within this list only, MAX_A_MINUTE at most, and
+// until the phone is removed in Claude HQ.
 //
 // - ACTIONS is the whole list. Anything else, an extra field or a wrong type is refused. Permission prompts, messages to
 //   sessions, Keys, files and opening or closing sessions are not on it and must never be.
@@ -9,15 +11,24 @@
 // - Each ask has an id made by the page and runs at most once: the id is written to disk BEFORE it runs, so a repeated
 //   delivery, also after a crash or restart of HQ, gets the earlier answer (or "look first") and never a second run.
 // - Nothing runs that is older than LIMIT_MS, e.g. because the PC was asleep.
+// - MAX_A_MINUTE asks a minute, whatever they are: all sessions run under this program, so a server gone wild must not
+//   keep it busy. What is refused costs no more than the answer, and at most LOG_A_MINUTE log lines a minute.
 const path = require('path');
 const crypto = require('crypto');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { cleanCtl, cleanLine } = require('./safe-text');
 
+// A line for a note is plain words. HQ's own marks end in "(hq:…)" (who wrote a line; a session's mark lets a task
+// line tick itself), so they are broken up, and characters nobody can see go: they can hide or turn around what a line says.
+// The joiner inside an emoji of several parts stays.
+const INVISIBLE = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]?)\u200D|\u200D(?!\p{Extended_Pictographic})|(?!\u200D)[\p{Cf}\u115F\u1160\u3164\uFFA0\u2800\u034F]/gu;
+const noteLine = (s) => cleanCtl(s).replace(INVISIBLE, '').replace(/\s+/g, ' ').replace(/\(hq:/gi, '(hq :').trim();
+
 const CODE_MS = 5 * 60_000, TRIES = 5;
 const LIMIT_MS = 60_000;
 const MAX_PHONES = 5, KEEP_IDS = 3000, KEEP_ANSWERS_MS = 10 * 60_000;
 const LINE_MAX = 1000;
+const MAX_A_MINUTE = 60, LOG_A_MINUTE = 10;
 
 const str = (max) => (v) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const oneOf = (...a) => (v) => a.includes(v);
@@ -30,6 +41,14 @@ const ACTIONS = {
   lesson: { fields: { lesson: str(40), rev: str(40), decision: oneOf('approve', 'reject') } },
   addline: { fields: { note: str(40), text: str(LINE_MAX * 4) } },
 };
+
+// at most max a minute: f() counts this one, or says no
+const perMinute = (max, now = () => Date.now()) => { let at = []; return () => { const t = now(); at = at.filter((x) => t >= x && t - x < 60_000); if (at.length >= max) return false; at.push(t); return true; }; };
+// a log others can cause lines in: at most max a minute, then how many more there were
+function capped(log, max = LOG_A_MINUTE, now) {
+  const may = perMinute(max, now); let more = 0;
+  return (...a) => { if (!may()) { more++; return; } log(...a, ...(more ? [`(and ${more} more lines not shown)`] : [])); more = 0; };
+}
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 // which text was on the phone's screen when the button was pressed: a lesson or an item that changed since is not decided
@@ -46,6 +65,9 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
   let phones = d.phones.filter((p) => p && typeof p.id === 'string' && /^[0-9a-f]{64}$/.test(p.hash));
   let ids = d.ids.filter((x) => typeof x === 'string');
   const idSet = new Set(ids);
+  // two counts, so a device that is not paired can't use up what a paired phone may do
+  const mayRun = perMinute(MAX_A_MINUTE, now), mayTry = perMinute(MAX_A_MINUTE, now);
+  const logRefused = capped(log, LOG_A_MINUTE, now); // anybody on the tailnet can cause these lines: never push the rest out of hq.log
   const answers = new Map(); // ask id -> { at, answer: a promise }
   let pairing = null;        // { code, until, wrong }, in memory only
   let pairNote = '';         // why there is no code any more
@@ -113,14 +135,14 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
 
   async function runOnce(id, ask, cookie, age) {
     const a = fieldsOf(ask);
-    if (!a) { log('phone: refused, not on the list'); return no('Claude HQ does not do that from the phone.'); }
+    if (!a) { logRefused('phone: refused, not on the list'); return no('Claude HQ does not do that from the phone.'); }
     const what = ACTIONS[a.do];
     const tooOld = () => !(age() <= LIMIT_MS);
     const OLD = no('It reached the PC too late, so nothing was done. Press again if you still want it.', { expired: true });
-    if (tooOld()) { log('phone:', a.do, 'was too old, not done'); return OLD; }
+    if (tooOld()) { logRefused('phone:', a.do, 'was too old, not done'); return OLD; }
     if (a.do === 'pair') return pair(a);
     const phone = phoneOf(cookie);
-    if (!phone) { log('phone:', a.do, 'refused, not a paired phone'); return no('This phone is not paired with Claude HQ.', { unpaired: true }); }
+    if (!phone) { logRefused('phone:', a.do, 'refused, not a paired phone'); return no('This phone is not paired with Claude HQ.', { unpaired: true }); }
     if (now() - (phone.lastSeen || 0) > 60_000) { phone.lastSeen = now(); if (what.read) { try { save(); } catch {} } onChange(); }
     if (!what.read) {
       if (idSet.has(id)) return no('Claude HQ was restarted while it did this. Look whether it was done before you press again.');
@@ -134,13 +156,13 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
     else if (a.do === 'tick') r = await run.tick(a.item, a.rev);
     else if (a.do === 'lesson') r = await run.lesson(a.lesson, a.rev, a.decision);
     else if (a.do === 'addline') {
-      const line = cleanCtl(a.text).replace(/\s+/g, ' ').trim();
+      const line = noteLine(a.text);
       if (!line) return no('Nothing to add: the line is empty.');
       if (line.length > LINE_MAX) return no(`That line is too long (${LINE_MAX} characters at most).`);
       r = await run.addline(a.note, line);
     }
     const ok = !!(r && r.ok);
-    if (!what.read) log('phone:', a.do, a.item || a.lesson || a.note, a.decision || '', ok ? 'done' : 'not done: ' + ((r && r.error) || ''), 'by the manager, on the phone', phone.id);
+    if (!what.read) (ok ? log : logRefused)('phone:', a.do, a.item || a.lesson || a.note, a.decision || '', ok ? 'done' : 'not done: ' + ((r && r.error) || ''), 'by the manager, on the phone', phone.id);
     return ok ? { ...r, ...(what.read ? { private: true } : {}) } : no((r && r.error) || 'That did not work.');
   }
 
@@ -149,7 +171,8 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
     for (const [k, v] of answers) if (now() - v.at > KEEP_ANSWERS_MS) answers.delete(k);
     if (!/^[0-9a-f]{32}$/.test(String(id))) return Promise.resolve(no('Claude HQ does not do that from the phone.'));
     if (!answers.has(id)) {
-      answers.set(id, { at: now(), answer: runOnce(id, ask, cookie, age).catch((e) => { log('phone: failed', e && e.message); return no('That did not work: ' + String((e && e.message) || e).slice(0, 200)); }) });
+      if (!(phoneOf(cookie) ? mayRun : mayTry)()) { logRefused('phone: too many presses in a minute, refused'); return Promise.resolve(no('Too much at once. Nothing was done. Try again in a minute.')); }
+      answers.set(id, { at: now(), answer: runOnce(id, ask, cookie, age).catch((e) => { logRefused('phone: failed', e && e.message); return no('That did not work: ' + String((e && e.message) || e).slice(0, 200)); }) });
     }
     return answers.get(id).answer;
   }
@@ -157,4 +180,4 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
   return { handle, startPairing, stopPairing, removePhone, snapshot };
 }
 
-module.exports = { createPhoneActions, revOf, ACTIONS, LIMIT_MS, CODE_MS, TRIES, LINE_MAX };
+module.exports = { createPhoneActions, capped, noteLine, revOf, MAX_A_MINUTE, LOG_A_MINUTE, ACTIONS, LIMIT_MS, CODE_MS, TRIES, LINE_MAX };
