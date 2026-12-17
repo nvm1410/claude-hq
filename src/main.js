@@ -183,7 +183,7 @@ function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300);
 // ---------------------------------------------------------------- runtime (not persisted)
 const rt = new Map(); // tabId -> { proc, buf, live, queue[], ready, startedAt }
 function R(tabId) {
-  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false });
+  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId) });
   return rt.get(tabId);
 }
 const BUF_MAX = 400_000;
@@ -221,6 +221,7 @@ function publicState() {
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
+    remoteWorkers: { ...remotes.workers.snapshot(), armed: rcSwitchW.isArmed() },
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
@@ -262,11 +263,12 @@ const phone = createPhone({
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
 });
-// the top row's "Remote" switches: Claude Code's Remote Control on the Team Lead and on the Assistant, each its own
-// (src/remotes.js, src/remote.js)
+// the top row's "Remote" switches: Claude Code's Remote Control on the Team Lead, on the Assistant and on the workers
+// with open work (src/remotes.js, src/remote.js, src/worker-remote.js)
 const remotes = createRemotes({
   log, R, dev: DEV, save: () => save(), changed: () => changed(), push: () => push(),
   getState: () => state, startPty: (t) => startPty(t), flush: (t) => flushQueue(t),
+  card: (t) => state.board[t.id], pending: (t) => pending(R(t.id)).length,
 });
 // presses on those switches: OFF needs a confirming second press, every press is logged with its source (src/remote-switch.js)
 const switchFor = (remote, o) => createSwitch({
@@ -277,7 +279,9 @@ const switchFor = (remote, o) => createSwitch({
   lockedNow: () => { try { return powerMonitor.getSystemIdleState(1) === 'locked'; } catch { return false; } },
   idleNow: () => powerMonitor.getSystemIdleTime(),
 });
-const rcSwitch = switchFor(remotes.lead), rcSwitchA = switchFor(remotes.assistant, { name: 'remote switch (Assistant)', main: false });
+const rcSwitch = switchFor(remotes.lead), rcSwitchA = switchFor(remotes.assistant, { name: 'remote switch (Assistant)', main: false }),
+  rcSwitchW = switchFor(remotes.workers, { name: 'remote switch (workers)', main: false });
+const rcSwitches = { lead: rcSwitch, assistant: rcSwitchA, workers: rcSwitchW };
 
 let pushTimer = null;
 function push() {
@@ -513,7 +517,7 @@ function startPty(tab, cols, rows) {
   r.freshStart = false;
   const args = [...CLAUDE.pre];
   args.push(...roles.sessionArgs(tab, hasTranscript));
-  args.push(...remotes.args(tab)); // the Team Lead or the Assistant with its Remote switch on: `--remote-control <name>` (name always given)
+  args.push(...remotes.args(tab)); // its Remote switch is on (a worker: and it has open work): `--remote-control <name>` (name always given)
   const run = runConfig(tab); // the same choice at every start, so a resume keeps it
   if (run.model) args.push('--model', run.model);
   if (run.effort) args.push('--effort', run.effort);
@@ -739,7 +743,8 @@ setInterval(async () => {
       delivery.settleHanded(t);
       waitingHint(t);
       if (t.held || pending(r).length) delivery.ask(t, 'tick', t.held ? await idleInFact(r) : false);
-      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: await idleInFact(r), run: runTag(t) });
+      r.quietRest = await idleInFact(r); // also for src/worker-remote.js
+      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
       if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
@@ -825,11 +830,19 @@ async function lookForPrompts() {
     for (const id of [...prompting.keys()]) if (!tabById(id)) { prompting.delete(id); news = true; }
     for (const t of state.tabs.slice()) {
       const r = rt.get(t.id), was = prompting.get(t.id);
-      let p = null;
+      let p = null, answered = false;
       if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
         await r.screen.settle();
-        if (r.screen) p = waitingPrompt(r, r.screen.snap());
+        if (r.screen) {
+          const snap = r.screen.snap();
+          p = waitingPrompt(r, snap);
+          answered = r.live === 'needs_approval' && !!r.ready && !p && inputText(snap) !== null;
+        }
       }
+      // A prompt answered in the Claude app: no key came through HQ, and a "No" sends no hook. The input box is back on
+      // two looks in a row (the hook can come a moment before its prompt is drawn): no longer at a prompt.
+      if (answered && r.answeredSeen) { log('prompt:', t.name, 'was answered elsewhere (the input box is back)'); r.approvalAnswered = false; setLive(t, 'working'); }
+      if (r) r.answeredSeen = answered;
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
@@ -932,6 +945,7 @@ function closeTab(tabId, by = 'manager') {
   disposeScreen(tabId);
   rt.delete(tabId);
   state.tabs = state.tabs.filter(t => t.id !== tabId);
+  remotes.sync();
   delete state.board[tabId];
   if (state.activeTabId === tabId) state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
   if (closing && closing.role !== 'lead' && !(state.closedWorkers || []).some(c => c.tab.id === tabId)) rememberPast(state, closing); // still found by the search
@@ -1792,7 +1806,7 @@ ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} if (r.screen) r.screen.resize(cols, rows); }
   r.cols = cols; r.rows = rows;
 });
-ipcMain.on('remote:press', (_e, which, info) => (which === 'assistant' ? rcSwitchA : rcSwitch).press(info && typeof info === 'object' ? info : {}));
+ipcMain.on('remote:press', (_e, which, info) => (Object.hasOwn(rcSwitches, which) ? rcSwitches[which] : rcSwitch).press(info && typeof info === 'object' ? info : {}));
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
   state.activeTabId = t.id; changed();
@@ -2337,9 +2351,9 @@ function devControl() {
       fs.writeFileSync(path.join(DATA, 'tool-out.txt'), String(out));
     }
     if (c.type === 'reopen') { const x = (state.closedWorkers || []).find(w => w.tab.name === c.name || w.tab.id === c.name); if (x) reopenWorker(x.tab.id); }
-    // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the two Remote switches (default: the lead's)
-    if (c.type === 'rcscreen') { const x = c.who === 'assistant' ? remotes.assistant : remotes.lead; fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), former: remotes.formerCount(), screen: x.debugScreen() }, null, 1)); }
-    if (c.type === 'power' && c.name) for (const s of [rcSwitch, rcSwitchA]) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
+    // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the Remote switches (default: the lead's); a worker: "tab"
+    if (c.type === 'rcscreen') { const t = c.tab && findTab(c.tab), x = (t && remotes.worker(t.id)) || (c.who === 'assistant' ? remotes.assistant : remotes.lead); fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), workers: remotes.workers.snapshot(), rcUp: !!(t && t.rcUp), live: t && R(t.id).live, screen: x.debugScreen() }, null, 1)); }
+    if (c.type === 'power' && c.name) for (const s of Object.values(rcSwitches)) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
     // {"type":"search","q":"text"}: what the search answers, with timings; {"stats":true}: what it holds; {"stop":true}
     if (c.type === 'search') {
       const t0 = performance.now(), r = c.stop ? search.stop() : await searchAnswer(c.stats ? search.stats() : search.run(c.q, c));
@@ -2411,9 +2425,9 @@ function devControl() {
 // a tick that comes far too late means HQ was frozen).
 function watchPower() {
   for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
-    powerMonitor.on(ev, () => { rcSwitch.power(ev); rcSwitchA.power(ev); });
+    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); });
   }
-  const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); rcSwitch.sample(s); rcSwitchA.sample(s); } catch {} }, 1000);
+  const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); for (const x of Object.values(rcSwitches)) x.sample(s); } catch {} }, 1000);
   if (t.unref) t.unref();
 }
 

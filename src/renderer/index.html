@@ -16,11 +16,12 @@
     <div class="tright">
       <!-- Claude plan usage (5-hour and weekly limits); details on hover, pinned by a click (src/renderer/usage-meter.js) -->
       <button id="usage" aria-haspopup="dialog" aria-expanded="false"><span class="segs">Usage —</span></button>
-      <!-- Remote Control on the Team Lead and on the Assistant (Claude app, Code tab); state and details in the tooltips -->
+      <!-- Remote Control on the Team Lead, the Assistant and the workers (Claude app, Code tab); state and details in the tooltips -->
       <div id="rcs">
-        <span class="cap hidden">Remote</span>
+        <span class="cap">Remote</span>
         <button id="rcSwitch" class="rcsw" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl"><span class="lw"></span><span class="ls"></span></span></button>
         <button id="rcAssistant" class="rcsw hidden" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl"><span class="lw"></span><span class="ls"></span></span></button>
+        <button id="rcWorkers" class="rcsw" data-state="off" aria-pressed="false"><span class="trk"><span class="knob"></span></span><span class="lbl"><span class="lw"></span><span class="ls"></span></span></button>
       </div>
       <!-- the manager's to-do list, at the right end: opens the drawer under it (src/renderer/todo.js) -->
       <button id="todoBtn" aria-haspopup="dialog" aria-expanded="false"><span class="tl">To do</span><span class="tn hidden"></span></button>

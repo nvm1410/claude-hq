@@ -24,6 +24,8 @@
 // quietIdle, approvalAnswered, leftToManager, inFlight, holding, held, waitWhy, handed }.
 // A queue item is a text, or { text, lead: true, id } for a message of the Team Lead, which a busy session may get
 // between two steps instead (src/step-delivery.js). Until it is known whether that worked (r.handed) nothing is typed.
+// r.connectFirst(): a worker gets its Remote Control back before new work is typed, for a moment at most
+// (src/worker-remote.js).
 const { cleanCtl } = require('./safe-text');
 const { textOf } = require('./step-delivery');
 
@@ -50,7 +52,7 @@ function quietIdle(r, now = Date.now()) {
     now - (r.lastOut || 0) >= QUIET_MS && now - (r.lastHookAt || 0) >= QUIET_MS;
 }
 
-function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager && !r.handed; }
+function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager && !r.handed && !(r.connectFirst && r.connectFirst()); }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
 // every message not sent yet, in order: the ones handed over but not confirmed, or the one pasted without its Enter, first

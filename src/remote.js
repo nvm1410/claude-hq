@@ -18,8 +18,11 @@
 //
 // Since 0.14.0 the Assistant (src/roles.js) has its own: the same code, one controller per role (createRemote is called
 // once for each), each with its own saved state and its own switch. A tab that stops being the Assistant while its
-// switch was on owes a disconnect (tab.rcOwed) and gets a small controller of its own until that is done.
+// switch was on is a worker from then on, and the workers' switch decides.
 // The screen HQ reads is the tab's headless copy (src/screen.js), with a longer scrollback for these tabs.
+//
+// Since 0.21.0 every worker tab has one too, under one switch for all of them: src/worker-remote.js says when a worker
+// is wanted connected, src/remotes.js has the controllers.
 
 const CMD = '/remote-control';
 const FLAG_WAIT_MS = 45_000;      // after a start with the flag: how long "is active" gets before HQ checks itself
@@ -34,8 +37,10 @@ const SEP = /^─{10,}/; // the rules around the input box; HQ's sessions have a
 const SCROLLBACK = 3000;
 
 // getTab(): the tab this controller is for, or null; isMine(tab): is it that one; who: how texts name it ("the Team
-// Lead"); label(tab): its name in the Claude app; defaults: the switch before anyone pressed it
-function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist, setPersist, onChange, startTab, flush, dev, logName = 'remote control' }) {
+// Lead"); label(tab): its whole name in the Claude app; defaults: the switch before anyone pressed it; mayBeUp(tab): its
+// Claude is connected from now on, or may be; connectFirst: connect also while a message waits to be typed (that
+// message waits for the connection, src/worker-remote.js)
+function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist, setPersist, onChange, startTab, flush, mayBeUp = () => {}, connectFirst = false, logName = 'remote control' }) {
   let runTab = null;        // the tab a typed sequence is running in (the role can move to another tab meanwhile)
   const screenTerm = () => { const t = runTab || getTab(); const s = t && R(t.id).screen; return s ? s.term : null; };
   let status = 'off', detail = '', since = Date.now();
@@ -50,6 +55,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (s === status && d === detail) return;
     const changedStatus = s !== status;
     status = s; detail = d;
+    if (s === 'active') mayBeUp(getTab());
     if (changedStatus) { since = Date.now(); log(logName + ':', s + (d ? ' - ' + d : '')); }
     onChange();
   }
@@ -111,14 +117,14 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
   // ------------------------------------------------------------ hooks from main
   function args(tab) {
     if (!tab || !isMine(tab) || !P().on) return [];
-    return ['--remote-control', `${dev ? 'Claude HQ Dev' : 'Claude HQ'} - ${label(tab)}`];
+    return ['--remote-control', label(tab)];
   }
   function spawned(tab) { // its claude was just started, with a new screen (r.screen)
     if (!tab || !isMine(tab)) return;
     longScrollback(tab);
     pending = null; tries = 0; failNote = '';
     const p = P();
-    if (p.on) { nextAt = Date.now() + FLAG_WAIT_MS; setStatus('connecting', `Starting ${who} with Remote Control on`); }
+    if (p.on) { mayBeUp(tab); nextAt = Date.now() + FLAG_WAIT_MS; setStatus('connecting', `Starting ${who} with Remote Control on`); }
     else if (p.owed) { nextAt = Date.now(); setStatus('disconnecting', `Turning off at ${who}'s next idle moment`); }
   }
   function exited(tab) {
@@ -135,6 +141,8 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
       if (tab && !R(tab.id).proc) startTab();
     } else if (!p.owed) setStatus('off');
   }
+  // whether it is wanted connected changed (a worker's work, src/worker-remote.js): start over with the tries
+  function again() { pending = null; tries = 0; failNote = ''; nextAt = Date.now(); }
   // the manager typed into the tab: held while HQ is in the middle of typing there
   function hold(tabId, d) {
     if (!isBusy(tabId)) return false;
@@ -191,7 +199,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (r.rcTyping) return 'HQ is typing there';
     const steady = screenIdle();
     if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? `${who} is waiting for an approval` : `${who} is busy`;
-    if ((r.queue && r.queue.length) || Date.now() < (r.typingUntil || 0)) return `a message is waiting to be typed into ${who}`;
+    if ((r.queue && r.queue.length && !(connectFirst && P().on)) || Date.now() < (r.typingUntil || 0)) return `a message is waiting to be typed into ${who}`;
     if (Date.now() - (r.lastManagerInput || 0) < QUIET_MS) return `you are typing in ${who}'s tab`;
     if (inputText() === null) return `${who}'s input box is not showing (a menu or prompt is open)`;
     return '';
@@ -269,6 +277,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
       if (kind === 'enable') {
         if (connected) { erase(); outcome = { active: true }; return; }
         const base = count(ACTIVE_RE);
+        mayBeUp(lead);
         write('\r');
         pending = { kind, base, until: Date.now() + TYPED_WAIT_MS };
         outcome = { typed: 'enable' };
@@ -315,7 +324,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
   // for the dev control file: what HQ reads on the lead's screen
   const debugScreen = () => ({ rows: screenRows(), input: inputText(), hint: hint(), panel: panel(), header: headerActive(), active: count(ACTIVE_RE), disc: count(DISC_RE) });
 
-  return { args, spawned, rebind, exited, hold, isBusy, set, kick, start, stop, snapshot, tick, debugScreen };
+  return { args, spawned, rebind, again, exited, hold, isBusy, set, kick, start, stop, snapshot, tick, debugScreen };
 }
 
 module.exports = { createRemote };

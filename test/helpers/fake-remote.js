@@ -1,0 +1,53 @@
+// Tabs that are fake Claudes for tests of Remote Control (src/remotes.js): each draws an input box on a real headless
+// screen and answers /remote-control the way Claude Code does. f.keys: everything typed into it; f.sent: messages sent
+// with Enter; f.prompt(text): a permission prompt in place of the input box, f.answer(): the prompt is gone.
+const assert = require('node:assert');
+const { createScreen } = require('../../src/screen');
+const { createRemotes } = require('../../src/remotes');
+
+const RULE = '─'.repeat(100);
+function fakeClaude(r, { connected = false, name = 'x' } = {}) {
+  const f = { connected, keys: '', enters: 0, sent: [], atPrompt: '' };
+  let box = '', panel = false, up = false, q = ''; // the panel as Claude Code 2.1.346 draws it, opened on "Continue"
+  const lines = [];
+  const draw = () => {
+    const hint = box === '/remote-control' ? '❯ /remote-control      ' + (f.connected ? 'Disconnect Remote Control' : 'Control this session from your phone or claude.ai/code') : '';
+    const body = q ? [...lines, RULE, ' Do you want to create ' + q + '?', ' ❯ 1. Yes', '   2. No', ' esc to cancel'] : panel ? [...lines, ' Remote Control', (up ? ' ❯' : '  ') + ' Disconnect this session', '   Show QR code', (up ? '  ' : ' ❯') + ' Continue', ' ↑/↓ to navigate · enter to select · esc to close'] : [...lines, RULE, '❯ ' + box, RULE, hint];
+    r.screen.write('\x1b[2J\x1b[H' + body.join('\r\n') + (panel || q ? '' : `\x1b[${lines.length + 2};${3 + box.length}H`));
+  };
+  f.say = (l) => { lines.push(l); draw(); };
+  f.connect = () => { f.connected = true; f.say('/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/x'); };
+  f.prompt = (t) => { q = t; draw(); }; f.answer = () => { q = ''; draw(); };
+  r.proc = { write(d) {
+    f.keys += d;
+    if (q) { f.atPrompt += d; return; }
+    const m = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(d);
+    if (m) box += m[1];
+    else if (panel && d === '\x1b[A') up = true;
+    else if (d === '\r') {
+      f.enters++;
+      if (panel) { panel = false; f.connected = false; f.say('  ⎿  Remote Control disconnected.'); }
+      else if (box === '/remote-control') { box = ''; if (f.connected) { panel = true; up = false; } else return f.connect(); } else if (box) { f.sent.push({ text: box, connected: f.connected }); box = ''; }
+    } else if (/^\x7f+$/.test(d)) box = box.slice(0, -d.length); else box += d;
+    draw();
+  } };
+  r.screen = createScreen(110, 30); r.ready = true; r.live = 'waiting'; r.queue = [];
+  draw();
+  return f;
+}
+async function until(fn, what, ms = 15000) {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) assert.fail('timed out: ' + what); await new Promise((r) => setTimeout(r, 50)); }
+}
+// extra: more of HQ's state; cards: { tab id: board card }
+function setup(tabs, extra = {}, cards = {}) {
+  const state = { tabs, ...extra }, rt = new Map(), logs = [], started = [];
+  const R = (id) => { if (!rt.has(id)) rt.set(id, { proc: null, queue: [] }); return rt.get(id); };
+  const remotes = createRemotes({ log: (...a) => logs.push(a.join(' ')), getState: () => state, R, save() {}, changed() {}, push() {},
+    card: (t) => cards[t.id] || null, pending: (t) => R(t.id).queue.length,
+    startPty: (t) => { started.push(t.id); }, flush() {}, dev: false });
+  return { state, R, remotes, logs, started, cards };
+}
+const tab = (id, role, name) => ({ id, role, name });
+
+module.exports = { fakeClaude, until, setup, tab };
