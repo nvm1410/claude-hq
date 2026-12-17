@@ -19,6 +19,8 @@ const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
+const { createPhoneActions } = require('./phone-actions');
+const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
 const { endTrees } = require('./tree-end');
 const idleNote = require('./idle-note');
@@ -222,6 +224,7 @@ function publicState() {
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
     remoteWorkers: { ...remotes.workers.snapshot(), armed: rcSwitchW.isArmed() },
+    phone: { ...phoneActions.snapshot(), link: phone.link() }, // paired phones and the code shown while pairing (renderer/phone.js)
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
@@ -230,14 +233,14 @@ function publicState() {
 const cardView = (id, c = state.board[id]) => skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0));
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
-// Never keys or key names, notes, transcripts, terminal output, hq.log, task texts, session ids or file paths
-// beyond a folder's name.
+// Never keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task texts,
+// session ids or file paths beyond a folder's name.
 const folderName = (p) => (p ? path.basename(String(p).replace(/[\\/]+$/, '')) || String(p) : '');
 function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
-    live: R(t.id).live, closed: false, ...card(cardView(t.id) || {}) }));
+    live: R(t.id).live, app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
     const c = card(x.card || {});
@@ -246,13 +249,47 @@ function phoneSnapshot() {
   }
   const pieces = running.snapshot().map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, short: p.short || '',
     where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
-  const waiting = lessons.snapshot().filter((l) => l.status === 'proposed').map((l) => ({ id: l.id, title: l.title || '', text: l.text || '',
-    why: l.why || '', scope: l.scope, folder: folderName(l.folder), from: l.from || '', createdAt: l.createdAt || null,
-    flagged: !!l.flagged, flagNote: l.flagNote || '' }));
-  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting };
+  const waiting = phoneData.lessonsPart(lessons.snapshot(), folderName);
+  const todo = phoneData.todoPart({ tabs: state.tabs, card: cardView, prompts: new Map([...devPrompts, ...prompting]), items: todos.snapshot(), recent: todos.recent(), inApp: (t) => remotes.isActive(t) });
+  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting, todo, usage: phoneData.usagePart(devUsage || usageState) };
 }
+// What the phone may do (src/phone-actions.js has the list and every check): each runs the function behind the same
+// button on the PC, and is recorded as the manager's, made on the phone.
+const CHANGED = 'It changed since your phone showed it. Look at it again.';
+const phoneActions = createPhoneActions({
+  dataDir: DATA, log, onChange: () => push(),
+  run: {
+    notes: () => phoneData.notesList(notes.snapshot()),
+    note: (id) => phoneData.oneNote(notes.snapshot(), id),
+    tick: (id, rev) => {
+      const x = todos.byId(id);
+      if (!x || x.doneAt) return { ok: false, error: 'That item is not on the list any more.' };
+      if (phoneData.todoRev(x) !== rev) return { ok: false, error: CHANGED };
+      return todoDo('tick', x.id, true, '', 'phone');
+    },
+    lesson: (id, rev, decision) => {
+      const l = lessons.snapshot().find((x) => x.id === id);
+      if (!l || l.status !== 'proposed') return { ok: false, error: 'That lesson is decided already.' };
+      if (phoneData.lessonRev(l) !== rev) return { ok: false, error: CHANGED };
+      return decideLesson(l.id, decision === 'approve' ? 'approved' : 'rejected', 'phone');
+    },
+    addline: async (id, line) => {
+      const live = phoneData.oneNote(notes.snapshot(), id);
+      if (!live.ok) return live;
+      // the page in the window has the newest text of every note, also the letters typed this second: it adds the line
+      const r = await askRenderer('notes:phone', { id, line, until: Date.now() + 5000 }, 8000);
+      if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'The note could not be changed.' };
+      const now = notes.snapshot().notes.find((n) => n.id === id);
+      return now && now.text.split('\n').includes(line) ? { ok: true } : { ok: false, error: 'The line did not arrive in the note. Look at it on the PC.' };
+    },
+  },
+});
+ipcMain.handle('phone:pair', (_e, on) => { try { on ? phoneActions.startPairing() : phoneActions.stopPairing(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('phone:remove', (_e, id) => { try { return { ok: phoneActions.removePhone(String(id)) }; } catch (e) { return { ok: false, error: e.message }; } });
 const phone = createPhone({
   log,
+  act: (a, age) => phoneActions.handle(a, age),
+  onLink: () => push(),
   allowLoopback: DEV, // a dev instance may test against a server on this PC; the real app sends to the tailnet only
   snapshot: phoneSnapshot,
   config: async () => {
@@ -780,7 +817,7 @@ function tellLead(msg) {
 const TICK_TELL_MS = 7000;
 let tickTimer = null;
 const skipInfo = (t) => ({ name: t.name, lead: t.role === 'lead', text: t.skipped.text });
-function todoDo(what, id, on, text) {
+function todoDo(what, id, on, text, via = '') {
   try {
     if (what === 'skip') {
       const t = tabById(id); if (!t) throw new Error('That session is closed.');
@@ -793,12 +830,12 @@ function todoDo(what, id, on, text) {
       }
       changed();
     } else if (on) {
-      if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false })).already) return { ok: true };
+      if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false, via })).already) return { ok: true };
     } else {
       const x = todos.byId(id), was = x && { ...x };
       if (todos.reopen(id)) tellLead(reopenedNote(was));
     }
-    log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager');
+    log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager' + (via ? ', on the ' + via : ''));
   } catch (e) { log('todo:', e.message); push(); return { error: e.message }; }
   clearTimeout(tickTimer); tickTimer = setTimeout(tellTicks, TICK_TELL_MS);
   push();
@@ -2092,15 +2129,17 @@ ipcMain.handle('lessons:checkedAll', () => {
   catch (e) { notSaved(e); return 0; }
 });
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
-ipcMain.handle('lessons:status', (_e, id, status) => {
+// the manager's decision, with the Playbook's buttons or on the phone (via)
+function decideLesson(id, status, via = '') {
   try {
-    const l = lessons.setStatus(id, status, 'manager');
+    const l = lessons.setStatus(id, status, 'manager', '', via);
     changed();
-    if (l) log('lesson decided', l.id, status, 'by manager');
+    if (l) log('lesson decided', l.id, status, 'by manager' + (via ? ', on the ' + via : ''));
     maybeCompact();
     return { ok: !!l, error: l ? '' : 'That lesson is gone.' };
   } catch (e) { return { ok: false, error: e.message }; }
-});
+}
+ipcMain.handle('lessons:status', (_e, id, status) => decideLesson(id, status));
 ipcMain.handle('lessons:promote', (_e, id) => {
   try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -2425,7 +2464,7 @@ function devControl() {
 // a tick that comes far too late means HQ was frozen).
 function watchPower() {
   for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
-    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); });
+    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); if (ev === 'resume') phone.wake(); });
   }
   const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); for (const x of Object.values(rcSwitches)) x.sample(s); } catch {} }, 1000);
   if (t.unref) t.unref();

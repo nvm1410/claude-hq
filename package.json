@@ -13,7 +13,8 @@
     "install:hq": "node scripts/install.js",
     "test:ui": "node scripts/ui-check.js",
     "test:todo": "node scripts/todo-check.js",
-    "test:top": "node scripts/top-check.js"
+    "test:top": "node scripts/top-check.js",
+    "test:phone": "node scripts/phone-check.mjs"
   },
   "keywords": [],
   "author": "Claude HQ",

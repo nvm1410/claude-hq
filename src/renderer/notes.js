@@ -17,6 +17,7 @@ const Notes = (() => {
     openNote(N.active, true);
     hq.onNotesTick((tabId, at) => applyTick(tabId, at));
     hq.onNotesAppend((p) => leadAppend(p.lines, p.mark));
+    hq.onNotesPhone(phoneAppend);
     booted = true;
     // the app may have rendered before this script ran: render again now that Notes exists
     // (Notes is a column beside the terminal now: it never takes the focus on its own, the terminal keeps it)
@@ -287,6 +288,29 @@ const Notes = (() => {
     hq.notesSet(n.id, t);
     toast(`${by.who} added ${count} line${count === 1 ? '' : 's'} to "${n.title}".`);
     return { ok: true, id: n.id, title: n.title, count };
+  }
+
+  // A line the manager added on the phone, at the end of any live note, open or not. Done here and not in main: the
+  // editor's text can be a few letters ahead of main's copy. until: after that main has told the phone it failed, so
+  // nothing may be written any more (a window that hung, or a letter still being composed with an input method).
+  async function phoneAppend({ id, line, until }) {
+    const get = () => { const n = booted && N.notes.get(id); return n && !n.archived ? n : null; };
+    const composing = () => N && N.active === id && ed && ed.composing;
+    if (!get()) return { ok: false, error: 'That note is gone or archived.' };
+    while (composing() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (composing()) return { ok: false, error: 'You are typing in that note on the PC right now. Try again in a moment.' };
+    if (Date.now() >= until) return { ok: false, error: 'Claude HQ was too slow, so nothing was written. Try again.' };
+    const n = get();
+    if (!n) return { ok: false, error: 'That note is gone or archived.' };
+    if (n.readOnly) return { ok: false, error: 'Claude HQ could not read that note from the disk.' };
+    const open = N.active === id && !!ed;
+    const base = open ? ed.text() : n.text;
+    const t = (base === '' || base.endsWith('\n') ? base : base + '\n') + line;
+    n.text = t;
+    if (open) ed.applyExternal(t);
+    hq.notesSet(id, t);
+    toast(`Added from your phone to "${n.title}".`);
+    return { ok: true };
   }
 
   // ------------------------------------------------------------ quick capture

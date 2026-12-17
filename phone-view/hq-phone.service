@@ -1,5 +1,5 @@
 [Unit]
-Description=Claude HQ phone view (view-only page, Tailscale address only)
+Description=Claude HQ phone view (Tailscale address only)
 Wants=network-online.target tailscaled.service
 After=network-online.target tailscaled.service
 

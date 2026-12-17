@@ -126,7 +126,7 @@
     c.append(meta);
     if (l.status === 'proposed' && l.flagged && l.flagNote) c.append(el('div', 'lwhy lflag', `${l.flaggedBy || 'Team Lead'}'s note: ${l.flagNote}`));
     if (l.status === 'approved' && l.decidedBy) {
-      const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `Approved by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
+      const d = el('div', 'ldecided' + (l.decidedBy !== 'manager' ? ' bylead' : ''), `Approved by ${l.decidedBy === 'manager' ? 'you' : l.decidedBy}${l.decidedVia ? ' on the ' + l.decidedVia : ''} · ${when(l.decidedAt)}${l.decisionNote ? ' — ' + l.decisionNote : ''}`);
       c.append(d);
     }
     // category and scope changes (Team Lead's lessons_update, or the manager's Edit), newest last

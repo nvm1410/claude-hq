@@ -442,6 +442,17 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
   #ask button { padding: 1px 9px; }
 }
 
+/* the Phone window (phone.js): pairing, and the paired phones */
+#phoneBox .ph2 { color: var(--dim); margin: 14px 0 6px; }
+#phoneBox .prow { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+#phoneBox .pname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#phoneBox .pseen { display: block; color: var(--faint); font-size: 11.5px; }
+#phoneBox .prow button { flex: none; }
+#phoneBox .prow button.arm { color: var(--bad); border-color: var(--bad); }
+#phoneBox .pcode { font-size: 34px; font-weight: 650; letter-spacing: 5px; text-align: center; color: var(--text); font-variant-numeric: tabular-nums; user-select: text; padding: 4px 0; }
+#phoneBox .pleft { text-align: center; color: var(--dim); }
+#phoneBox .pbad { color: var(--need); margin-top: 8px; }
+#phoneBox .hidden { display: none; }
 /* modal */
 .modal-back { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.45); display: grid; place-items: center; }
 .modal { width: min(440px, 90vw); background: #22262c; border: 1px solid #3a414b; border-radius: 10px; padding: 16px 18px; box-shadow: 0 16px 48px rgba(0,0,0,.6); }

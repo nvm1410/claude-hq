@@ -192,6 +192,8 @@ for (const a of document.querySelectorAll('#actbar .act')) {
 $('#appMenu').onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.right + 2, r.top, [
+    ['Phone…', () => window.openPhone()],
+    null,
     ['Hide to the tray (everything keeps running)', () => hq.hideApp()],
     ['Quit Claude HQ', () => hq.quitApp()],
   ]);
@@ -759,6 +761,7 @@ function render() {
   if (window.Notes) Notes.refresh();
   if (window.Search) Search.refresh(); // its read-only conversation closes when another tab comes to the front (search.js)
   if (window.renderTodo) window.renderTodo(); // the To do button and the drawer (todo.js)
+  if (window.renderPhone) window.renderPhone(); // the Phone window, while it is open (phone.js)
   renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }

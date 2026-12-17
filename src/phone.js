@@ -5,6 +5,9 @@
 // can tell "nothing happened" from "the PC is off". Requests are small, async, time out after 8 s and never overlap.
 // hq.log gets one line when sending starts failing (and when the reason changes) and one when it works again;
 // never the URL or the token.
+// What the manager presses on the page comes back the same way round (since 0.21.0): HQ asks the server ("poll"), which
+// holds the question open for 20 s or until something was pressed, so a press arrives at once and HQ opens no port. What
+// may be done is decided in src/phone-actions.js (act). After each one the page's data is sent, then the result.
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
@@ -15,6 +18,9 @@ const TICK_MS = 30_000;
 const HEARTBEAT_MS = 120_000;
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 1_500_000; // the server takes 2 MB at most
+const POLL_S = 20, POLL_TIMEOUT_MS = 28_000;
+const AGAIN_MS = [2_000, 5_000, 15_000, 30_000]; // after a failed poll
+const OLD_SERVER_MS = 10 * 60_000;               // the server does not know polls yet
 
 // The snapshot and the token go out only to the manager's tailnet: the server's name must resolve to a Tailscale
 // address (100.64.0.0/10, or fd7a:115c:a1e0::/48), checked inside the request's own DNS lookup so the address that
@@ -47,10 +53,10 @@ function guardedLookup(u, allowLoopback) {
   };
 }
 
-function createPhone({ log, snapshot, config, allowLoopback = false }) {
+function createPhone({ log, snapshot, config, allowLoopback = false, act = null, onLink = () => {} }) {
   let timer = null, busy = false, lastHash = null, lastOk = 0, failing = null, offLogged = false, connected = false;
 
-  function post(url, token, path, body) {
+  function post(url, token, path, body, { timeout = TIMEOUT_MS, max = 4000, onReq = () => {} } = {}) {
     return new Promise((resolve, reject) => {
       let u;
       try { u = new URL(path, url.endsWith('/') ? url : url + '/'); } catch { return reject(new Error('HQ_PHONE_URL is not a valid URL')); }
@@ -60,19 +66,20 @@ function createPhone({ log, snapshot, config, allowLoopback = false }) {
       if (net.isIP(host) && !destinationOk(u, host, allowLoopback)) return reject(new Error(NOT_TAILNET)); // no lookup for a literal address
       const buf = Buffer.from(body || '');
       const req = lib.request(u, {
-        method: 'POST', timeout: TIMEOUT_MS, lookup: guardedLookup(u, allowLoopback),
+        method: 'POST', timeout, lookup: guardedLookup(u, allowLoopback),
         headers: { 'Content-Type': 'application/json', 'Content-Length': buf.length, Authorization: 'Bearer ' + token },
       }, (res) => {
         let out = '';
         res.setEncoding('utf8');
-        res.on('data', (d) => { if (out.length < 4000) out += d; });
+        res.on('data', (d) => { if (out.length < max) out += d; });
         res.on('end', () => {
           if (res.statusCode === 200) { try { resolve(JSON.parse(out)); } catch { resolve({}); } }
-          else reject(new Error(res.statusCode === 401 ? 'the server refused the token (check HQ_PHONE_TOKEN)' : 'server answered HTTP ' + res.statusCode));
+          else reject(Object.assign(new Error(res.statusCode === 401 ? 'the server refused the token (check HQ_PHONE_TOKEN)' : 'server answered HTTP ' + res.statusCode), { status: res.statusCode }));
         });
       });
-      req.on('timeout', () => req.destroy(new Error(`no answer within ${TIMEOUT_MS / 1000} s (PC or server off Tailscale?)`)));
+      req.on('timeout', () => req.destroy(new Error(`no answer within ${timeout / 1000} s (PC or server off Tailscale?)`)));
       req.on('error', reject);
+      onReq(req);
       req.end(buf);
     });
   }
@@ -107,14 +114,55 @@ function createPhone({ log, snapshot, config, allowLoopback = false }) {
     } finally { busy = false; }
   }
 
+  // ------------------------------------------------------------ what was pressed on the page
+  let polling = false, pollReq = null, wakeUp = null, fails = 0, pollNote = '', link = 'wait';
+  const setLink = (s) => { if (s !== link) { link = s; onLink(); } };
+  const note = (s) => { if (s !== pollNote) { pollNote = s; log('phone view:', s); } };
+  const pause = (ms) => new Promise((r) => { const t = setTimeout(r, ms); if (t.unref) t.unref(); wakeUp = () => { clearTimeout(t); r(); }; });
+  async function pollLoop() {
+    let results = [];
+    while (polling) {
+      try {
+        const cfg = await config();
+        if (!polling) break;
+        if (!cfg) { setLink('off'); results = []; await pause(TICK_MS); continue; }
+        // Ages count from the moment HQ asked: a reply that was on its way while the PC slept is old, whatever the server says
+        const askedAt = Date.now(), sent = results;
+        const r = await post(cfg.url, cfg.token, 'api/poll', JSON.stringify({ wait: link === 'ok' ? POLL_S : 0, results: sent }), { timeout: POLL_TIMEOUT_MS, max: 400_000, onReq: (q) => { pollReq = q; } });
+        pollReq = null; results = []; fails = 0;
+        const first = link !== 'ok'; setLink('ok'); // the first question is answered at once, so HQ knows it is connected
+        if (pollNote) note('buttons on the phone work again');
+        for (const a of Array.isArray(r.asks) ? r.asks.slice(0, 50) : []) {
+          if (!a || typeof a.id !== 'string') continue;
+          const age = () => Math.max(0, Number(a.age) || 0) + Math.max(0, Date.now() - askedAt);
+          results.push({ ...(await act(a, age)), id: a.id });
+        }
+        if (!first && !results.length && !sent.length && Date.now() - askedAt < 1000) await pause(1000); // a server that doesn't hold the question
+        // the page's data first, so it is there when the page hears "done"
+        if (results.length) await Promise.race([tick(false), pause(2000)]);
+      } catch (e) {
+        pollReq = null;
+        if (!polling) break;
+        if (e && e.status === 404) { note('the server does not know the phone\'s buttons yet (phone-view/ on the server is older than this Claude HQ)'); setLink('old'); await pause(OLD_SERVER_MS); continue; }
+        setLink('failed');
+        const ms = AGAIN_MS[Math.min(fails++, AGAIN_MS.length - 1)];
+        if (fails >= 3) note('buttons on the phone do not work right now: ' + reason(e));
+        await pause(ms);
+      }
+    }
+  }
+  // the PC woke up, or Tailscale may be back: ask again now
+  function wake() { fails = 0; if (pollReq) pollReq.destroy(new Error('asking again')); if (wakeUp) wakeUp(); }
+
   function start() {
     if (timer) return;
+    if (act && !polling) { polling = true; pollLoop(); }
     setTimeout(() => tick(true), 5000); // after the window is up
     timer = setInterval(() => tick(false), TICK_MS);
     if (timer.unref) timer.unref();
   }
-  function stop() { clearInterval(timer); timer = null; }
-  return { start, stop, tick };
+  function stop() { clearInterval(timer); timer = null; polling = false; wake(); }
+  return { start, stop, tick, wake, link: () => link };
 }
 
 module.exports = { createPhone, tailnetIp, destinationOk };

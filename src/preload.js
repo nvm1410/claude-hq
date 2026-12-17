@@ -74,6 +74,13 @@ contextBridge.exposeInMainWorld('hq', {
     let r; try { r = await fn(p); } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
     ipcRenderer.send('renderer:answer', id, r);
   }),
+  // a line added on the phone: main asks, the renderer puts it at the end of that note and answers
+  onNotesPhone: (fn) => ipcRenderer.on('notes:phone', async (_e, id, p) => {
+    let r; try { r = await fn(p); } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
+    ipcRenderer.send('renderer:answer', id, r);
+  }),
+  phonePair: (on) => ipcRenderer.invoke('phone:pair', on),
+  phoneRemove: (id) => ipcRenderer.invoke('phone:remove', id),
   // search: conversations and notes (src/search.js)
   search: (q, opts) => ipcRenderer.invoke('search:run', q, opts),
   searchPage: (key, i, dir) => ipcRenderer.invoke('search:page', key, i, dir),
