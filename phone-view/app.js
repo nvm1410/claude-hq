@@ -168,7 +168,7 @@ function drawTodo(snap, main) {
     b.append(el('i')); b.disabled = on || !canAct(); b.setAttribute('aria-label', (sure ? 'Tap again, done: ' : 'Done: ') + x.text);
     twice(b, k, () => act(key, 'tick', { item: x.id, rev: x.rev }, 'Done. The Team Lead is told.'));
     tx.append(el('div', 'head', x.text));
-    if (sure && !on) tx.append(el('div', 'say', 'Tap the circle again to tick it as done.'));
+    if (sure && !on) tx.append(el('div', 'say', 'Tap the box again to tick it as done.'));
     else if (say(key)) tx.append(say(key));
     tx.append(el('div', 'meta', [x.project, x.session, x.createdAt ? 'added ' + ago(since(x.createdAt)) : ''].filter(Boolean).join(' · ')));
     c.append(b, tx); return c;

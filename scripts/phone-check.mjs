@@ -154,9 +154,9 @@ async function main() {
   const addTodo = (s) => { s.todo.items.unshift({ ...s.todo.items[0], id: 'T9999', rev: 'x', text: 'A new item nobody has read yet' }); };
   let m = await movedTap(() => page.locator('.todo .tick').first(), addTodo);
   ok('a tap that lands on an item that slid under the finger ticks nothing', /A new item nobody/.test(m.under.card) && m.under.tag === 'button' && !sentSince(n0).length, [m.under, sentSince(n0)]);
-  ok('it only asks for a second tap there', /Tap the circle again/.test(await text()), await text()); await shot('todo-second-tap');
+  ok('it only asks for a second tap there', /Tap the box again/.test(await text()), await text()); await shot('todo-second-tap');
   await page.unroute('**/data.json'); await page.evaluate(() => poll());
-  ok('and that is forgotten when the item is gone', !/Tap the circle again/.test(await text()));
+  ok('and that is forgotten when the item is gone', !/Tap the box again/.test(await text()));
   let t0 = Date.now(); await twice(() => card('.todo', 'domain renewal').locator('.tick'));
   ok('it says "sent" at once', /Sent to your PC/.test(await card('.todo', 'domain renewal').innerText()));
   ok('done within 5 seconds, and gone from the list', !!await until(async () => /Recently finished/.test(await text()) && await page.locator('.todo', { hasText: 'domain renewal' }).count() === 0, 5000), await text());
