@@ -149,6 +149,19 @@ test('the roles: the old Assistant stays connected as a worker with open work; a
   } finally { remotes.stop(); }
 });
 
+test('when a worker is wanted: open work, or still in the middle of a turn; not after it is done and rests', () => {
+  const T = 10_000_000, r = (live, o = {}) => ({ proc: {}, live, rcWant: true, restAt: T, ...o }), done = card('done', T), late = T + 60_000;
+  for (const s of ['working', 'needs_input', 'blocked', 'idle']) assert.strictEqual(W.wants(r('waiting', { rcWant: false }), card(s), 0, late), true, s);
+  assert.strictEqual(W.wants(r('waiting'), done, 0, T + 500), true, 'a moment longer: a follow-up often comes right away');
+  assert.strictEqual(W.wants(r('waiting'), done, 0, late), false);
+  for (const l of ['working', 'starting', 'needs_approval']) {
+    assert.strictEqual(W.wants(r(l), done, 0, late), true, l + ': a finished card, but still busy: as it was');
+    assert.strictEqual(W.wants(r(l, { rcWant: false }), done, 0, late), false, l + ': and not connected for that either');
+    assert.strictEqual(W.wants(r(l, { quietRest: true }), done, 0, late), false, l + ' in name only, after an Esc');
+  }
+  assert.strictEqual(W.wants(r('waiting', { rcWant: false }), done, 1, late), true, 'a message on its way is new work');
+});
+
 test('when a message waits for the connection, and when not', () => {
   const r = { proc: {}, ready: true, live: 'waiting', queue: ['x'] }, on = { on: true, status: 'connecting', broken: false };
   assert.strictEqual(W.holdsMessage(r, { ...on, now: 1000 }), true);

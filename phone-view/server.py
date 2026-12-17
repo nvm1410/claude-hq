@@ -379,6 +379,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, '{"ok":true}')
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64  # several connections are held open now, and 5 waiting ones are soon full
+
+
 def tailscale_ip(wait_s=180):
     end = time.time() + wait_s
     while True:
@@ -400,7 +404,7 @@ def main():
     end = time.time() + 120
     while True:  # right after boot the address can exist a moment before it is usable
         try:
-            srv = ThreadingHTTPServer((addr, PORT), Handler)
+            srv = Server((addr, PORT), Handler)
             break
         except OSError as e:
             if time.time() > end:

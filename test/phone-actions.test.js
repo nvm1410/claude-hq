@@ -180,7 +180,7 @@ test('the to-do list is the drawer\'s, and never what a prompt says', () => {
 });
 
 test('notes for a paired phone: never an archived one, never one HQ could not read', () => {
-  const snap = { order: ['n2', 'n1', 'n3'], dir: 'C:/x', active: 'n1', notes: [{ id: 'n1', title: 'Ideas', text: 'abc' }, { id: 'n2', title: 'Inbox', text: '' }, { id: 'n3', title: 'Broken', readOnly: true, text: 'The file is C:/x' }, { id: 'n9', title: 'Old', archived: true, text: 'old secret' }] };
+  const snap = { order: ['n2', 'n1', 'n9', 'n3'], dir: 'C:/x', active: 'n1', notes: [{ id: 'n1', title: 'Ideas', text: 'abc' }, { id: 'n2', title: 'Inbox', text: '' }, { id: 'n3', title: 'Broken', readOnly: true, text: 'The file is C:/x' }, { id: 'n9', title: 'Old', archived: true, text: 'old secret' }] };
   assert.deepStrictEqual(notesList(snap).notes.map((n) => n.title), ['Inbox', 'Ideas', 'Broken']);
   assert.ok(!/secret|C:\//.test(JSON.stringify([notesList(snap), oneNote(snap, 'n9'), oneNote(snap, 'n3')])));
   assert.strictEqual(oneNote(snap, 'n9').ok, false); assert.strictEqual(oneNote(snap, 'n1').text, 'abc');
