@@ -305,12 +305,30 @@ test('server: the PC is off: refused at once. The PC goes to sleep with an ask o
   const k = id(); assert.strictEqual((await s.ask(k, TICK, c)).status, 200);
   assert.strictEqual((await s.answer(k, c)).json.state, 'expired');
   assert.deepStrictEqual((await s.poll({ wait: 0 })).json.asks, [], 'and the PC does not get it when it is back');
-  // a flood: 20 at a time, no more
+  // a flood: 6 at a time from one address, 20 from all together, no more
   await s.poll({ wait: 0 });
-  const many = await Promise.all(Array.from({ length: 25 }, () => s.ask(id(), TICK, c)));
-  assert.deepStrictEqual([200, 429].map((x) => many.filter((r) => r.status === x).length), [20, 5]);
+  const flood = async (from) => { const r = await Promise.all(Array.from({ length: 25 }, () => s.ask(id(), TICK, c, from))); return [200, 429].map((x) => r.filter((y) => y.status === x).length); };
+  assert.deepStrictEqual(await flood(), [6, 19]);
+  for (const [from, n] of [['127.0.0.2', 6], ['127.0.0.3', 6], ['127.0.0.4', 2]]) assert.deepStrictEqual(await flood(from), [n, 25 - n], from);
   await sleep(4200); assert.strictEqual((await s.ask(id(), TICK, c)).status, 503);
   assert.strictEqual(JSON.parse((await s.get('/data.json')).text).pc, false);
+});
+
+test('server: a stranger\'s flood does not stop the phone, and a busy phone never fills its own share', { skip: !PY, timeout: 60000 }, async (t) => {
+  const s = await startServer(t), c = { Cookie: 'hqphone=' + 'x'.repeat(43) };
+  // the PC's side: everything asked is answered at the next round
+  let results = []; const round = async () => { const r = await s.poll({ wait: 0, results }); results = r.json.asks.map((a) => ({ id: a.id, ok: true })); };
+  await round();
+  const stranger = async () => (await s.ask(id(), { do: 'junk' }, {}, '127.0.0.2')).status;
+  let got = 0; for (let i = 0; i < 60; i++) { for (let k = 0; k < 8; k++) if (await stranger() === 200) got++; await round(); await round(); }
+  assert.ok(got <= 166, got + ' kept for the stranger'); assert.strictEqual(await stranger(), 429);
+  // 120 presses in a row, three at a time, with the stranger still at it: more than anybody does in the 10 minutes an answer is kept
+  for (let i = 0; i < 40; i++) {
+    const three = [id(), id(), id()];
+    assert.deepStrictEqual(await Promise.all([...three.map((x) => s.ask(x, TICK, c).then((r) => r.status)), stranger()]), [200, 200, 200, 429], 'round ' + i);
+    await round(); await round();
+    assert.strictEqual((await s.answer(three[0], c)).json.state, 'done');
+  }
 });
 
 test('HQ: a reply that slept on the way is old, whatever age the server gives; a lost result is sent again', { skip: !PY, timeout: 60000 }, async (t) => {

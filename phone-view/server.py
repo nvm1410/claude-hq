@@ -68,7 +68,7 @@ COOKIE_AGE = 400 * 24 * 3600
 ID_RE = re.compile(r'^[0-9a-f]{32}$')
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{20,100}$')
 news = threading.Condition(lock)  # an ask came in, or an answer
-asks = {}               # id -> { at, state: sent / taken / done / expired, body, cookie, answer, doneAt } (monotonic times)
+asks = {}               # id -> { from, at, state: sent / taken / done / expired, body, cookie, answer, doneAt } (monotonic times)
 last_poll = None        # monotonic time Claude HQ last asked for work
 
 
@@ -253,9 +253,14 @@ class Handler(BaseHTTPRequestHandler):
             if i not in asks:  # the page sends it again when it got no reply: one id is one ask
                 if not pc_there(now):
                     return self.send(503, '{"error":"pc"}')
-                if len(asks) >= MAX_KEPT or sum(a['state'] in ('sent', 'taken') for a in asks.values()) >= MAX_WAITING:
+                # one address gets a third of the places, so a stranger's device can't block the manager's phone. One that
+                # was taken and never answered (Claude HQ was closed) holds a place only until it expires
+                who = self.client_address[0]
+                waiting = [a['from'] for a in asks.values() if a['state'] in ('sent', 'taken') and now - a['at'] <= EXPIRE_S]
+                kept = [a['from'] for a in asks.values()]
+                if any(len(x) >= most or x.count(who) >= most // 3 for x, most in ((waiting, MAX_WAITING), (kept, MAX_KEPT))):
                     return self.send(429, '{"error":"too many"}')
-                asks[i] = {'at': now, 'state': 'sent', 'body': q, 'cookie': self.cookie()}
+                asks[i] = {'from': who, 'at': now, 'state': 'sent', 'body': q, 'cookie': self.cookie()}
                 news.notify_all()
             state = asks[i]['state']
         return self.send(200, json.dumps({'state': state}))

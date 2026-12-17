@@ -530,8 +530,8 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
   still being typed; you have not typed into it for 8 s), and reads every step on its own copy of the
   lead's screen first. Enter is pressed only when the screen shows exactly `/remote-control` alone in the input box
   with Claude's hint for it, or the Remote Control panel with *Disconnect this session* selected. A permission or any
-  other prompt replaces the input box, so it is never answered. If you left unsent text in the lead's input box, HQ
-  removes only what it typed (your text stays) and waits. Your own keystrokes into the lead during those 1-2 seconds
+  other prompt replaces the input box, so it is never answered. While the lead's input box holds text you have
+  not sent, HQ types nothing there and waits until you send or remove it. Your own keystrokes into the lead during those 1-2 seconds
   are held and passed on right after.
 - **Limits**: a connection dropped by the network while the lead runs is not detected (Claude Code normally
   reconnects by itself). Remote Control needs a claude.ai subscription login; without it (or with a setting or

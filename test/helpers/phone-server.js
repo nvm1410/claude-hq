@@ -31,8 +31,9 @@ async function startServer(t, limits = null, view = VIEW, env = {}) {
     srv.stderr.on('data', (d) => { errors.push(String(d)); if (/listening on/.test(errors.join(''))) { clearTimeout(timer); resolve(); } });
   });
   const own = `http://127.0.0.1:${port}`;
-  const request = (method, p, body, headers = {}) => new Promise((resolve, reject) => {
-    const q = http.request({ host: '127.0.0.1', port, path: p, method, headers: { ...headers, ...(body != null ? { 'Content-Length': Buffer.byteLength(body) } : {}) } }, (res) => {
+  // from: another address of this PC (127.0.0.2), as another device would have
+  const request = (method, p, body, headers = {}, from = undefined) => new Promise((resolve, reject) => {
+    const q = http.request({ host: '127.0.0.1', localAddress: from, port, path: p, method, headers: { ...headers, ...(body != null ? { 'Content-Length': Buffer.byteLength(body) } : {}) } }, (res) => {
       let text = ''; res.setEncoding('utf8'); res.on('data', (d) => { text += d; });
       res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, text, json, headers: res.headers, cookie: (res.headers['set-cookie'] || [])[0] || '' }); });
     });
@@ -41,7 +42,7 @@ async function startServer(t, limits = null, view = VIEW, env = {}) {
   const J = { 'Content-Type': 'application/json' }, page = { ...J, Origin: own };
   const s = { dir, port, token, own, errors,
     get: (p, h) => request('GET', p, null, h), post: (p, b, h) => request('POST', p, b, h),
-    ask: (id, a, h) => request('POST', '/api/ask', JSON.stringify({ id, ...a }), { ...page, ...h }),
+    ask: (id, a, h, from) => request('POST', '/api/ask', JSON.stringify({ id, ...a }), { ...page, ...h }, from),
     // held open by the server: asked again until there is an answer
     answer: async (id, h) => { for (let i = 0; ; i++) { const r = await request('POST', '/api/answer', JSON.stringify({ id }), { ...page, ...h }); if (i > 3 || r.status !== 200 || ['done', 'expired'].includes(r.json.state)) return r; } },
     poll: (b) => request('POST', '/api/poll', JSON.stringify(b), { ...J, Authorization: 'Bearer ' + token }),

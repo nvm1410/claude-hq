@@ -13,7 +13,7 @@
 // Safety: keys go into the lead only when it is idle (live 'waiting', started, no message waiting to be typed,
 // the manager has not typed into it for a few seconds). Enter is pressed only after the screen shows exactly what
 // is expected: the typed command alone in the input box with Claude's hint for it, or the Remote Control panel with
-// "Disconnect this session" selected. Anything else: the typed text is erased (the manager's draft stays as it was)
+// "Disconnect this session" selected. Nothing is typed while the box holds a draft of the manager's. Else HQ's text is erased
 // or the panel is closed with Esc. The manager's own keystrokes to the lead are held during those few seconds.
 //
 // The copy of the screen runs some milliseconds behind Claude, so a prompt could come up between HQ's look and its key.
@@ -31,6 +31,7 @@
 // is wanted connected, src/remotes.js has the controllers.
 
 const gate = require('./step-gate');
+const { inputText: typedText } = require('./screen'); // all rows of the box, without Claude's grey example text
 
 const CMD = '/remote-control';
 const FLAG_WAIT_MS = 45_000;      // after a start with the flag: how long "is active" gets before HQ checks itself
@@ -103,6 +104,9 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     }
     return null;
   }
+  // what is really typed in the box: '' when it is empty, null when there is no box
+  const boxText = () => { const t = runTab || getTab(), s = t && R(t.id).screen; return s ? typedText(s.snap()) : null; };
+  const emptyBox = () => boxText() === '' && inputText() !== null; // empty lines in it count as text
   // Claude's hint for the typed command: "❯ /remote-control      Disconnect Remote Control" (connected) or
   // "… Control this session from your phone or claude.ai/code" (not connected)
   function hint() {
@@ -211,7 +215,8 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? `${who} is waiting for an approval` : `${who} is busy`;
     if ((r.queue && r.queue.length && !(connectFirst && P().on)) || Date.now() < (r.typingUntil || 0)) return `a message is waiting to be typed into ${who}`;
     if (Date.now() - (r.lastManagerInput || 0) < QUIET_MS) return `you are typing in ${who}'s tab`;
-    if (inputText() === null) return `${who}'s input box is not showing (a menu or prompt is open)`;
+    if (boxText()) return `there is unsent text in ${who}'s input box`;
+    if (!emptyBox()) return `${who}'s input box is not showing (a menu or prompt is open)`;
     return '';
   }
   function tryFailed(why) {
@@ -272,10 +277,10 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     if (left.proc !== proc || !r.screen) { r.rcLeft = null; return; }
     const steady = screenIdle();
     if (!r.ready || (r.live === 'needs_approval' && !steady) || Date.now() - (r.lastHookAt || 0) < HOOK_MS || gate.mayAsk(r) || Date.now() - (r.lastManagerInput || 0) < QUIET_MS) { left.seen = false; return; }
-    const there = () => (left.what === 'panel' ? !!panel() : (inputText() || '').endsWith(CMD));
+    const there = () => (left.what === 'panel' ? !!panel() : boxText() === CMD);
     if (!there()) {
       left.seen = false;
-      if (inputText() !== null && Date.now() - left.at > 30_000) gone('what HQ had typed is not in the input box any more');
+      if (boxText() !== null && Date.now() - left.at > 30_000) gone('what HQ had typed is not in the input box any more');
       return;
     }
     if (!left.seen) { left.seen = true; return; }
@@ -311,13 +316,13 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
     };
     let outcome = null; // null = nothing typed is left behind
     try {
-      if (!await key(CMD, () => inputText() !== null)) { outcome = MOVED; return; }
+      if (!await key(CMD, emptyBox)) { outcome = MOVED; return; }
       const noCmd = () => screenRows().some((l) => /No commands match "\/remote-control"/.test(l));
       const h = await waitFor(() => (inputText() === CMD ? hint() || (noCmd() && 'none') : null), 2500, moved);
       const typed = inputText();
       if (moved()) { await takeBack(); outcome = MOVED; return; }
       if (!h || h === 'none' || typed !== CMD) {
-        await takeBack(); // exactly what HQ typed: a draft the manager left in the box stays as it was
+        await takeBack(); // exactly what HQ typed: the box was empty, and the manager's keys are held
         outcome = typed && typed !== CMD && typed.endsWith(CMD) ? { wait: `${who}'s input box has unsent text` }
           : h === 'none' && kind === 'disable' ? { off: true } // no Remote Control here: nothing to disconnect
           : h === 'none' ? { fail: `Remote Control is not available in ${who}'s Claude Code (it needs a claude.ai subscription login, and no setting or variable that turns it off)` }

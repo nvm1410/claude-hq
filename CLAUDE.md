@@ -242,6 +242,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 
 ## Rules from past work
 
+- Code that types into or erases from a session's input box is tested on a real hidden Claude with an unsent draft whose
+  cursor is in the middle, and with one that wraps onto a second row.
 - To get data that Claude Code shows in a slash command (usage, context, cost):
   - search the installed claude.exe for its SDK control requests;
   - send one to a short-lived `claude -p` over stream-json;

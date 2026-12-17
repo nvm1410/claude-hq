@@ -115,6 +115,50 @@ test('text the manager added behind what HQ left is theirs: not a key', async ()
   } finally { w.stop(); }
 });
 
+test('text the manager put in front of it is theirs too', async () => {
+  const w = worker('connect', 0);
+  try {
+    w.f.before('hint', () => { w.f.prompt('x.txt'); permission(w.r); });
+    await until(() => w.r.rcLeft, 'left there');
+    w.f.answer(); w.f.draft('my own words /remote-control', 13); w.r.live = 'waiting'; w.f.keys = '';
+    w.r.lastHookAt = 0; w.r.rcLeft.at -= 60_000;
+    await until(() => !w.r.rcLeft, 'given up');
+    await sleep(1500);
+    assert.strictEqual(w.f.box(), 'my own words /remote-control'); assert.strictEqual(w.f.keys, '');
+  } finally { w.stop(); }
+});
+
+const LONG = 'Please look at the login page again, the button is too small on a phone and the text under it ends in the middle of a word.';
+for (const [what, text, at] of [['the cursor in the middle', 'Please look at the login page again', 12], ['the command would wrap onto a second row', LONG.slice(0, 90), 90], ['two rows, the cursor in the first', LONG, 30], ['two rows, the cursor at the end', LONG, LONG.length], ['one letter', 'x', 1]]) {
+  test(`an unsent draft (${what}): not a key, connecting or disconnecting; once it is gone HQ goes on`, async () => {
+    for (const kind of ['connect', 'disconnect']) {
+      const t = tab('a1', 'worker', 'Bakery'), x = setup([t], {}, { a1: kind === 'connect' ? working : done }), r = x.R('a1');
+      if (kind === 'disconnect') t.rcUp = true;
+      const f = fakeClaude(r, { connected: kind === 'disconnect', delay: 15 }); f.draft(text, at);
+      r.restAt = 1; x.remotes.sync();
+      const c = x.remotes.worker('a1'); if (kind === 'connect') c.again();
+      c.start();
+      try {
+        await sleep(2500); // two or more looks
+        assert.strictEqual(f.keys, '', kind); assert.strictEqual(f.box(), text); assert.match(c.snapshot().detail, /unsent text/);
+        f.draft('');
+        await until(() => f.connected === (kind === 'connect'), kind + ' once the box is empty');
+        assert.deepStrictEqual(f.sent, []);
+      } finally { c.stop(); }
+    }
+  });
+}
+
+test('a draft that comes between HQ\'s look and its first key: not a key', async () => {
+  const w = worker('connect', 0);
+  try {
+    const term = w.r.screen.term, write = term.write; let once = true;
+    term.write = (d, cb) => { if (d === '' && cb && w.r.rcTyping && once) { once = false; w.f.draft('wait, first this', 5); } return write(d, cb); };
+    await until(() => !once, 'HQ was about to type'); await sleep(500);
+    assert.strictEqual(w.f.keys, ''); assert.strictEqual(w.f.box(), 'wait, first this');
+  } finally { w.stop(); }
+});
+
 test('which steps may still ask: until their result, the end of the turn or of the agent, or two minutes', () => {
   const r = {}, T = 1_000_000, h = (e, id, agent) => gate.hook(r, { hook_event_name: e, tool_use_id: id, agent_id: agent }, T);
   assert.strictEqual(gate.mayAsk(r, T), false);
