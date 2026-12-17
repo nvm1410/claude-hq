@@ -192,6 +192,8 @@ for (const a of document.querySelectorAll('#actbar .act')) {
 $('#appMenu').onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.right + 2, r.top, [
+    ['Phone…', () => window.openPhone()],
+    null,
     ['Hide to the tray (everything keeps running)', () => hq.hideApp()],
     ['Quit Claude HQ', () => hq.quitApp()],
   ]);
@@ -759,6 +761,7 @@ function render() {
   if (window.Notes) Notes.refresh();
   if (window.Search) Search.refresh(); // its read-only conversation closes when another tab comes to the front (search.js)
   if (window.renderTodo) window.renderTodo(); // the To do button and the drawer (todo.js)
+  if (window.renderPhone) window.renderPhone(); // the Phone window, while it is open (phone.js)
   renderSection(); // Playbook / Running, if on screen
   let empty = $('#terms .empty');
   if (!S.tabs.length) { if (!empty) { empty = h('div', 'empty', 'No sessions. Pick a folder on the left and press "New session".'); $('#terms').append(empty); } }
@@ -789,12 +792,13 @@ function updateInfo() {
   $('#termInfo').textContent = t ? `${t.cwd}   ·   session ${t.sessionId}   ·   Shift+Enter newline · drag files in to insert paths · Ctrl+click paths/links` : '';
 }
 
-// the Remote switches (top row): Remote Control on the Team Lead and on the Assistant (only while a tab has that role),
-// each on its own. Main keeps them on across restarts and connects again every time that session starts; the state and
+// the Remote switches (top row): Remote Control on the Team Lead, on the Assistant (only while a tab has that role) and
+// on the workers with open work (one switch for all of them, src/worker-remote.js), each on its own. Main keeps them on across restarts and connects again every time that session starts; the state and
 // its details are in the tooltip.
 const RC = [
-  { id: 'rcSwitch', which: 'lead', key: 'remote', who: 'the Team Lead' },
-  { id: 'rcAssistant', which: 'assistant', key: 'remoteAssistant', who: 'the Assistant' },
+  { id: 'rcSwitch', which: 'lead', key: 'remote', who: 'the Team Lead', names: ['Lead', '★'] },
+  { id: 'rcAssistant', which: 'assistant', key: 'remoteAssistant', who: 'the Assistant', names: ['Assistant', '◆'] },
+  { id: 'rcWorkers', which: 'workers', key: 'remoteWorkers', who: 'the workers', names: ['Workers', 'W'] },
 ];
 const rcText = (st, who) => ({
   off: `Remote Control on ${who}: off\nClick to keep ${who} reachable from the Claude app (Code tab) and claude.ai/code while Claude HQ is open.`,
@@ -803,9 +807,12 @@ const rcText = (st, who) => ({
   disconnecting: `Remote Control on ${who}: turning off…`,
   failed: `Remote Control on ${who}: failed`,
 })[st];
+// the workers' switch: what it does stands in its tooltip in every state
+const rcWorkersText = (st) => ({ off: 'Remote Control on the workers: off', connecting: 'Remote Control on the workers: on, connecting…', active: 'Remote Control on the workers: on',
+  disconnecting: 'Remote Control on the workers: turning off…', failed: 'Remote Control on the workers: failed' })[st] + (st === 'off' ? '\nClick to turn it on.' : '') +
+  '\nA worker shows in the Claude app (Code tab) while it has open work, so you can answer its permission prompts from your phone. It leaves the list when it is done.' + (st === 'active' ? '\nClick twice to turn off.' : '');
 function renderRemote() {
   const asst = S.tabs.some((t) => t.role === 'assistant');
-  $('#rcs .cap').classList.toggle('hidden', !asst);
   $('#rcAssistant').classList.toggle('hidden', !asst);
   for (const x of RC) {
     const b = $('#' + x.id), rc = S[x.key] || { on: false, status: 'off' };
@@ -814,12 +821,12 @@ function renderRemote() {
     b.classList.toggle('on', !!rc.on);
     b.setAttribute('aria-pressed', rc.on ? 'true' : 'false');
     const at = rc.since ? new Date(rc.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    b.title = rcText(st, x.who) + (st === 'active' && at ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick twice to turn off.' : '');
+    b.title = (x.which === 'workers' ? rcWorkersText(st) : rcText(st, x.who)) + (st === 'active' && at && x.which !== 'workers' ? `\nActive since ${at}.` : '') + (rc.detail ? '\n' + rc.detail : '') + (st === 'failed' || st === 'connecting' ? '\nClick twice to turn off.' : '');
     // after a first press while on, main waits 4 s for a second one before it turns Remote Control off
     const armed = !!(rc.on && rc.armed);
     b.classList.toggle('arm', armed);
-    // two switches have a short name too, ★ and ◆ as on their tabs, for a narrow window (topbar.js)
-    const names = armed ? ['Click again to turn off', 'Click again'] : x.which === 'assistant' ? ['Assistant', '◆'] : asst ? ['Lead', '★'] : ['Remote', 'Remote'];
+    // each has a short name too for a narrow window (topbar.js): ★ and ◆ as on their tabs, W for the workers
+    const names = armed ? ['Click again to turn off', 'Click again'] : x.names;
     b.querySelector('.lw').textContent = names[0]; b.querySelector('.ls').textContent = names[1];
     if (armed) b.title = 'Click again within 4 s to turn Remote Control off.\n' + b.title;
     b.setAttribute('aria-label', `Remote Control on ${x.who}` + (armed ? ': click again to turn off' : ''));

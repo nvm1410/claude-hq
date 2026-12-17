@@ -19,12 +19,15 @@ const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
+const stepGate = require('./step-gate');
+const { createPhoneActions } = require('./phone-actions');
+const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
 const { endTrees } = require('./tree-end');
 const idleNote = require('./idle-note');
 const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
 const skipped = require('./skipped');
-const { waitingPrompt, promptLine } = require('./prompt-watch');
+const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -183,7 +186,7 @@ function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300);
 // ---------------------------------------------------------------- runtime (not persisted)
 const rt = new Map(); // tabId -> { proc, buf, live, queue[], ready, startedAt }
 function R(tabId) {
-  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false });
+  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId) });
   return rt.get(tabId);
 }
 const BUF_MAX = 400_000;
@@ -221,6 +224,8 @@ function publicState() {
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
+    remoteWorkers: { ...remotes.workers.snapshot(), armed: rcSwitchW.isArmed() },
+    phone: { ...phoneActions.snapshot(), link: phone.link() }, // paired phones and the code shown while pairing (renderer/phone.js)
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
@@ -229,14 +234,15 @@ function publicState() {
 const cardView = (id, c = state.board[id]) => skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0));
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
-// Never keys or key names, notes, transcripts, terminal output, hq.log, task texts, session ids or file paths
-// beyond a folder's name.
+// Never added here: keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task
+// texts, session ids, a folder's path beyond its name. But cards, to-dos, lessons and Running entries go as somebody wrote
+// them, and such a text can name a file, an address or a key.
 const folderName = (p) => (p ? path.basename(String(p).replace(/[\\/]+$/, '')) || String(p) : '');
 function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
-    live: R(t.id).live, closed: false, ...card(cardView(t.id) || {}) }));
+    live: R(t.id).live, app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
     const c = card(x.card || {});
@@ -245,13 +251,47 @@ function phoneSnapshot() {
   }
   const pieces = running.snapshot().map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, short: p.short || '',
     where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
-  const waiting = lessons.snapshot().filter((l) => l.status === 'proposed').map((l) => ({ id: l.id, title: l.title || '', text: l.text || '',
-    why: l.why || '', scope: l.scope, folder: folderName(l.folder), from: l.from || '', createdAt: l.createdAt || null,
-    flagged: !!l.flagged, flagNote: l.flagNote || '' }));
-  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting };
+  const waiting = phoneData.lessonsPart(lessons.snapshot(), folderName);
+  const todo = phoneData.todoPart({ tabs: state.tabs, card: cardView, prompts: new Map([...devPrompts, ...prompting]), items: todos.snapshot(), recent: todos.recent(), inApp: (t) => remotes.isActive(t) });
+  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting, todo, usage: phoneData.usagePart(devUsage || usageState) };
 }
+// What the phone may do (src/phone-actions.js has the list and every check): each runs the function behind the same
+// button on the PC, and is recorded as the manager's, made on the phone.
+const CHANGED = 'It changed since your phone showed it. Look at it again.';
+const phoneActions = createPhoneActions({
+  dataDir: DATA, log, onChange: () => push(),
+  run: {
+    notes: () => phoneData.notesList(notes.snapshot()),
+    note: (id) => phoneData.oneNote(notes.snapshot(), id),
+    tick: (id, rev) => {
+      const x = todos.byId(id);
+      if (!x || x.doneAt) return { ok: false, error: 'That item is not on the list any more.' };
+      if (phoneData.todoRev(x) !== rev) return { ok: false, error: CHANGED };
+      return todoDo('tick', x.id, true, '', 'phone');
+    },
+    lesson: (id, rev, decision) => {
+      const l = lessons.snapshot().find((x) => x.id === id);
+      if (!l || l.status !== 'proposed') return { ok: false, error: 'That lesson is decided already.' };
+      if (phoneData.lessonRev(l) !== rev) return { ok: false, error: CHANGED };
+      return decideLesson(l.id, decision === 'approve' ? 'approved' : 'rejected', 'phone');
+    },
+    addline: async (id, line) => {
+      const live = phoneData.oneNote(notes.snapshot(), id);
+      if (!live.ok) return live;
+      // the page in the window has the newest text of every note, also the letters typed this second: it adds the line
+      const r = await askRenderer('notes:phone', { id, line, until: Date.now() + 5000 }, 8000);
+      if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'The note could not be changed.' };
+      const now = notes.snapshot().notes.find((n) => n.id === id);
+      return now && now.text.split('\n').includes(line) ? { ok: true } : { ok: false, error: 'The line did not arrive in the note. Look at it on the PC.' };
+    },
+  },
+});
+ipcMain.handle('phone:pair', (_e, on) => { try { on ? phoneActions.startPairing() : phoneActions.stopPairing(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('phone:remove', (_e, id) => { try { return { ok: phoneActions.removePhone(String(id)) }; } catch (e) { return { ok: false, error: e.message }; } });
 const phone = createPhone({
   log,
+  act: (a, age) => phoneActions.handle(a, age),
+  onLink: () => push(),
   allowLoopback: DEV, // a dev instance may test against a server on this PC; the real app sends to the tailnet only
   snapshot: phoneSnapshot,
   config: async () => {
@@ -262,11 +302,12 @@ const phone = createPhone({
     return url && token ? { url: url.trim(), token: token.trim() } : null;
   },
 });
-// the top row's "Remote" switches: Claude Code's Remote Control on the Team Lead and on the Assistant, each its own
-// (src/remotes.js, src/remote.js)
+// the top row's "Remote" switches: Claude Code's Remote Control on the Team Lead, on the Assistant and on the workers
+// with open work (src/remotes.js, src/remote.js, src/worker-remote.js)
 const remotes = createRemotes({
   log, R, dev: DEV, save: () => save(), changed: () => changed(), push: () => push(),
   getState: () => state, startPty: (t) => startPty(t), flush: (t) => flushQueue(t),
+  card: (t) => state.board[t.id], pending: (t) => pending(R(t.id)).length,
 });
 // presses on those switches: OFF needs a confirming second press, every press is logged with its source (src/remote-switch.js)
 const switchFor = (remote, o) => createSwitch({
@@ -277,7 +318,9 @@ const switchFor = (remote, o) => createSwitch({
   lockedNow: () => { try { return powerMonitor.getSystemIdleState(1) === 'locked'; } catch { return false; } },
   idleNow: () => powerMonitor.getSystemIdleTime(),
 });
-const rcSwitch = switchFor(remotes.lead), rcSwitchA = switchFor(remotes.assistant, { name: 'remote switch (Assistant)', main: false });
+const rcSwitch = switchFor(remotes.lead), rcSwitchA = switchFor(remotes.assistant, { name: 'remote switch (Assistant)', main: false }),
+  rcSwitchW = switchFor(remotes.workers, { name: 'remote switch (workers)', main: false });
+const rcSwitches = { lead: rcSwitch, assistant: rcSwitchA, workers: rcSwitchW };
 
 let pushTimer = null;
 function push() {
@@ -480,6 +523,7 @@ function writeSessionFiles(tab) {
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: `curl.exe -s -m 3 -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:${port}/hook/${tab.id}`, timeout: 5 }] }],
       UserPromptSubmit: hook(), PostToolUse: hook(),
+      PreToolUse: hook(), PostToolUseFailure: hook(), SubagentStop: hook(), // may a prompt come up now? (src/step-gate.js)
       PostToolBatch: hook(), // between two steps: HQ's answer may carry a message of the Team Lead (src/step-delivery.js)
       PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
     },
@@ -513,7 +557,7 @@ function startPty(tab, cols, rows) {
   r.freshStart = false;
   const args = [...CLAUDE.pre];
   args.push(...roles.sessionArgs(tab, hasTranscript));
-  args.push(...remotes.args(tab)); // the Team Lead or the Assistant with its Remote switch on: `--remote-control <name>` (name always given)
+  args.push(...remotes.args(tab)); // its Remote switch is on (a worker: and it has open work): `--remote-control <name>` (name always given)
   const run = runConfig(tab); // the same choice at every start, so a resume keeps it
   if (run.model) args.push('--model', run.model);
   if (run.effort) args.push('--effort', run.effort);
@@ -548,8 +592,9 @@ function startPty(tab, cols, rows) {
     return;
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
+  if (TRACE) { const w = proc.write.bind(proc); proc.write = (d) => { trace(tab, { in: d }); w(d); }; }
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
-  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r);
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r); stepGate.started(r);
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
@@ -558,6 +603,7 @@ function startPty(tab, cols, rows) {
   proc.onData(d => {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
     r.lastOut = Date.now();
+    if (TRACE) trace(tab, { out: d });
     if (!r.ready && r.startOut.length < 8000) r.startOut += d; // what Claude printed before its prompt came up
     if (r.screen) r.screen.write(d);
     colourCheck(tab, d);
@@ -739,7 +785,8 @@ setInterval(async () => {
       delivery.settleHanded(t);
       waitingHint(t);
       if (t.held || pending(r).length) delivery.ask(t, 'tick', t.held ? await idleInFact(r) : false);
-      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: await idleInFact(r), run: runTag(t) });
+      r.quietRest = await idleInFact(r); // also for src/worker-remote.js
+      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
       if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
@@ -775,7 +822,7 @@ function tellLead(msg) {
 const TICK_TELL_MS = 7000;
 let tickTimer = null;
 const skipInfo = (t) => ({ name: t.name, lead: t.role === 'lead', text: t.skipped.text });
-function todoDo(what, id, on, text) {
+function todoDo(what, id, on, text, via = '') {
   try {
     if (what === 'skip') {
       const t = tabById(id); if (!t) throw new Error('That session is closed.');
@@ -788,12 +835,12 @@ function todoDo(what, id, on, text) {
       }
       changed();
     } else if (on) {
-      if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false })).already) return { ok: true };
+      if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false, via })).already) return { ok: true };
     } else {
       const x = todos.byId(id), was = x && { ...x };
       if (todos.reopen(id)) tellLead(reopenedNote(was));
     }
-    log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager');
+    log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager' + (via ? ', on the ' + via : ''));
   } catch (e) { log('todo:', e.message); push(); return { error: e.message }; }
   clearTimeout(tickTimer); tickTimer = setTimeout(tellTicks, TICK_TELL_MS);
   push();
@@ -825,11 +872,12 @@ async function lookForPrompts() {
     for (const id of [...prompting.keys()]) if (!tabById(id)) { prompting.delete(id); news = true; }
     for (const t of state.tabs.slice()) {
       const r = rt.get(t.id), was = prompting.get(t.id);
-      let p = null;
+      let p = null, snap = null;
       if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
         await r.screen.settle();
-        if (r.screen) p = waitingPrompt(r, r.screen.snap());
+        if (r.screen) { snap = r.screen.snap(); p = waitingPrompt(r, snap); }
       }
+      if (answeredElsewhere(r, snap)) { log('prompt:', t.name, 'was answered elsewhere (the input box is back)'); r.approvalAnswered = false; setLive(t, 'working'); }
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
@@ -932,6 +980,7 @@ function closeTab(tabId, by = 'manager') {
   disposeScreen(tabId);
   rt.delete(tabId);
   state.tabs = state.tabs.filter(t => t.id !== tabId);
+  remotes.sync();
   delete state.board[tabId];
   if (state.activeTabId === tabId) state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
   if (closing && closing.role !== 'lead' && !(state.closedWorkers || []).some(c => c.tab.id === tabId)) rememberPast(state, closing); // still found by the search
@@ -1651,9 +1700,15 @@ async function handleRpc(tab, msg) {
 }
 
 // ---------------------------------------------------------------- hooks
+// HQ_DEV_TRACE=1 (dev only): every key HQ types, everything Claude prints and every hook with its time, in trace.jsonl:
+// what comes first when a prompt appears? (CLAUDE.md, "Remote Control on the workers")
+const TRACE = DEV && process.env.HQ_DEV_TRACE === '1';
+function trace(tab, o) { try { fs.appendFileSync(path.join(DATA, 'trace.jsonl'), JSON.stringify({ t: Date.now(), tab: tab.name, ...o }) + '\n'); } catch {} }
 function onHook(tab, ev) {
-  log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
+  if (TRACE) trace(tab, { hook: ev.hook_event_name, agent: ev.agent_id, tool: ev.tool_name, kind: ev.notification_type, prompt: ev.prompt && String(ev.prompt).slice(0, 160) });
   const r = R(tab.id);
+  stepGate.hook(r, ev);
+  if (!/^(PreToolUse|SubagentStop)$/.test(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
@@ -1688,6 +1743,9 @@ function onHook(tab, ev) {
     case 'UserPromptSubmit': case 'PostToolUse':
       setLive(tab, 'working');
       if (ev.hook_event_name === 'PostToolUse') updateContext(tab); // at most every 20 s
+      break;
+    case 'PreToolUse': // the answer waits while HQ types there (below). An agent's step does not mean the session works
+      if (r.live === 'waiting' && !ev.agent_id) setLive(tab, 'working');
       break;
     case 'PermissionRequest':
       setLive(tab, 'needs_approval'); break;
@@ -1726,7 +1784,11 @@ const server = http.createServer(async (req, res) => {
     if (m[1] === 'hook') {
       const body = await readBody(req);
       let out = null;
-      try { out = onHook(tab, JSON.parse(body)); } catch (e) { log('hook: failed', tab.name, e.message); }
+      try {
+        const ev = JSON.parse(body);
+        out = onHook(tab, ev);
+        if (ev && ev.hook_event_name === 'PreToolUse') await stepGate.wait(R(tab.id)); // no prompt comes up before HQ's last key
+      } catch (e) { log('hook: failed', tab.name, e.message); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(out || {})); // only PostToolBatch gets an answer, and never a decision
     }
@@ -1792,7 +1854,7 @@ ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (r.proc && (r.cols !== cols || r.rows !== rows)) { try { r.proc.resize(cols, rows); } catch {} if (r.screen) r.screen.resize(cols, rows); }
   r.cols = cols; r.rows = rows;
 });
-ipcMain.on('remote:press', (_e, which, info) => (which === 'assistant' ? rcSwitchA : rcSwitch).press(info && typeof info === 'object' ? info : {}));
+ipcMain.on('remote:press', (_e, which, info) => (Object.hasOwn(rcSwitches, which) ? rcSwitches[which] : rcSwitch).press(info && typeof info === 'object' ? info : {}));
 ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   const t = newTab({ cwd: cwd || state.selected || state.roots[0], name: opts.name });
   state.activeTabId = t.id; changed();
@@ -2078,15 +2140,17 @@ ipcMain.handle('lessons:checkedAll', () => {
   catch (e) { notSaved(e); return 0; }
 });
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
-ipcMain.handle('lessons:status', (_e, id, status) => {
+// the manager's decision, with the Playbook's buttons or on the phone (via)
+function decideLesson(id, status, via = '') {
   try {
-    const l = lessons.setStatus(id, status, 'manager');
+    const l = lessons.setStatus(id, status, 'manager', '', via);
     changed();
-    if (l) log('lesson decided', l.id, status, 'by manager');
+    if (l) log('lesson decided', l.id, status, 'by manager' + (via ? ', on the ' + via : ''));
     maybeCompact();
     return { ok: !!l, error: l ? '' : 'That lesson is gone.' };
   } catch (e) { return { ok: false, error: e.message }; }
-});
+}
+ipcMain.handle('lessons:status', (_e, id, status) => decideLesson(id, status));
 ipcMain.handle('lessons:promote', (_e, id) => {
   try { const f = lessons.promote(id, promoteFile()); changed(); log('lesson promoted', id, f); return { ok: true, file: f }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -2337,9 +2401,9 @@ function devControl() {
       fs.writeFileSync(path.join(DATA, 'tool-out.txt'), String(out));
     }
     if (c.type === 'reopen') { const x = (state.closedWorkers || []).find(w => w.tab.name === c.name || w.tab.id === c.name); if (x) reopenWorker(x.tab.id); }
-    // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the two Remote switches (default: the lead's)
-    if (c.type === 'rcscreen') { const x = c.who === 'assistant' ? remotes.assistant : remotes.lead; fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), former: remotes.formerCount(), screen: x.debugScreen() }, null, 1)); }
-    if (c.type === 'power' && c.name) for (const s of [rcSwitch, rcSwitchA]) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
+    // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the Remote switches (default: the lead's); a worker: "tab"
+    if (c.type === 'rcscreen') { const t = c.tab && findTab(c.tab), x = (t && remotes.worker(t.id)) || (c.who === 'assistant' ? remotes.assistant : remotes.lead); fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), workers: remotes.workers.snapshot(), rcUp: !!(t && t.rcUp), live: t && R(t.id).live, screen: x.debugScreen() }, null, 1)); }
+    if (c.type === 'power' && c.name) for (const s of Object.values(rcSwitches)) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
     // {"type":"search","q":"text"}: what the search answers, with timings; {"stats":true}: what it holds; {"stop":true}
     if (c.type === 'search') {
       const t0 = performance.now(), r = c.stop ? search.stop() : await searchAnswer(c.stats ? search.stats() : search.run(c.q, c));
@@ -2411,9 +2475,9 @@ function devControl() {
 // a tick that comes far too late means HQ was frozen).
 function watchPower() {
   for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
-    powerMonitor.on(ev, () => { rcSwitch.power(ev); rcSwitchA.power(ev); });
+    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); if (ev === 'resume') phone.wake(); });
   }
-  const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); rcSwitch.sample(s); rcSwitchA.sample(s); } catch {} }, 1000);
+  const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); for (const x of Object.values(rcSwitches)) x.sample(s); } catch {} }, 1000);
   if (t.unref) t.unref();
 }
 

@@ -251,12 +251,13 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   // manager can see the lead's decisions. 'rejected' and 'retired' delete the lesson; approving a merge deletes the
   // lessons it replaces, and throws (nothing changes) if they are gone, not approved, or of another scope or folder.
   // Returns the lesson (also a deleted one), or null for an unknown id or status.
-  function setStatus(id, status, by = 'manager', note = '') {
+  // via: 'phone' when the manager decided it there (src/phone-actions.js)
+  function setStatus(id, status, by = 'manager', note = '', via = '') {
     writable();
     const l = byId(id); if (!l || !(STATUSES.includes(status) || DELETES.includes(status))) return null;
     note = String(note || '').trim().slice(0, 600);
     if (DELETES.includes(status)) {
-      remove(l, `${status} by ${by}${note ? ': ' + note : ''}`);
+      remove(l, `${status} by ${by}${via ? ', on the ' + via : ''}${note ? ': ' + note : ''}`);
       save(); return Object.assign(l, { status, decidedBy: by, decidedAt: Date.now(), decisionNote: note });
     }
     const merge = status === 'approved' && l.status !== 'approved' && (l.replaces || []).length > 0;
@@ -265,6 +266,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     l.status = status; l.decidedAt = Date.now();
     l.decidedBy = status === 'proposed' ? null : by;
     l.decisionNote = status === 'proposed' ? '' : note;
+    if (via && status !== 'proposed') l.decidedVia = via; else delete l.decidedVia;
     l.flagged = false; // any decision (or bringing it back) clears a flag; flagNote stays for the record
     l.check = needsCheck(l, isWide);
     if (merge) applyMerge(l);

@@ -70,9 +70,9 @@ const LOOK = `${SETTLE}
     if (on.length) { const last = on[on.length - 1]; bar.classList.remove(last); if (bar.scrollWidth <= bar.clientWidth) bad.push('shortened without need: ' + last); bar.classList.add(last); }
     if (Math.abs(R('#tabbar').t - t.b) > 1) bad.push('the tabs are not right below');
   }
-  const parts = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).map((s) => ({ s, ...R(s) })).sort((a, b) => a.l - b.l);
+  const parts = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#rcWorkers', '#todoBtn'].filter((s) => q(s).offsetParent).map((s) => ({ s, ...R(s) })).sort((a, b) => a.l - b.l);
   if (parts.length < 4) bad.push('a control is missing');
-  const order = parts.map((p) => p.s).join(' '), want = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).join(' ');
+  const order = parts.map((p) => p.s).join(' '), want = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#rcWorkers', '#todoBtn'].filter((s) => q(s).offsetParent).join(' ');
   if (order !== want) bad.push('wrong order: ' + order);
   const todo = R('#todoBtn'), first = R('#searchBar');
   if (Math.abs(todo.r - innerWidth) > .5) bad.push('To do is not at the right end');
@@ -197,7 +197,7 @@ async function main() {
   begin('twelve', 12);
   try {
     usage(42, 31);
-    console.log('12 tabs'); await sizes('one Remote switch', '12-tabs');
+    console.log('12 tabs'); await sizes('Remote: Lead and Workers', '12-tabs');
     cmd({ type: 'assistant', tab: 'b0000001' });
     await sizes('with the Assistant switch', '12-tabs-assistant');
     usage(100, 96, 88);
@@ -220,6 +220,10 @@ async function main() {
     js(`window.__lw = q('#rcSwitch .lbl').firstChild; return 1;`);
     await click('#rcSwitch'); await sleep(300);
     ok('a click turns Remote on; its label stays the same element (a press during an update is not lost)', js(`return S.remote.on && !!q('#topbar #rcSwitch.on') && q('#rcSwitch .lbl').firstChild === window.__lw && __lw.nodeType === 1;`));
+    ok('the workers\' switch is on from the start and says what it does', js(`return S.remoteWorkers.on && q('#rcWorkers').classList.contains('on') && q('#rcWorkers').title;`).includes('answer its permission prompts from your phone'));
+    await click('#rcWorkers'); ok('its question fits too', js(`return q('#rcWorkers').classList.contains('arm') && S.remoteWorkers.on;`) && !look().bad.length, look());
+    await sleep(700); await click('#rcWorkers'); await sleep(300); ok('the second click turns it off', js(`return !S.remoteWorkers.on && !q('#rcWorkers').classList.contains('on');`));
+    await click('#rcWorkers'); await sleep(300); ok('one click turns it on again', js(`return S.remoteWorkers.on;`));
     await click('#rcSwitch'); let v = look();
     ok('the question before turning it off fits', js(`return q('#rcSwitch').classList.contains('arm');`) && !v.bad.length, v);
     await sleep(4500);
@@ -251,7 +255,7 @@ async function main() {
       await key('Escape');
       js(`window.__n = 0; if (!window.__on) { __on = 1; for (const x of terms.values()) x.term.onResize(() => __n++); } return 1;`);
       await click('#todoBtn');
-      const drawer = () => js(`await wait(300); const p = R('#todo'), b = R('#todoBtn'), t = R('#topbar'); const free = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#todoBtn'].filter((s) => q(s).offsetParent).filter((s) => { const r = R(s); return !document.elementFromPoint(r.l + r.w / 2, r.t + r.h / 2).closest(s); }); return { p, b, t, win: [innerWidth, innerHeight], open: Todo.isOpen(), focus: q('#todo').contains(document.activeElement), covered: free, resizes: __n };`);
+      const drawer = () => js(`await wait(300); const p = R('#todo'), b = R('#todoBtn'), t = R('#topbar'); const free = ['#searchBar', '#usage', '#rcSwitch', '#rcAssistant', '#rcWorkers', '#todoBtn'].filter((s) => q(s).offsetParent).filter((s) => { const r = R(s); return !document.elementFromPoint(r.l + r.w / 2, r.t + r.h / 2).closest(s); }); return { p, b, t, win: [innerWidth, innerHeight], open: Todo.isOpen(), focus: q('#todo').contains(document.activeElement), covered: free, resizes: __n };`);
       v = drawer();
       ok(at + 'the to-do drawer opens under the row, right-aligned under its button, covers nothing in the row and resizes no terminal', v.open && v.focus && !v.covered.length && v.p.t === v.t.b && v.b.b <= v.p.t && Math.abs(v.b.r - v.p.r) < .5 && v.p.b === v.win[1] && v.p.r === v.win[0] && v.resizes === 0, v);
       if (w !== 900) shot(`popup-todo-${w}x${h}`);
@@ -302,7 +306,7 @@ async function main() {
       console.log('1 tab, the Assistant'); usage(42, 31);
       js(`hq.closeTab(S.tabs.find((t) => t.role === 'lead').id); return 1;`); await sleep(600); // HQ always starts with a Team Lead
       await sizes('1 tab, Assistant', '1-tab-assistant');
-      ok('both switches are there', js(`return !!q('#topbar #rcAssistant') && !!q('#rcAssistant').offsetParent && S.tabs.length === 1 && S.tabs[0].role === 'assistant';`), js(`return S.tabs.map((t) => [t.name, t.role]);`));
+      ok('all three switches are there', js(`return !!q('#topbar #rcWorkers') && !!q('#topbar #rcAssistant') && !!q('#rcAssistant').offsetParent && S.tabs.length === 1 && S.tabs[0].role === 'assistant';`), js(`return S.tabs.map((t) => [t.name, t.role]);`));
     } finally { console.log(stop()); }
   }
   if (!argv.includes('--keep')) await tabNames();

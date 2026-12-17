@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install or update the Claude HQ phone view on a Debian server that already runs Tailscale (logged in).
 # Run as root from a folder holding server.py, index.html, app.js and hq-phone.service.
+# To update: copy the new files over and run it again; it touches only /opt/hq-phone and the hq-phone service.
 # It makes a token once (/etc/hq-phone/token, root only) and never prints it.
 set -eu
 install -d -m 755 /opt/hq-phone

@@ -32,7 +32,7 @@
       prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
       needs: S.tabs.filter((t) => card(t).needs).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
       items: items.filter((i) => !i.optional), optional: items.filter((i) => i.optional),
-      recent: [...(S.todosRecent || []).map((r) => ({ what: r.removed ? 'remove' : 'tick', id: r.id, text: r.text, at: r.doneAt, how: r.removed ? 'removed by you' : 'done, ' + (r.doneBy === 'manager' ? 'ticked by you' : 'by ' + r.doneBy) })),
+      recent: [...(S.todosRecent || []).map((r) => ({ what: r.removed ? 'remove' : 'tick', id: r.id, text: r.text, at: r.doneAt, how: r.removed ? 'removed by you' : 'done, ' + (r.doneBy === 'manager' ? 'ticked by you' + (r.doneVia ? ' on the ' + r.doneVia : '') : 'by ' + r.doneBy) })),
         ...S.tabs.filter((t) => card(t).skipped).map((t) => ({ what: 'skip', id: t.id, text: card(t).skipped, at: (t.skipped || {}).at || 0, how: `from ${nameOf(t)}'s card, removed by you` }))].sort((a, b) => b.at - a.at),
     };
   }

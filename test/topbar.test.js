@@ -14,7 +14,7 @@ test('the general controls are in the top row, before everything else; the tab r
   const i = html.indexOf('<header id="topbar">');
   assert.ok(i > 0, 'there is a top row');
   assert.ok(i < html.indexOf('<nav id="actbar">'));
-  assert.deepStrictEqual(ids(html.slice(i, html.indexOf('</header>'))), ['topbar', 'searchBar', 'usage', 'rcs', 'rcSwitch', 'rcAssistant', 'todoBtn']);
+  assert.deepStrictEqual(ids(html.slice(i, html.indexOf('</header>'))), ['topbar', 'searchBar', 'usage', 'rcs', 'rcSwitch', 'rcAssistant', 'rcWorkers', 'todoBtn']);
   assert.deepStrictEqual(ids(html.slice(html.indexOf('<div id="tabbar">'), html.indexOf('<div id="terms">'))), ['tabbar', 'tabs', 'newTab']);
   assert.match(html.slice(html.indexOf('<aside id="board">')), /^<aside id="board">\s*<div class="pane-head"><span>Board/);
 });

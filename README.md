@@ -55,7 +55,7 @@ Notifications never take the focus either; only your click on one brings the win
   the usage since 0.20.3). The session tabs have the row
   below it to themselves, level with the headings of the side panel and the Board. In a narrow window its texts get shorter
   in this order, only as far as needed: no *Ctrl+Shift+F* in the search field, *Search* instead of *Search sessions and
-  notes*, no reset times in the usage, ★ and ◆ instead of *Lead* and *Assistant*, and last only the magnifying glass. The
+  notes*, no reset times in the usage, ★, ◆ and W instead of *Lead*, *Assistant* and *Workers*, and last only the magnifying glass. The
   Board's heading does the same (*⏱ 9* instead of *⏱ 9 running*). Code: `src/renderer/topbar.js`. Check: `npm run test:top`.
 - **Activity bar and side panel** (since 0.5.0): click an icon to open that section in the side panel next to the
   bar; only one section shows at a time. Click the active icon again (or the « in the panel's header) to collapse the
@@ -356,37 +356,82 @@ Notifications never take the focus either; only your click on one brings the win
     user could decrypt the values. Keep the usual care: give keys only the access they need, and use the project limit
     for keys one project should own.
 
-## Phone view (optional, since 0.8.0)
+## Phone view (optional, since 0.8.0; buttons and notes since 0.21.0)
 
-A view-only page of the Board, the Running register and the lessons waiting for a decision, for your phone. It runs
-on a small server of your own and is reachable only over [Tailscale](https://tailscale.com) (a private network
-between your devices): no public port, no password page. It is **off until you set it up**.
+A page for your phone with your to-do list, the Board, your notes, the lessons waiting for a decision, the Running
+register and the plan usage. It runs on a small server of your own and is reachable only over
+[Tailscale](https://tailscale.com) (a private network between your devices): no public port. It is **off until you set
+it up**.
 
-- **What is sent**: for each Board card the session name, folder name, live state, status, headline, needs, summary,
-  next steps and progress; for the Running register name, kind, status, where, when, cost, notes and project; for
-  waiting lessons their title, text, why and scope. **Nothing from Keys** (no values, no key list), and never notes,
-  transcripts, terminal output, task texts, session ids or `hq.log`. Card and register text is sent as written, so it
-  is as private as what sessions write on the Board. Anyone on your tailnet can open the page: keep it to your own
-  devices.
+**What you can do there** once the phone is paired, and nothing else: tick a to-do as done, approve or reject a waiting
+lesson, read a note, add a line at the end of a note. Ticking and deciding take a second tap on the same one within 5
+seconds, because the list moves when something new arrives. Permission prompts, messages to sessions, Keys, files and opening or
+closing sessions are not on this page. Where a session waits at a prompt, the page says so and sends you to the Claude app
+(see Remote Control below) or to the PC; what the prompt asks is not sent to the page.
+
+- **Pairing**: on the PC, ☰ at the bottom left > *Phone…* > *Pair a phone* shows a 6-digit code. On the phone, open the
+  page, tap *Notes* and type it. A code is good for 5 minutes, 5 wrong tries and one phone, and goes away when you close
+  that window. The same window lists the paired phones (5 at most); *Remove* (two clicks) ends a phone's access at once.
+- **What a press does**: the page shows *Sent to your PC…*, then *done* or why not. It normally takes well under a second.
+  It runs the same function as the button on the PC and is recorded as yours, made on the phone (*Approved by you on the
+  phone*, *ticked by you on the phone*, and `on the phone` in `hq.log`). A lesson (also its title, its flag
+  or the Team Lead's note on it) or a to-do that changed since your phone showed it is not decided; look at it again. A line for a note goes to its end, also while you type in that note on the
+  PC; nothing already in it changes. It can't carry HQ's own marks (who wrote a line, which session it was sent to) or
+  invisible characters.
+- **When the PC is off**, asleep or Claude HQ is closed, the page says so within about a minute and its buttons are off. A
+  press Claude HQ did not pick up within 60 seconds is dropped and never runs later.
+- **Notes** are never in what the server keeps. The page asks for one, Claude HQ sends it, and the server hands it over
+  once from memory. So notes can be read only while the PC is on. Archived notes are never sent.
+
+How it is kept safe (`src/phone-actions.js` decides everything; the server only passes things on):
+
+- The list of actions is fixed in Claude HQ; an unknown action, a missing or an extra field is refused.
+- A paired phone has a random pass in a cookie its page can't read (HttpOnly, SameSite=Strict). Claude HQ keeps only its
+  hash (`phones.json`) and checks it at every press and every note. The small server sees the pass while it passes it on
+  and never writes it down. So whoever controls that server could act as your phone within that fixed list, no further.
+- Each press has an id that is written down before it runs, so it runs once, also when it is delivered twice or Claude HQ
+  restarts in the middle.
+- At most 60 presses and readings a minute from paired phones (and 60 from others, all refused), with a pause between
+  rounds, and refused ones write at most 10 lines a minute to `hq.log`. So a server gone wild can't keep Claude HQ busy.
+- Only the page itself can press: the server refuses a request whose Origin is not its own address and port.
+- Claude HQ always calls out (it asks the server for presses, and the server answers when there is one). No port is opened
+  on the PC.
+
+The rest:
+
+- **What is sent**: for each Board card the session name, folder name, live state, whether it is in the Claude app, status,
+  headline, needs, summary, next steps and progress; the to-do list; for the Running register name, kind, status, where, when,
+  cost, notes and project; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
+  (percentages and reset times). **Nothing from Keys** (no values, no key list), and never transcripts, terminal output,
+  prompts, task texts, session ids or `hq.log`; notes only as said above. Card and register text is sent as written, so it
+  is as private as what sessions write on the Board. Anyone on your tailnet can open the page and read all that without
+  pairing: keep it to your own devices.
 - **How**: while the app is open it checks every 30 s and sends the snapshot only when something changed, plus a
   small heartbeat every 2 minutes, so the page can show "updated X min ago" and warn when the PC is off or the app
   is closed. Requests time out after 8 s and never block the window; a failure is one line in `hq.log` (and one
   when it works again), without the address or the token.
 - **Server** (folder `phone-view/`, Python standard library only, about 12 MB of memory): `server.py` keeps the
-  latest snapshot on disk and serves the page. It listens only on the machine's Tailscale address and never falls
+  latest snapshot on disk and serves the page; presses and answers are in memory only, for 10 minutes at most. A server older
+  than 0.21.0 goes on showing the old page; Claude HQ then notes once in `hq.log` that the buttons are not known there.
+  To update it, copy the folder over and run `sh install.sh` again (the token stays). It listens only on the machine's Tailscale address and never falls
   back to all addresses. Setup on a Debian server: install Tailscale and log it in, copy the folder over and run
   `sh install.sh` as root. It installs a hardened systemd service (`hq-phone`, starts at boot, restarts on failure),
+  (64 MB of memory, no swap, a quarter of one processor and 200 threads at most),
   makes a random token in `/etc/hq-phone/token` (root only) and allows port 80 on the `tailscale0` interface only.
 - **Only to the tailnet** (since 0.11.0): Claude HQ sends only when the server's name resolves to a Tailscale
   address (100.64.0.0/10, or fd7a:115c:a1e0::/48), checked in the same lookup it connects with, so a network that
   answers for `hq-phone` while Tailscale is down gets nothing; an `https://…ts.net` address is accepted as it is.
-  `server.py` answers only requests whose Host is its own address, a `*.ts.net` name or a name in `HQ_PHONE_HOSTS`
-  (default `hq-phone`); anything else gets 421 (DNS rebinding). Update the server to get this check.
+  `server.py` answers only requests whose Host is its own address or a name in `HQ_PHONE_HOSTS` (default `hq-phone`);
+  anything else gets 421 (DNS rebinding). If you open the page, or let Claude HQ send, by the machine's full name, list that
+  name too (since 0.21.0 it is not enough that it ends in `.ts.net`): `systemctl edit hq-phone`, add the two lines
+  `[Service]` and `Environment=HQ_PHONE_HOSTS=hq-phone,hq-phone.<your tailnet>.ts.net`, then `systemctl restart hq-phone`. Update the server to get this check.
 - **Connect Claude HQ**: add two keys in Keys: `HQ_PHONE_URL` (the server's Tailscale name, e.g. `http://hq-phone`)
   and `HQ_PHONE_TOKEN` (the one line in the server's `/etc/hq-phone/token`). Sending starts within 30 s; delete
   `HQ_PHONE_URL` to stop it. Each key's usage log shows one line when Claude HQ starts using it.
 - **Phone**: install the Tailscale app, sign in with the same account and open the server's Tailscale name in the
-  browser (e.g. `http://hq-phone`). Add `#running` or `#lessons` to the address to open that tab directly.
+  browser (e.g. `http://hq-phone`). Add `#board`, `#notes`, `#lessons` or `#running` to the address to open that tab directly.
+- **Check**: `npm run test:phone` drives the whole way with made-up data: a hidden Claude HQ, the real `server.py` on this PC
+  and a phone-sized browser without a window.
 
 ## Plan usage meter (since 0.12.4)
 
@@ -414,20 +459,41 @@ it reaches 80 %. Amber from 80 %, red from 95 %. A narrow window drops the reset
   state (`"at":-N` = N ms ago; `error`, `reading`, `lastTry` too), `{"fake":null}` goes back to the real one,
   `{"refresh":true}` reads now. `HQ_DEV_NO_USAGE=1` turns the reads off in a dev instance.
 
-## Remote Control for the Team Lead (since 0.9.0) and the Assistant (since 0.14.0)
+## Remote Control for the Team Lead (since 0.9.0), the Assistant (since 0.14.0) and the workers (since 0.21.0)
 
-**The Assistant has its own**: while a tab has the Assistant role, the top row shows two switches, *Remote: Lead* and
-*Remote: Assistant* (★ and ◆ in a narrow window). It works exactly like the Team Lead's below (its own state, two clicks
+**The workers have one switch together** (*Remote: Workers*, W in a narrow window), **on until you turn it off** and
+remembered. It is there for permission prompts: a worker shows in the Claude app (Code tab) as **HQ - <its name>**, and when it
+waits at a prompt you can answer it there. HQ itself never answers one.
+
+- **Only while it has open work**, so the list in the app stays short: a worker is connected from its start until its card says
+  *done* and it has been at rest for a minute. Then HQ disconnects it. New work (a message from the Team Lead, a report, *Send
+  to…*) connects it again first and is typed right after; it waits 25 seconds for that at most. What you type yourself into a
+  finished worker starts at once, and it is connected when it next rests. A closed tab is gone from the app too.
+- **Why not only when it asks something**: Claude Code can't connect a session that already sits at a prompt. `/remote-control`
+  is typed into the input box, a prompt replaces that box, and HQ never types into a prompt.
+- A tab you rename keeps its old name in the app until its Claude starts again.
+- The tooltip lists who is connected and who is not yet, with the reason. The switch is green while all that should be
+  connected are, amber while one is not yet, red when one failed. A paused worker is not started by it.
+- **No key of HQ's into a prompt**: while HQ types `/remote-control`, Claude Code gets its go-ahead for the next tool only
+  after HQ's last key (the `PreToolUse` hook; the answer is always empty, never a decision), and HQ stops before the next key
+  when anything happened in the session. HQ does not start typing while a tool call is open, so a worker whose helpers are
+  busy can stay connected, or not connected, until they are through (`src/step-gate.js`). What HQ had typed is taken back.
+- After an answer in the Claude app HQ sees the prompt go within a few seconds, also after a *No*.
+- The steps below (the launch flag, typing only when idle, checks before Enter, owed disconnects) are the same for each worker.
+  A worker's tab remembers that its Claude may still be connected, also across a restart of HQ. `hq.log` marks the lines
+  `remote control (worker <id>):`.
+
+**The Assistant has its own**: while a tab has the Assistant role, the top row shows *Remote: Assistant* too
+(◆ in a narrow window). It works exactly like the Team Lead's below (its own state, two clicks
 to turn off, starts by itself after HQ starts), except that it is **on until you turn it off**. In the Claude app it is
 called **Claude HQ - Assistant** (a session made the Assistant while it runs keeps its tab's name there until its Claude
 next starts). Turning one switch on or off never touches the other. When the role is removed or moves to another tab, the
-old tab's Remote Control is turned off at its next idle moment (also after a restart of HQ). `hq.log` marks its lines
+old tab is a worker and the workers' switch decides about it. `hq.log` marks its lines
 `remote control (Assistant):`. Everything below says "the lead"; it is the same for the Assistant.
 
 The **Remote** switch at the right end of the top row keeps Claude Code's
 [Remote Control](https://code.claude.com/docs/en/remote-control) on for the **Team Lead**, while Claude HQ is
-open, so you can chat with the lead from the Claude app on your phone (Code tab) or from claude.ai/code. Worker tabs
-never get it. The switch is remembered across restarts. Its colour shows the state: grey **off**, amber
+open, so you can chat with the lead from the Claude app on your phone (Code tab) or from claude.ai/code. The switch is remembered across restarts. Its colour shows the state: grey **off**, amber
 **connecting** (or turning off), green **active**, red **failed**; the tooltip says why (e.g. *Waiting: the Team Lead
 is busy*). `hq.log` gets one `remote control:` line per state change, without the session link.
 
@@ -464,8 +530,8 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
   still being typed; you have not typed into it for 8 s), and reads every step on its own copy of the
   lead's screen first. Enter is pressed only when the screen shows exactly `/remote-control` alone in the input box
   with Claude's hint for it, or the Remote Control panel with *Disconnect this session* selected. A permission or any
-  other prompt replaces the input box, so it is never answered. If you left unsent text in the lead's input box, HQ
-  removes only what it typed (your text stays) and waits. Your own keystrokes into the lead during those 1-2 seconds
+  other prompt replaces the input box, so it is never answered. While the lead's input box holds text you have
+  not sent, HQ types nothing there and waits until you send or remove it. Your own keystrokes into the lead during those 1-2 seconds
   are held and passed on right after.
 - **Limits**: a connection dropped by the network while the lead runs is not detected (Claude Code normally
   reconnects by itself). Remote Control needs a claude.ai subscription login; without it (or with a setting or
@@ -602,6 +668,10 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.21.0** Claude HQ from your phone. Workers with open work show in the Claude app, so you can answer their permission
+  prompts there; one *Workers* switch beside the other Remote switches, on from the start. The phone page shows your to-do
+  list, notes and plan usage, and a paired phone can tick a to-do, decide a lesson and add a line to a note (☰ > *Phone…*).
+  The small server has to be updated for the page.
 - **0.20.4** Sessions can write to the Team Lead again. Claude Code keeps the name "Team Lead" for itself, so the lead's
   Claude session is now called *HQ Lead*; in Claude HQ it is still the Team Lead.
 - **0.20.3** The search field is directly left of the plan usage, so search, usage, Remote and To do are one group at the
@@ -640,8 +710,10 @@ active one start when you first click them.
 |---|---|
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
 | The Assistant role, who may add to notes | `src/roles.js` |
-| Remote Control for the Team Lead and the Assistant | `src/remotes.js` (which tabs), `src/remote.js` (one tab), `src/remote-switch.js` (presses: two clicks to turn off, the wake guard, where each came from); read on the tab's headless screen (`src/screen.js`) |
+| Remote Control for the Team Lead, the Assistant and the workers | `src/remotes.js` (which tabs), `src/worker-remote.js` (when a worker), `src/remote.js` (one tab), `src/remote-switch.js` (presses: two clicks to turn off, the wake guard, where each came from); read on the tab's headless screen (`src/screen.js`) |
+| No key into a prompt: which hook comes before one, and the answer that waits | `src/step-gate.js` |
 | The X hides to the tray, quitting asks first | `src/closing.js` |
+| Phone page: sending it and asking for presses / what a phone may do, pairing / what it shows | `src/phone.js` / `src/phone-actions.js` / `src/phone-data.js`; the server and the page are in `phone-view/`, the Phone window is `src/renderer/phone.js` |
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
@@ -672,7 +744,7 @@ Each session is launched with:
   Tools: `board_update`, `list_sessions`, `read_session`, `notes_list`, `notes_read` (read-only), `lessons_read`, `propose_lesson`, `running_list`, `running_upsert`, `running_remove`, `announce_restart` for everyone, and `list_projects`, `spawn_session`, `send_to_session`, `close_session`, `clear_card`,
   `lessons_pending`, `lessons_decide`, `lessons_update`, `notes_append` for the Team Lead only. They are pre-allowed with `--allowedTools mcp__hq__*`. Nothing else is pre-approved: your normal
   permission settings apply.
-- `--remote-control "Claude HQ - <name>"` for the Team Lead only, while the Remote switch is on
+- `--remote-control "<name>"` while its Remote switch is on: the Team Lead, the Assistant, and a worker that has open work
 - `--model` / `--effort` when the Team Lead chose them for a worker (the Team Lead itself: `opus`, `high`)
 - `--settings` with hooks (SessionStart via `curl.exe`, the rest as HTTP hooks) that report working / waiting / needs-approval,
   and `advisorModel` when the advisor is switched on or off for that tab
@@ -690,14 +762,14 @@ testing Claude's terminal, clipboard, transcripts, installing) and points to the
 `npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
 install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
 auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data), `npm run test:todo` (the to-do drawer
-with real clicks and keys), `npm run test:top` (the top row at many window sizes),
+with real clicks and keys), `npm run test:top` (the top row at many window sizes), `npm run test:phone` (the phone page the whole way),
 `scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`; `"tab":"…"` for a worker), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

@@ -74,11 +74,12 @@ function createTodos(dataDir, log = () => {}) {
     return x;
   }
   // told: the Team Lead knows about it (it finished it itself, or HQ told it that the manager ticked it)
-  function finish(id, by, { told = true, note = '' } = {}) {
+  // via: 'phone' when the manager ticked it there
+  function finish(id, by, { told = true, note = '', via = '' } = {}) {
     writable();
     const x = need(id);
     if (x.doneAt) return { item: x, already: true };
-    x.doneAt = Date.now(); x.doneBy = by; x.told = told; if (note) x.note = line(note, 300);
+    x.doneAt = Date.now(); x.doneBy = by; x.told = told; if (note) x.note = line(note, 300); if (via) x.doneVia = via;
     save();
     return { item: x, already: false };
   }
@@ -98,7 +99,7 @@ function createTodos(dataDir, log = () => {}) {
     const same = items.find((y) => !y.doneAt && sameText(y.text, x.text));
     if (same) throw new Error('The same item is on your list already.');
     const told = isRemoved(x) ? x.removalTold !== false : x.told;
-    x.doneAt = null; x.doneBy = null; delete x.told; delete x.removed; delete x.removalTold; save();
+    x.doneAt = null; x.doneBy = null; delete x.told; delete x.removed; delete x.removalTold; delete x.doneVia; save();
     return told;
   }
   const untold = () => items.filter((x) => x.doneAt && !x.removed && x.told === false);
@@ -123,7 +124,7 @@ function createTodos(dataDir, log = () => {}) {
   return { add, update, finish, remove, reopen, untold, untoldRemoved, markTold, open, byId, listText, file: FILE,
     snapshot: () => open().map((x) => ({ ...x, optional: isOptional(x) })),
     // the drawer's "Recently finished"
-    recent: () => closed().slice(0, RECENT).map((x) => ({ id: x.id, text: x.text, project: x.project, doneAt: x.doneAt, doneBy: x.doneBy, removed: isRemoved(x) })) };
+    recent: () => closed().slice(0, RECENT).map((x) => ({ id: x.id, text: x.text, project: x.project, doneAt: x.doneAt, doneBy: x.doneBy, doneVia: x.doneVia || '', removed: isRemoved(x) })) };
 }
 
 // ------------------------------------------------------------ what the Team Lead is told (main.js types it)

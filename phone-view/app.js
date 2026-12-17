@@ -1,11 +1,16 @@
-// Claude HQ phone view: polls /data.json and draws the Board, the Running register and the lessons waiting for a
-// decision. View-only. Every string from the snapshot is put in with textContent (never as HTML).
+// Claude HQ phone view: polls /data.json and draws the to-do list, the Board, the lessons waiting for a decision, the
+// Running register and the plan usage. Every string is put in with textContent (never as HTML).
+// Its buttons and the notes: ask() sends one thing to the server, which hands it to Claude HQ on the PC. Claude HQ
+// decides everything (src/phone-actions.js), so a button here is only a wish until its answer came: each one shows
+// "sent", then "done", or why not.
 'use strict';
 const POLL_MS = 20000;
 const STALE_MS = 5 * 60 * 1000; // Claude HQ sends a heartbeat at least every 2 minutes while it is open
-let data = null, skew = 0, lastDrawn = null, tab = 'board';
-try { tab = localStorage.getItem('hq-tab') || 'board'; } catch {}
-if (['#board', '#running', '#lessons'].includes(location.hash)) tab = location.hash.slice(1); // e.g. a bookmark to Running
+const TABS = ['todo', 'board', 'notes', 'lessons', 'running'];
+let data = null, skew = 0, lastDrawn = null, tab = 'todo';
+try { tab = localStorage.getItem('hq-tab') || 'todo'; } catch {}
+if (TABS.includes(location.hash.slice(1))) tab = location.hash.slice(1); // e.g. a bookmark to Running
+if (!TABS.includes(tab)) tab = 'todo';
 const open = new Set(); // keys of expanded items, kept across redraws
 
 function el(tag, cls, text) {
@@ -33,7 +38,7 @@ const pcSkew = (d) => { // phone clock minus server clock, plus server clock min
   return phoneVsServer + serverVsPc;
 };
 const LABEL = { needs_input: 'needs you', blocked: 'blocked', working: 'working', done: 'done' };
-const LIVE = { working: 'working', waiting: 'waiting', needs_approval: 'approve in terminal', paused: 'paused', starting: 'starting', exited: 'stopped' }; // as in Claude HQ
+const LIVE = { working: 'working', waiting: 'waiting', needs_approval: 'at a question', paused: 'paused', starting: 'starting', exited: 'stopped' }; // as in Claude HQ
 
 function expander(key, summaryNode, bodyNodes, cls) {
   const d = el('details', cls);
@@ -41,6 +46,243 @@ function expander(key, summaryNode, bodyNodes, cls) {
   d.addEventListener('toggle', () => { d.open ? open.add(key) : open.delete(key); });
   d.append(summaryNode, ...bodyNodes);
   return d;
+}
+
+// ---------------------------------------------------------------- asking Claude HQ on the PC
+// marks: what a button did, by its key: { state: sent / done / failed, text }. Asks without an answer are kept in
+// localStorage (the id and the key, no text), so a page the phone closed meanwhile still learns what became of them.
+const marks = new Map();
+const PENDING = 'hq-asks', PENDING_MS = 9 * 60 * 1000;
+const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const pendingAsks = () => { try { return JSON.parse(localStorage.getItem(PENDING)) || []; } catch { return []; } };
+const setPending = (l) => { try { localStorage.setItem(PENDING, JSON.stringify(l)); } catch {} };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function call(path, body) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store', signal: c.signal });
+    let j = {}; try { j = await r.json(); } catch {}
+    return { status: r.status, ...j };
+  } finally { clearTimeout(t); }
+}
+const PC_OFF = 'Your PC is off or asleep, or Claude HQ is closed there. Nothing was done.';
+// -> Claude HQ's answer { ok, error, ... }. Sent again only while the server may not have it: the id makes it one ask.
+async function ask(what, fields, key) {
+  const id = newId();
+  let r = null;
+  for (let n = 0; n < 4 && !r; n++) {
+    if (n) await wait(1500);
+    try { r = await call('api/ask', { id, do: what, ...fields }); } catch {}
+  }
+  if (!r) return { ok: false, error: 'No connection, so it is not sure that it arrived. Look at the list before you press again.' };
+  if (r.status === 503) return { ok: false, error: PC_OFF };
+  if (r.status === 429) return { ok: false, error: 'Too much is waiting already. Try again in a minute.' };
+  if (r.status !== 200) return { ok: false, error: r.status === 403 ? 'The server did not accept it. Reload this page.' : `The server answered with an error (${r.status}). Nothing was done.` };
+  if (key) setPending(pendingAsks().concat({ id, key, at: Date.now() }));
+  const a = await answerOf(id, Date.now());
+  if (key) setPending(pendingAsks().filter((x) => x.id !== id));
+  return a;
+}
+const NO_ANSWER = { ok: false, error: 'No answer from the PC. It may have been done: look at the list before you press again.' };
+async function answerOf(id, at) {
+  while (Date.now() - at < 90000) {
+    let r = null;
+    try { r = await call('api/answer', { id }); } catch {}
+    if (r && r.status === 200 && r.state === 'done') return r.answer || NO_ANSWER;
+    if (r && r.status === 200 && r.state === 'expired') return { ok: false, error: 'Your PC did not pick it up in time, so nothing was done.' };
+    if (r && r.status === 404) return NO_ANSWER;
+    if (!r || r.status !== 200) await wait(2000);
+  }
+  return NO_ANSWER;
+}
+// a button: shows "sent" at once, then what became of it
+async function act(key, what, fields, done) {
+  if (busyKey(key)) return null;
+  marks.set(key, { state: 'sent', text: 'Sent to your PC…' }); draw();
+  const a = await ask(what, fields, key);
+  settle(key, a, done);
+  return a;
+}
+function settle(key, a, done) {
+  marks.set(key, a.ok ? { state: 'done', text: done || 'Done', at: Date.now() } : { state: 'failed', text: a.error || 'That did not work.', at: Date.now() });
+  if (a.unpaired) unpaired();
+  draw();
+  poll(); // the list as it is now
+}
+function unpaired() { if (data) data.paired = false; notes = { list: null, open: null, text: null, error: '' }; }
+const busyKey = (k) => { const m = marks.get(k); return !!m && (m.state === 'sent' || m.state === 'done'); };
+function say(key) {
+  const m = marks.get(key); if (!m) return null;
+  const e = el('div', 'say' + (m.state === 'done' ? ' ok' : m.state === 'failed' ? ' bad' : ''), (m.state === 'done' ? '✓ ' : '') + m.text);
+  e.setAttribute('role', 'status');
+  return e;
+}
+// Deciding a lesson and ticking a to-do take a second tap on the same one. The page redraws by itself and new things come
+// on top, so a single tap can land on something that slid under the finger. k: the thing, as it reads now, and what to do
+// with it. The first tap is forgotten after a few seconds, and when the thing is gone or changed (disarm).
+const SURE_MS = 5000, SOON_MS = 350;
+let armed = '', armedAt = 0, armedTimer = 0;
+function arm(k) {
+  armed = k; armedAt = Date.now(); clearTimeout(armedTimer);
+  if (k) armedTimer = setTimeout(() => { armed = ''; draw(); }, SURE_MS);
+  draw();
+}
+function twice(button, k, go) {
+  button.onclick = () => {
+    if (armed !== k) return arm(k);
+    if (Date.now() - armedAt < SOON_MS) return; // a double tap is one tap
+    if (Date.now() - armedAt > SURE_MS) return arm(k); // a phone that slept in between: its timer did not run
+    arm(''); go();
+  };
+}
+function disarm(s) {
+  const t = s.todo || {}, keys = [...(t.items || []), ...(t.optional || [])].map((x) => ['tick:' + x.id, x.rev].join())
+    .concat((s.lessons || []).flatMap((l) => ['approve', 'reject'].map((d) => ['lesson:' + l.id, l.rev, d].join())));
+  if (armed && !keys.includes(armed)) { armed = ''; clearTimeout(armedTimer); }
+}
+// can a button be pressed now? else a box that says why not
+const canAct = () => !!data && data.pc === true && data.paired === true;
+function whyNotBox() {
+  if (!data || canAct()) return null;
+  const off = data.pc !== true, b = el('div', 'card');
+  b.append(el('div', 'head', off ? 'The buttons are off: your PC is off or asleep, or Claude HQ is closed there.' : 'To use the buttons, pair this phone first.'));
+  if (!off) { const a = el('div', 'acts'), go = el('button', 'btn go', 'Pair this phone'); go.onclick = () => show('notes'); a.append(go); b.append(a); }
+  return b;
+}
+
+// ---------------------------------------------------------------- the to-do list, as in Claude HQ's drawer
+// A permission prompt is never answered from this page
+const atPrompt = (inApp) => 'Waits for your answer to a question. ' + (inApp ? 'Open it in the Claude app (Code tab).' : 'It is not in the Claude app right now, so answer it on the PC.');
+const TITLE = { lead: '★ ', assistant: '◆ ' };
+function drawTodo(snap, main) {
+  const t = snap.todo;
+  if (!t) { main.append(el('div', 'empty', 'This Claude HQ does not send the to-do list yet. Update it on the PC.')); return; }
+  const group = (name, list, make) => { if (list && list.length) { main.append(el('h2', null, `${name} (${list.length})`)); for (const x of list) main.append(make(x)); } };
+  if ((t.items || []).length + (t.optional || []).length) { const w = whyNotBox(); if (w) main.append(w); }
+  const from = (x) => (TITLE[x.role] || '') + x.name;
+  group('Waiting for your answer', t.prompts, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', from(x)), el('div', 'needs', atPrompt(x.app)), el('div', 'meta', ago(since(x.since)))); return c; });
+  group('Asked by a session', t.needs, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', x.text), el('div', 'meta', `from ${from(x)}'s card${x.at ? ' · ' + ago(since(x.at)) : ''}`)); return c; });
+  const item = (x) => {
+    const key = 'tick:' + x.id, on = busyKey(key), k = [key, x.rev].join(), sure = armed === k;
+    const c = el('div', 'card todo' + (on ? ' gone' : '')), b = el('button', 'tick' + (on ? ' on' : sure ? ' sure' : '')), tx = el('div', 'tx');
+    b.append(el('i')); b.disabled = on || !canAct(); b.setAttribute('aria-label', (sure ? 'Tap again, done: ' : 'Done: ') + x.text);
+    twice(b, k, () => act(key, 'tick', { item: x.id, rev: x.rev }, 'Done. The Team Lead is told.'));
+    tx.append(el('div', 'head', x.text));
+    if (sure && !on) tx.append(el('div', 'say', 'Tap the box again to tick it as done.'));
+    else if (say(key)) tx.append(say(key));
+    tx.append(el('div', 'meta', [x.project, x.session, x.createdAt ? 'added ' + ago(since(x.createdAt)) : ''].filter(Boolean).join(' · ')));
+    c.append(b, tx); return c;
+  };
+  group('From the Team Lead', t.items, item);
+  group('Optional, no hurry', t.optional, item);
+  if (!main.childNodes.length) main.append(el('div', 'empty', 'Nothing for you right now.'));
+  if ((t.recent || []).length) {
+    const rows = t.recent.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', `${x.how} · ${ago(since(x.doneAt))}`)); return d; });
+    const c = el('div', 'card'); c.append(expander('recent', el('summary', null, 'Recently finished'), rows)); main.append(c);
+  }
+}
+
+// ---------------------------------------------------------------- notes: read from the PC when opened, never kept here
+let notes = { list: null, open: null, text: null, error: '' }, reading = false, codeDraft = '';
+const drafts = {}; // note id -> the line being typed
+async function loadNotes() {
+  if (reading) return;
+  reading = true; notes.error = ''; draw();
+  const open = notes.open;
+  const a = open ? await ask('note', { note: open }) : await ask('notes', {});
+  reading = false;
+  if (a.unpaired) unpaired();
+  else if (notes.open !== open) return loadNotes(); // another one was opened meanwhile
+  else if (!a.ok) notes.error = a.error || 'That did not work.';
+  else if (open) notes.text = a; else notes.list = a.notes || [];
+  draw();
+}
+function drawPair(main) {
+  const c = el('div', 'card');
+  c.append(el('div', 'head', 'Pair this phone'), el('div', 'body', 'Your notes are private, and the buttons act on your PC, so Claude HQ has to know this phone.\n\nOn the PC, in Claude HQ: ☰ at the bottom left, "Phone…", then "Pair a phone". Type the code it shows:'));
+  const on = busyKey('pair'), ready = () => !on && data.pc === true && codeDraft.replace(/\D/g, '').length === 6;
+  const l = el('label', null, 'Code from the PC'), i = el('input'), b = el('button', 'btn go', on ? 'One moment…' : 'Pair');
+  i.id = 'code'; l.htmlFor = 'code'; i.inputMode = 'numeric'; i.autocomplete = 'one-time-code'; i.maxLength = 7; i.value = codeDraft; i.disabled = on; b.disabled = !ready();
+  i.oninput = () => { codeDraft = i.value; b.disabled = !ready(); };
+  const go = async () => {
+    if (!ready()) return;
+    const a = await act('pair', 'pair', { code: codeDraft, name: deviceName() });
+    codeDraft = '';
+    if (a && a.ok) { marks.delete('pair'); data.paired = true; if (tab === 'notes') loadNotes(); }
+    draw();
+  };
+  b.onclick = go; i.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  const acts = el('div', 'acts'); acts.append(b);
+  c.append(l, i, acts);
+  if (data.pc !== true) c.append(el('div', 'say bad', 'Your PC is off or asleep, or Claude HQ is closed there.'));
+  else if (say('pair')) c.append(say('pair'));
+  main.append(c);
+}
+function deviceName() {
+  const u = navigator.userAgent;
+  return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android ' + (/Mobile/.test(u) ? 'phone' : 'tablet') : /Windows/.test(u) ? 'Windows PC' : /Mac/.test(u) ? 'Mac' : 'Phone';
+}
+function drawNotes(snap, main) {
+  if (!data.paired) { drawPair(main); return; }
+  const waiting = () => { if (!notes.error) main.append(el('div', 'empty', data.pc === true ? 'Reading from your PC…' : 'Notes are read from your PC. It is off or asleep, or Claude HQ is closed there.')); };
+  const again = () => { const a = el('div', 'acts'), b = el('button', 'btn', reading ? 'Reading…' : 'Read again'); b.disabled = reading || data.pc !== true; b.onclick = loadNotes; a.append(b); main.append(a); };
+  if (!notes.open) {
+    if (notes.error) main.append(el('div', 'say bad', notes.error));
+    if (!notes.list) waiting();
+    else if (!notes.list.length) main.append(el('div', 'empty', 'No notes.'));
+    else for (const n of notes.list) { const b = el('button', 'note-row', n.title); b.onclick = () => { notes.open = n.id; notes.text = null; loadNotes(); window.scrollTo(0, 0); }; main.append(b); }
+    again();
+    return;
+  }
+  const id = notes.open, n = notes.text && notes.text.note === id ? notes.text : null;
+  const back = el('button', 'back', '‹ All notes');
+  back.onclick = () => { notes.open = notes.text = null; notes.error = ''; loadNotes(); window.scrollTo(0, 0); };
+  main.append(back, el('h2', null, (n && n.title) || ((notes.list || []).find((x) => x.id === id) || {}).title || ''));
+  if (notes.error) main.append(el('div', 'say bad', notes.error));
+  if (!n) { waiting(); again(); return; }
+  main.append(el('div', 'note-text', n.text || '(empty)'));
+  if (n.cut) main.append(el('div', 'meta', 'The note is longer: the rest is on the PC.'));
+  const key = 'line:' + id, sending = (marks.get(key) || {}).state === 'sent';
+  const l = el('label', null, 'Add a line at the end'), a = el('textarea'), b = el('button', 'btn go', 'Add'), acts = el('div', 'acts');
+  const ready = () => !sending && canAct() && !!(drafts[id] || '').trim();
+  a.id = 'line'; l.htmlFor = 'line'; a.rows = 2; a.maxLength = 1000; a.value = drafts[id] || ''; a.disabled = sending; b.disabled = !ready();
+  a.oninput = () => { drafts[id] = a.value; b.disabled = !ready(); };
+  b.onclick = async () => {
+    if (!ready()) return;
+    marks.delete(key);
+    const r = await act(key, 'addline', { note: id, text: drafts[id] }, 'Added to the note on your PC.');
+    if (r && r.ok) { drafts[id] = ''; if (notes.open === id) loadNotes(); }
+  };
+  acts.append(b); main.append(l, a, acts);
+  if (say(key)) main.append(say(key));
+  again();
+}
+
+// ---------------------------------------------------------------- the plan usage: never an old number. Times are the PC's
+function drawUsage() {
+  const bar = document.getElementById('usage'), more = document.getElementById('usageMore'), u = data && data.snapshot && data.snapshot.usage;
+  bar.textContent = ''; more.textContent = '';
+  if (!u) return;
+  const pcNow = Date.now() - skew, old = !!u.at && pcNow - u.at > (u.staleMs || 900000);
+  const gone = (l) => old || (l.resetsAt != null && l.resetsAt <= pcNow);
+  const at = (t) => { const d = new Date(t + skew); return (t - pcNow > 20 * 3600e3 ? d.toLocaleDateString('en-GB', { weekday: 'short' }) + ' ' : '') + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
+  const cls = (l) => (gone(l) || l.level === 'ok' ? '' : l.level), pct = (l) => (gone(l) ? '—' : l.percent + '%');
+  const list = u.limits || [], top = list.filter((l) => l.main || (!gone(l) && l.level !== 'ok'));
+  for (const l of top.length ? top : [null]) {
+    const s = el('span', l ? cls(l) : '', (l ? l.short : 'Plan usage') + ' ');
+    s.append(el('b', null, l ? pct(l) : '—'));
+    if (l && !gone(l) && l.resetsAt != null) s.append(document.createTextNode(' · ' + at(l.resetsAt)));
+    bar.append(s);
+  }
+  for (const l of list) {
+    const r = el('div', 'u ' + cls(l)), b = el('div', 'bar'), i = el('i');
+    i.style.width = gone(l) ? '0' : Math.max(0, Math.min(100, l.percent)) + '%'; b.append(i);
+    r.append(el('span', null, l.label), el('span', null, gone(l) ? '—' : pct(l) + ' used'), b, el('span', 'meta', gone(l) ? 'waiting for the next reading' : l.resetsAt != null ? 'resets ' + at(l.resetsAt) : ''));
+    more.append(r);
+  }
+  const reason = u.reason || (old ? 'The last reading is too old to show.' : '');
+  if (reason) more.append(el('div', 'meta', reason));
+  if (u.at) more.append(el('div', 'meta', 'Claude plan usage, read ' + ago(pcNow - u.at)));
 }
 
 function drawBoard(snap, main) {
@@ -57,6 +299,7 @@ function drawBoard(snap, main) {
     row.append(el('span', 'live ' + (c.live || ''), c.closed ? 'closed' : LIVE[c.live] || c.live || ''));
     card.append(row);
     card.append(el('div', 'head', c.headline || (c.closed ? 'Closed' : 'No card yet')));
+    if (c.live === 'needs_approval' && !c.closed) card.append(el('div', 'needs', atPrompt(c.app)));
     if (c.needs) card.append(el('div', 'needs', c.needs));
     if (typeof c.progress === 'number' && !c.closed) { const b = el('div', 'bar'); const i = el('i'); i.style.width = Math.max(0, Math.min(100, c.progress)) + '%'; b.append(i); card.append(b); }
     const more = [];
@@ -95,6 +338,7 @@ function drawRunning(snap, main) {
 function drawLessons(snap, main) {
   const list = (snap.lessons || []).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   if (!list.length) main.append(el('div', 'empty', 'No lessons are waiting for a decision.'));
+  else { const w = whyNotBox(); if (w) main.append(w); }
   for (const l of list) {
     const card = el('div', 'card' + (l.flagged ? ' need' : ''));
     if (l.title || l.flagged) {
@@ -105,19 +349,31 @@ function drawLessons(snap, main) {
     }
     card.append(el('div', 'head', l.text));
     const more = [];
+    if ((l.replaces || []).length) { const d = el('div', 'kv'); d.append(el('b', null, 'Merges and replaces: ')); for (const r of l.replaces) d.append(el('div', null, '• ' + r)); more.push(d); }
     if (l.why) { const d = el('div', 'kv'); d.append(el('b', null, 'Why: '), document.createTextNode(l.why)); more.push(d); }
     if (l.flagNote) { const d = el('div', 'kv'); d.append(el('b', null, 'Team Lead: '), document.createTextNode(l.flagNote)); more.push(d); }
     more.push(el('div', 'meta', [l.scope === 'all' ? 'all sessions' : 'only ' + (l.folder || 'one project'), l.from ? 'from ' + l.from : '', l.createdAt ? ago(since(l.createdAt)) : ''].filter(Boolean).join(' · ')));
     card.append(...more);
+    if (l.rev) { // an older Claude HQ sends none: nothing to press
+      const key = 'lesson:' + l.id, acts = el('div', 'acts');
+      const button = (cls, text, decision, done) => {
+        const k = [key, l.rev, decision].join(), sure = armed === k, b = el('button', 'btn' + (sure ? ' sure' : cls), sure ? 'Tap again to ' + decision : text);
+        b.disabled = busyKey(key) || !canAct(); acts.append(b);
+        twice(b, k, () => act(key, 'lesson', { lesson: l.id, rev: l.rev, decision }, done));
+      };
+      button(' go', 'Approve', 'approve', 'Approved.'); button('', 'Reject', 'reject', 'Rejected.');
+      card.append(acts); if (say(key)) card.append(say(key));
+    }
     main.append(card);
   }
-  if (list.length) main.append(el('footer', null, 'Approve or reject lessons in Claude HQ on the PC.'));
 }
 
 function counts(snap) {
   const b = snap ? snap.board || [] : [], r = snap ? snap.running || [] : [], l = snap ? snap.lessons || [] : [];
   const needs = b.filter((c) => c.status === 'needs_input' || c.status === 'blocked' || c.live === 'needs_approval').length;
   const set = (id, n, hot) => { const e = document.getElementById(id); e.textContent = n; e.className = 'n' + (hot ? ' hot' : ''); };
+  const t = (snap && snap.todo) || {}, open = ['prompts', 'needs', 'items', 'optional'].reduce((n, k) => n + (t[k] || []).length, 0);
+  set('n-todo', open, (t.prompts || []).length + (t.needs || []).length > 0);
   set('n-board', needs || b.length, needs > 0);
   set('n-running', r.filter((p) => p.status === 'running').length, false);
   set('n-lessons', l.length, l.length > 0);
@@ -125,14 +381,18 @@ function counts(snap) {
 
 function draw() {
   const main = document.getElementById('main');
+  // a redraw must not take the keyboard away in the middle of a word
+  const f0 = document.activeElement, had = f0 && main.contains(f0) && f0.id ? { id: f0.id, a: f0.selectionStart, b: f0.selectionEnd } : null;
   main.textContent = '';
+  drawUsage();
   for (const b of document.querySelectorAll('nav button')) b.classList.toggle('on', b.dataset.tab === tab);
   const snap = data && data.snapshot;
   counts(snap);
   if (!snap) { main.append(el('div', 'empty', 'No snapshot yet. Claude HQ sends one while it is open on the PC (once its phone view keys are set).')); return; }
-  ({ board: drawBoard, running: drawRunning, lessons: drawLessons }[tab] || drawBoard)(snap, main);
-  const f = el('footer', null, (snap.app ? 'Claude HQ ' + snap.app + ' · ' : '') + 'view only · refreshes by itself');
-  main.append(f);
+  ({ todo: drawTodo, board: drawBoard, notes: drawNotes, running: drawRunning, lessons: drawLessons }[tab] || drawTodo)(snap, main);
+  main.append(el('footer', null, (snap.app ? 'Claude HQ ' + snap.app + ' · ' : '') + 'refreshes by itself'));
+  const again = had && document.getElementById(had.id);
+  if (again && !again.disabled) { again.focus({ preventScroll: true }); try { again.setSelectionRange(had.a, had.b); } catch {} }
 }
 
 function drawAge() {
@@ -156,19 +416,34 @@ async function poll() {
     const r = await fetch('data.json', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     data = await r.json(); fetchedAt = Date.now(); skew = pcSkew(data);
-    const key = String(data.changedAt);
-    if (key !== lastDrawn) { lastDrawn = key; draw(); }
+    forget(); disarm(data.snapshot || {});
+    const key = [data.changedAt, data.pc, data.paired].join();
+    if (key !== lastDrawn) { lastDrawn = key; draw(); } else drawUsage();
     drawAge();
+    if (tab === 'notes' && data.paired && data.pc && !notes.error && !(notes.open ? notes.text : notes.list)) loadNotes();
   } catch (e) {
     document.getElementById('age').textContent = 'cannot reach the server (' + e.message + ')';
   } finally { busy = false; }
 }
 
-for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => {
-  tab = b.dataset.tab; try { localStorage.setItem('hq-tab', tab); } catch {}
+// "done" marks go with their line: once the list no longer has it, or it is open again later
+function forget() {
+  const s = data.snapshot || {}, t = s.todo || {}, has = new Set([...(t.items || []), ...(t.optional || [])].map((x) => 'tick:' + x.id).concat((s.lessons || []).map((l) => 'lesson:' + l.id)));
+  for (const [k, m] of marks) if (m.state !== 'sent' && !/^(line|pair)/.test(k) && (!has.has(k) || (m.state === 'done' && Date.now() - m.at > 60000))) marks.delete(k);
+}
+function show(name) {
+  tab = name; try { localStorage.setItem('hq-tab', tab); } catch {}
+  if (tab === 'notes') { notes.error = ''; if (data && data.paired && data.pc) loadNotes(); } // always as it is on the PC now
   draw(); window.scrollTo(0, 0);
-});
-window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (['board', 'running', 'lessons'].includes(h) && h !== tab) { tab = h; draw(); } });
+}
+for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => show(b.dataset.tab));
+document.getElementById('usage').addEventListener('click', (e) => { const on = document.getElementById('usageMore').classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', String(on)); });
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (TABS.includes(h) && h !== tab) show(h); });
+// pressed before this page was closed, and no answer seen yet
+for (const x of pendingAsks().filter((y) => Date.now() - y.at < PENDING_MS)) {
+  marks.set(x.key, { state: 'sent', text: 'Sent to your PC…' });
+  answerOf(x.id, Date.now()).then((a) => { setPending(pendingAsks().filter((y) => y.id !== x.id)); settle(x.key, a); });
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
 setInterval(drawAge, 10000);

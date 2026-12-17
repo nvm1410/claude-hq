@@ -1,5 +1,5 @@
 [Unit]
-Description=Claude HQ phone view (view-only page, Tailscale address only)
+Description=Claude HQ phone view (Tailscale address only)
 Wants=network-online.target tailscaled.service
 After=network-online.target tailscaled.service
 
@@ -22,7 +22,12 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Other services on this machine must not notice this one. In use: about 15 MB, one thread per open connection (one held
+# by Claude HQ, a few per open page). At 200 no more connections are taken, long before the limit of open files.
 MemoryMax=64M
+MemorySwapMax=0
+CPUQuota=25%
+TasksMax=200
 Restart=always
 RestartSec=10
 
