@@ -671,6 +671,9 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.21.1** Fewer questions about approvals. An OK you gave once covers that work until it is live: the Team Lead does not
+  ask again and passes your message on whole, and workers run merges and scripts in a way that stops less often at a yes/no
+  prompt. Money, on-chain transactions, deleting data and force pushes are still always asked. New conversations only.
 - **0.21.0** Claude HQ from your phone. Workers with open work show in the Claude app, so you can answer their permission
   prompts there; one *Workers* switch beside the other Remote switches, on from the start. The phone page shows your to-do
   list, notes and plan usage, and a paired phone can tick a to-do, decide a lesson and add a line to a note (☰ > *Phone…*).
