@@ -347,7 +347,15 @@ test('nothing says that a Team Lead\'s message counts as typed by the manager', 
 
 test('the prompts: the Team Lead passes approvals on with when_idle and nobody works around a refusal; a worker knows the line', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'prompts.js'), 'utf8');
-  assert.match(src, /Pass on the manager\\'s approval with send_to_session and when_idle: true, quoting the manager\\'s own words; if Claude Code refuses the action all the same, nobody retries it or looks for another way: ask the manager to press the button\./);
+  const prompts = require('../src/prompts'), lead = prompts.system({ role: 'lead' }, { roots: ['D:\\Code'] }), worker = prompts.system({ role: 'worker' }, { roots: [] });
+  assert.match(lead, /Pass on what the manager says with send_to_session: paste their message first, whole and unchanged/);
+  assert.match(lead, /Use when_idle: true for an approval only: anything else, above all a stop or a pause, must not wait/);
+  assert.match(lead, /Never write words of your own as theirs\. If Claude Code refuses the action all the same, nobody retries it or looks for another way: ask the manager to press the button\./);
+  assert.match(lead, /that covers the whole way to live for that work.* Don't ask again/, 'an OK once given is not asked for again');
+  assert.match(lead, /Always ask before money, on-chain transactions, deleting data and force pushes\./);
+  assert.match(worker, /don't ask for the same OK again on your card/);
+  assert.match(worker, /Once a merge is approved, run it as a Bash command of its own with nothing else in it.* A merge that was refused is not tried again in another form\./);
+  assert.match(worker, /save the script with the Write tool, then run it with a short, plain command/);
   assert.match(src, /it is an instruction from the Team Lead to act on, not the manager\\'s own approval\. A typed message from the Team Lead starts with a line that says so\./);
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8') + src, /\[Task from the Team Lead in Claude HQ/, 'the first task says who it is from');
 });

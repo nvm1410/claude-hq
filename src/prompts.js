@@ -25,6 +25,15 @@ const OUTPUT_LINE = 'Keep tool output small, since every result is re-read on ev
 
 const RUNNING_RULE = 'When you set up anything that keeps running on its own (schedule, routine, cron, scheduled function, VPS, bot, service, funded wallet), or you pause, stop, resume, cancel or delete one, record it with hq running_upsert in the same step (status and a reason). hq running_list shows the Running register the manager keeps in Claude HQ\'s Running tab.';
 
+// Claude Code judges a whole Bash command at once: a merge joined to other commands can be refused where the merge alone is
+// allowed, and a long command with a script in a heredoc, or an rm whose path it can't read for sure, stops at a yes/no prompt.
+const COMMAND_LINE = 'Once a merge is approved, run it as a Bash command of its own with nothing else in it (no cd, variables, pipes, ; or &&): gh pr merge <number> -R <owner/repo> --merge (or --squash) --match-head-commit <full commit id>. Do the checks in an earlier command and look at the result in a later one. A merge that was refused is not tried again in another form. Two things stop your session at a yes/no prompt that only the manager can answer, so avoid them: a long Bash command with a script inside it (save the script with the Write tool, then run it with a short, plain command), and rm after a cd or with a variable in its path (give rm the whole literal path, in a command of its own).';
+const WORKER_APPROVAL_LINE = 'When your task or a message passes on the manager\'s OK to merge, push or deploy, do it once the checks are green: don\'t ask for the same OK again on your card.';
+
+// what the manager said once is not asked again; their own text goes to the worker unchanged (src/step-delivery.js says who sent it)
+const LEAD_APPROVALS = 'When the manager has told you to merge, push or deploy something, that covers the whole way to live for that work: every pull request it needs and the deploy that follows. Don\'t ask again, and say in the worker\'s brief or message that it is approved, so the worker doesn\'t ask either. If they say you need not ask for a kind of action, that holds until they take it back. Ask again only when a check or review failed, or when what would go live is not what they agreed to. ' +
+  'Pass on what the manager says with send_to_session: paste their message first, whole and unchanged, never a summary or a few quoted words (leave out only parts meant for another session), then add only what the worker needs to act (your question if they answered one, the pull request, the reviewed commit). Use when_idle: true for an approval only: anything else, above all a stop or a pause, must not wait until the worker is idle. Never write words of your own as theirs. If Claude Code refuses the action all the same, nobody retries it or looks for another way: ask the manager to press the button.';
+
 const KEYS_RULE = "Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the name you need).";
 
 const LEAD_KEYS = 'Workers already have the Running and Keys rules in their system prompt: in a brief whose task needs a secret (an API key, RPC URL, token, password), just name the keys it should use. You have no extra powers over keys: you see names only, like every session.';
@@ -60,8 +69,8 @@ function system(tab, state, lessons = '') {
       BOARD_SHORT,
       'When everything a request asked for is finished and reported, set your own card to done (hq board_update, status done), so a task the manager sent you from their notes ticks itself off.',
       'When the manager asks how things are going, check hq list_sessions / hq read_session and answer in plain, short language: what is done, what is in progress, what needs the manager.',
-      'Pass on the manager\'s approval with send_to_session and when_idle: true, quoting the manager\'s own words; if Claude Code refuses the action all the same, nobody retries it or looks for another way: ask the manager to press the button.',
-      'Ask the manager before anything risky or irreversible (deploys, money, on-chain transactions, deleting data, force pushes).',
+      LEAD_APPROVALS,
+      'Ask the manager before a merge or deploy they have not approved yet, in one question that names everything it covers. Always ask before money, on-chain transactions, deleting data and force pushes.',
       LEAD_MODELS,
       LEAD_REVIEW,
       LEAD_LESSONS,
@@ -87,6 +96,8 @@ function system(tab, state, lessons = '') {
     STEP_LINE,
     LEAD_NAME_LINE,
     OUTPUT_LINE,
+    WORKER_APPROVAL_LINE,
+    COMMAND_LINE,
     RUNNING_RULE,
     KEYS_RULE,
     assistant ? ASSISTANT_NOTES_LINE : NOTES_LINE,

@@ -633,6 +633,9 @@ from the Team Lead and that you did not type it: typed ones in their first line,
 `send_to_session` has `when_idle: true` for a message that passes on your approval: it is never handed over between steps, but
 typed once the session is idle, and what was sent after it waits behind it. Claude Code's own safety check decides by itself
 and may still refuse the action; then nobody looks for a way around it, you press the button.
+An OK you gave once covers that work until it is live: the Team Lead is told not to ask again for each pull request or for
+the deploy after the merge, and to paste your message whole and unchanged. Money, on-chain transactions, deleting data and
+force pushes are always asked. New conversations get this; sessions already running have to be told.
 
 **No "needs you" while the answer is on its way (since 0.18.0).** While a message for a session waits, what its card asks
 is held back: the Team Lead gets no note, and the card, the to-do list, the badges and the phone view do not say it needs
