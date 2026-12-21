@@ -24,15 +24,29 @@ function plainList(rows) {
   return { first, last };
 }
 
+// where the answers begin: { first, plain }, or null when no prompt with answers to choose from is on screen
+function answers(rows) {
+  let first = -1;
+  rows.forEach((l, i) => { if (FIRST.test(l)) first = i; });
+  if (first >= 0 && rows.some((l, i) => i >= first && /^\s*[│┃]?\s*[❯>]\s*\d{1,2}\.\s/.test(l))) return { first, plain: null };
+  const plain = plainList(rows);
+  return plain && { first: plain.first, plain };
+}
+// the answers' rows, up to the blank row or rule under the last one: what is typed into an answer shows there, a status
+// line further down does not
+function answerRows(rows) {
+  const a = answers(rows);
+  if (!a) return [];
+  let end = a.plain ? a.plain.last : rows.findLastIndex((l) => OPTION.test(l));
+  while (end + 1 < rows.length && rows[end + 1].trim() && !RULE.test(rows[end + 1])) end++;
+  return rows.slice(a.first, end + 1);
+}
+
 // rows as drawn -> { text, options } or null when no prompt with answers to choose from is on screen
 function readPrompt(rows) {
-  let first = -1, plain = null;
-  rows.forEach((l, i) => { if (FIRST.test(l)) first = i; });
-  if (first < 0 || !rows.some((l, i) => i >= first && /^\s*[│┃]?\s*[❯>]\s*\d{1,2}\.\s/.test(l))) {
-    plain = plainList(rows);
-    if (!plain) return null;
-    first = plain.first;
-  }
+  const a = answers(rows);
+  if (!a) return null;
+  const { first, plain } = a;
   let top = first - 1;
   while (top >= 0 && !RULE.test(rows[top])) top--;
   const strip = (l) => l.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, '').trim();
@@ -78,4 +92,4 @@ function promptLine(p, max = 300) {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
-module.exports = { readPrompt, waitingPrompt, answeredElsewhere, promptLine, QUIET_MS };
+module.exports = { readPrompt, answerRows, waitingPrompt, answeredElsewhere, promptLine, QUIET_MS };

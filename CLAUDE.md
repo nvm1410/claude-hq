@@ -14,6 +14,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
+| A worker's tab: strip, bar, keyboard, narrow windows | `npm run test:lock` (`-- --shots <dir>`; `-- --no-lock` must fail), about 1 minute. What reaches a worker: `test/type-lock.test.js` (`HQ_TEST_NO_LOCK=1` must fail) |
 | Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
 | Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
 | Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
@@ -119,6 +120,18 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - Claude's tabs use the terminal's alternate screen and keep no scrollback, only the rows on screen. Before building on a
   terminal's history, read xterm's `buffer.active.type` and `buffer.active.length` on a live session. To show older text,
   read the transcript (src/search-read.js says which entries are messages), not the terminal.
+
+## The lock on a worker's tab
+
+- `managerInput` (main.js) is the one way for the manager's keys, pastes and drops into a session, and `src/type-lock.js` decides
+  there. The page never does: a new way to put something into a terminal goes through `hq.input`, never around it.
+- What HQ types itself never passes the lock, and kept keys never set `r.lastManagerInput`: nothing reached that session.
+- A question is what `questionOn` can read (no input box, and answers to choose from). Anything unclear stays locked. Claude draws
+  nothing for a letter a question has no use for: that is how words are told from an answer. After a Claude Code update try
+  words plus Enter, and a real answer, on a permission prompt, a choice with its text field, a plan and the trust question.
+- Read `screen.snap()` for a key only after `settle()` when `busyParsing()`: a settle per key takes about 15 ms and typing lags.
+- The strip is always there on a worker's tab and the bar lies over the terminal, so no terminal changes its size.
+- The page's boot can run before the scripts after app.js have loaded: what the first render needs is loaded before it.
 
 ## Session names
 

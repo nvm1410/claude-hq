@@ -32,6 +32,7 @@ const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
 const { tabToken, authOk, isUuid, transcriptOk } = require('./hq-auth');
+const { createTypeLock } = require('./type-lock');
 const { createTyping, quietIdle, pending, pendingItems } = require('./typing');
 const steps = require('./step-delivery');
 const hold = require('./note-hold');
@@ -216,7 +217,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
+    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -325,6 +326,7 @@ const rcSwitches = { lead: rcSwitch, assistant: rcSwitchA, workers: rcSwitchW };
 let pushTimer = null;
 function push() {
   clearTimeout(pushTimer);
+  typeLock.refresh();
   pushTimer = setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('state', publicState()); }, 30);
 }
 function changed() { save(); push(); }
@@ -608,6 +610,7 @@ function startPty(tab, cols, rows) {
     if (r.screen) r.screen.write(d);
     colourCheck(tab, d);
     emit(tab.id, d);
+    typeLock.output(tab);
   });
   proc.onExit(({ exitCode }) => {
     if (r.proc !== proc) return;
@@ -1812,7 +1815,7 @@ const server = http.createServer(async (req, res) => {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('init', () => {
-  return { state: publicState(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file, tempDir: TEMP, termPaste: process.env.HQ_TERM_PASTE === 'altv' ? 'altv' : 'path' };
+  return { state: publicState(), lockViews: typeLock.views(), buffers: Object.fromEntries(state.tabs.map(t => [t.id, R(t.id).buf])), claude: CLAUDE.file, tempDir: TEMP, termPaste: process.env.HQ_TERM_PASTE === 'altv' ? 'altv' : 'path' };
 });
 ipcMain.handle('fs:list', (_e, dir) => {
   try {
@@ -1829,14 +1832,25 @@ ipcMain.on('pty:ensure', (_e, tabId, cols, rows) => {
   startPty(t, cols, rows);
   remotes.kick(); // Remote switch on (or a disconnect still owed): the lead / the Assistant runs even when another tab is shown
 });
-ipcMain.on('pty:input', (_e, tabId, data) => managerInput(tabId, data));
+ipcMain.on('pty:input', (_e, tabId, data) => managerInput(tabId, String(data)));
 // what the terminal itself sends: focus and mouse reports, and its answers to Claude's questions (device, cursor,
 // mode, colour)
 const notTyping = (d) => /^(?:\x1b\[(?:I|O|<[\d;]+[mM]|M[\s\S]{3}|[?>][\d;]*c|\??\d+;\d+R|0n|\?[\d;]+(?:\$y|u))|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/.test(d);
-// what the manager types into a terminal (also the dev control file's "input", which goes the same way)
+// what the manager types into a terminal (also the dev control file's "input", which goes the same way). In a worker's
+// tab it is locked until they choose to type there (src/type-lock.js)
 function managerInput(tabId, data) {
   const t = tabById(tabId); if (!t) return;
-  const r = R(tabId);
+  if (!typeLock.input(t, data)) managerKeys(t, data);
+}
+const typeLock = createTypeLock({
+  R, tabById, active: () => state.activeTabId, send: (t, d) => managerKeys(t, d), start: (t) => startPty(t), passes: notTyping, log,
+  toLead: (show) => { ensureLead(); const l = leadTab(); if (show) activate(l.id); return l; },
+  onView: (id, v) => { if (win && !win.isDestroyed()) win.webContents.send('lock:view', id, v); },
+  onChange: () => push(),
+});
+ipcMain.on('lock:press', (_e, id, which) => typeLock.pressed(String(id), which));
+function managerKeys(t, data) {
+  const tabId = t.id, r = R(tabId);
   if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
   if (!notTyping(data)) r.lastManagerInput = Date.now();
   if (typing.hold(r, data)) return; // HQ is pasting a message there (about 0.4 s): given back right after its Enter
@@ -2380,6 +2394,11 @@ function devControl() {
     if (c.type === 'shot' && win) { win.webContents.invalidate(); await new Promise(r => setTimeout(r, 300)); fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
+    // {"type":"cdp","calls":[{"method":"Input.imeSetComposition","params":{…}}, …]}: what an input method does (tests)
+    if (c.type === 'cdp' && win) {
+      const dbg = win.webContents.debugger;
+      try { if (!dbg.isAttached()) dbg.attach('1.3'); for (const x of c.calls) { await dbg.sendCommand(x.method, x.params || {}); await new Promise(r => setTimeout(r, c.gap ?? 15)); } } catch (e) { log('dbg', e.message); }
+    }
     if (c.type === 'raw') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.proc) r.proc.write(c.text); }
     if (c.type === 'input') { const t = findTab(c.tab); if (t) managerInput(t.id, String(c.text)); } // plays the manager's own keys (tests)
     if (c.type === 'screen') { const t = findTab(c.tab); const r = t && R(t.id); if (r && r.screen) { await r.screen.settle(); fs.writeFileSync(path.join(DATA, 'screen.txt'), r.screen.rows().join('\n')); } }

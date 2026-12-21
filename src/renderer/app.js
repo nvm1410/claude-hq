@@ -32,6 +32,7 @@ const terms = new Map(); // tabId -> { term, fit, el }
 const kids = new Map();  // dir -> children (cache)
 let expanded = new Set();
 let selected = null;
+const WorkerLock = createWorkerLock(); // worker-lock.js
 
 // ------------------------------------------------------------ boot
 (async () => {
@@ -41,6 +42,7 @@ let selected = null;
   S = init.state;
   expanded = new Set(S.expanded || []);
   selected = S.selected || S.roots[0];
+  WorkerLock.start(init.lockViews);
   applyLayout();
   for (const t of S.tabs) { const x = ensureTerm(t.id); if (init.buffers[t.id]) x.term.write(init.buffers[t.id]); }
   await renderTree();
@@ -393,7 +395,7 @@ function insertPaths(id, paths) {
 
 function ensureTerm(id) {
   if (terms.has(id)) return terms.get(id);
-  const el = h('div', 'term'); el.dataset.id = id;
+  const el = h('div', 'term' + (WorkerLock.isWorker(id) ? ' worker' : '')); el.dataset.id = id;
   $('#terms').append(el);
   const term = new Terminal({
     fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', fontSize: 13, lineHeight: 1.15,
@@ -434,8 +436,9 @@ function ensureTerm(id) {
   });
 
   term.attachCustomKeyEventHandler((e) => {
+    if (WorkerLock.key(id, e)) return false; // a locked worker's tab: Tab goes to the bar's buttons
     if (e.type !== 'keydown') return true;
-    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && term.hasSelection() && !x.held) {
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && term.hasSelection() && !x.held && !WorkerLock.isLocked(id)) {
       const plan = selectionDeletePlan(term);
       if (plan.stops) { e.preventDefault(); deleteSelected(x, plan, e.timeStamp || performance.now()); return false; }
       // a selection on the input box that HQ can't delete exactly: nothing at all (no Backspace at Claude's cursor)
@@ -603,7 +606,8 @@ async function deleteSelected(x, plan, keyAt) {
 // Alt+V if there is an image after all, else Ctrl+V. HQ_TERM_PASTE=altv brings back the old way for images.
 // Every paste writes one `term paste` line to hq.log (ms after the keydown, no clipboard content).
 async function termPaste(id, term, e) {
-  const T = termPasteTimer(e);
+  const T = termPasteTimer(e), x = terms.get(id);
+  x.pasting = (x.pasting || 0) + 1; // the locked tab's bar waits for it (worker-lock.js)
   const altv = (how) => { T.marks.kind = 'image'; T.marks.how = how; hq.pasteWatch(T.id, id); hq.input(id, '\x1bv'); T.mark('input'); };
   try {
     if (TERM_PASTE !== 'altv') {
@@ -628,7 +632,7 @@ async function termPaste(id, term, e) {
     const paths = await termClipFiles(term);
     if (paths.length) { T.marks.kind = 'file'; term.paste(paths.map(quotePath).join(' ') + ' '); T.mark('input'); noteFilePaste('terminal', paths, e.timeStamp); return; }
     T.marks.kind = 'other'; hq.input(id, '\x16'); T.mark('input');
-  } catch { /* the paste just does nothing, as a failed clipboard read did before */ } finally { T.finish(); }
+  } catch { /* the paste just does nothing, as a failed clipboard read did before */ } finally { x.pasting--; T.finish(); }
 }
 // Copied files (Explorer, a Snipping Tool screen recording) for a terminal: neither text nor an image, and Electron's
 // clipboard API cannot list files, so Chromium's own paste is run on the terminal and its paste event, caught before
@@ -758,6 +762,7 @@ function render() {
   for (const t of S.tabs) { ensureTerm(t.id); closedTerms.delete(t.id); }
   for (const [id, x] of terms) if (!S.tabs.some((t) => t.id === id)) { x.term.dispose(); x.el.remove(); terms.delete(id); closedTerms.add(id); }
   for (const [id, x] of terms) x.el.classList.toggle('active', id === S.activeTabId);
+  WorkerLock.render(); // the strip and the bar of a worker's tab (worker-lock.js)
   if (window.Notes) Notes.refresh();
   if (window.Search) Search.refresh(); // its read-only conversation closes when another tab comes to the front (search.js)
   if (window.renderTodo) window.renderTodo(); // the To do button and the drawer (todo.js)
