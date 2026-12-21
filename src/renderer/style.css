@@ -177,6 +177,25 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 #terms { flex: 1; position: relative; min-height: 0; }
 .term { position: absolute; inset: 0; padding: 6px 0 0 10px; visibility: hidden; box-sizing: content-box; }
 .term.active { visibility: visible; }
+/* a worker's tab (worker-lock.js): the strip with its name, always there, so no terminal ever changes size, and the bar
+   that shows when the manager types while it is locked: over the terminal's bottom, or at its top while a question is on */
+#terms .term.worker { top: 26px; }
+#wstrip { position: absolute; left: 0; right: 0; top: 0; height: 26px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #17404f; border-bottom: 1px solid #2b6b80; color: #d5f1fa; font-size: 12px; white-space: nowrap; z-index: 5; }
+#wstrip.hidden, #wlock.hidden, #wlock .hidden { display: none; }
+#wstrip .wtag { flex: none; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #0d2831; background: #7fd0e6; border-radius: 3px; padding: 1px 6px; }
+#wstrip .wname { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+#wstrip .wstate { flex: 0 100 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: #9fcfdd; }
+#wstrip.open .wstate { color: #f3c969; }
+#wlock { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 6; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 9px 12px; background: #1d3038; border: 1px solid #3f8ba3; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.5); color: #e6eef1; font-size: 13px; }
+#wlock.top { bottom: auto; top: 34px; }
+#wlock .wsay { flex: 1 1 220px; min-width: 0; }
+#wlock .whead { margin-right: 8px; }
+#wlock .wsub { color: #a9bfc7; }
+#wlock .wtext { max-height: 4.2em; overflow: auto; margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; color: #fff; }
+#wlock .wrow { flex: none; max-width: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+#wlock .wdrop { background: transparent; border-color: transparent; color: #a9bfc7; }
+#wlock .wdrop:hover { color: #fff; }
+#wlock button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 .term.drop::after { content: "Drop to insert path"; position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 8px; display: grid; place-items: center; color: var(--accent); background: rgba(217,119,87,.06); pointer-events: none; font-size: 15px; }
 /* the manager's to-do list (todo.js): the button in the top row, orange while a session waits for an answer, and the
    drawer under it, over the board. The top row stays free (the drawer and #todoBack start below it, and the drawer's

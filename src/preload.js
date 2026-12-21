@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('hq', {
   listDir: (p) => ipcRenderer.invoke('fs:list', p),
   ensure: (id, cols, rows) => ipcRenderer.send('pty:ensure', id, cols, rows),
   input: (id, data) => ipcRenderer.send('pty:input', id, data),
+  lockPress: (id, which) => ipcRenderer.send('lock:press', id, which), // a worker's tab: 'lead', 'here' or 'drop'
+  onLockView: (fn) => ipcRenderer.on('lock:view', (_e, id, v) => fn(id, v)),
   resize: (id, cols, rows) => ipcRenderer.send('pty:resize', id, cols, rows),
   newTab: (cwd, opts) => ipcRenderer.invoke('tab:new', cwd, opts),
   closeTab: (id) => ipcRenderer.send('tab:close', id),

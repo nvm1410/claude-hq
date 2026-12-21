@@ -605,6 +605,33 @@ every conversation and in your notes. Escape closes it and the focus goes back w
 - **How** (`src/search.js`, `src/search-worker.js`): a worker thread reads the conversations the first time you search and
   later only what was added. It ends after 30 minutes without a search, which frees its memory.
 
+## A worker's tab is locked for typing (since 0.22.0)
+
+So a request meant for the Team Lead never lands in a worker. A tab the Team Lead opened has a blue-green strip at the top:
+*Worker*, its name, and whether you can type there. When you start to type, nothing reaches the worker; a bar shows *This is a
+worker* with what you typed and two buttons:
+
+- **Write to Team Lead** opens the Team Lead's tab and puts the text into its input box, behind what is there already. Not
+  sent. If the Team Lead is at a question or not running, the text waits and goes in when its input box is back.
+- **Type here anyway** puts the text into this tab's input box, not sent, and unlocks the tab until you go to another tab.
+
+*Throw away* deletes the text; Esc only puts the bar away, your next key brings it back with the text. **Tab** goes from the
+terminal to the buttons. Text you leave there is kept while Claude HQ runs, also when the tab is closed and reopened.
+
+- **Kept like text you typed**: Vietnamese input methods, pastes, pictures (Ctrl+V) and dropped files. Enter does nothing. Esc
+  and Ctrl+C would stop the worker, so they are locked too.
+- **Claude Code's own questions work at once**: permission, trust, choices, plan approval, also the text field of a question.
+  Only your own keys go there, HQ adds none. Not taken as an answer: what you are typing when a question comes up, a key within
+  0.7 s after it came up, and words a question has no field for; then the bar shows above the question. When HQ cannot read
+  the screen, the tab stays locked.
+- **Reading is free**: scrolling, Page Up / Down, selecting, copying, the search and HQ's shortcuts.
+- **Not locked**: the Team Lead, the Assistant, and every session you opened yourself. This holds after a restart and after
+  *Reopen closed session* too.
+- What HQ types itself goes in as before, also while your text is kept. The Claude app on your phone is not locked: there a
+  session's name starts with *HQ -*. The phone page cannot write to a session at all.
+- Code: `src/type-lock.js` (decides), `src/held-text.js` (the kept text), `src/renderer/worker-lock.js` (strip and bar);
+  `type lock:` lines in `hq.log`, without any text. Checks: `test/type-lock.test.js`, `npm run test:lock`.
+
 ## What HQ types into a session (since 0.15.0)
 
 Worker reports to the Team Lead, messages between sessions, *Ask the Team Lead* and a note's *Send to…* are typed into
@@ -671,6 +698,9 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.22.0** A worker's tab is locked for typing, so nothing meant for the Team Lead lands there by mistake. A strip shows the
+  worker's name; when you type, a bar offers *Write to Team Lead* (brings your text along, not sent) or *Type here anyway*.
+  Claude's own questions still take your answer at once.
 - **0.21.1** Fewer questions about approvals. An OK you gave once covers that work until it is live: the Team Lead does not
   ask again and passes your message on whole, and workers run merges and scripts in a way that stops less often at a yes/no
   prompt. Money, on-chain transactions, deleting data and force pushes are still always asked. New conversations only.
@@ -717,6 +747,7 @@ active one start when you first click them.
 | Electron main: state, ptys (`@lydell/node-pty`), local server | `src/main.js` |
 | The Assistant role, who may add to notes | `src/roles.js` |
 | Remote Control for the Team Lead, the Assistant and the workers | `src/remotes.js` (which tabs), `src/worker-remote.js` (when a worker), `src/remote.js` (one tab), `src/remote-switch.js` (presses: two clicks to turn off, the wake guard, where each came from); read on the tab's headless screen (`src/screen.js`) |
+| Typing locked in a worker's tab: what is kept, what counts as an answer | `src/type-lock.js`, `src/held-text.js`; strip and bar in `src/renderer/worker-lock.js` |
 | No key into a prompt: which hook comes before one, and the answer that waits | `src/step-gate.js` |
 | The X hides to the tray, quitting asks first | `src/closing.js` |
 | Phone page: sending it and asking for presses / what a phone may do, pairing / what it shows | `src/phone.js` / `src/phone-actions.js` / `src/phone-data.js`; the server and the page are in `phone-view/`, the Phone window is `src/renderer/phone.js` |
@@ -774,7 +805,7 @@ with real clicks and keys), `npm run test:top` (the top row at many window sizes
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
-`dump`, `activate`, `new`, `quit`, `size` (window width / height), `rcscreen` (what the Remote switch reads on the
+`dump`, `activate`, `new`, `quit`, `cdp` (calls to Chromium's own debugger, e.g. an input method: `{"type":"cdp","calls":[{"method":"Input.imeSetComposition","params":{…}}]}`), `size` (window width / height), `rcscreen` (what the Remote switch reads on the
 lead's screen, to `rcscreen.json`; `"tab":"…"` for a worker), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
