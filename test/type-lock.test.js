@@ -185,6 +185,39 @@ test('a question that comes up right under the first key takes it as text; words
   assert.strictEqual(h.views.w.text, 'hello 1');
 });
 
+test('Enter after a pause, meant to send the kept text, does not press the default of a question that came up meanwhile', async () => {
+  const h = setup();
+  await h.type('give me a '); h.w.ask('Delete the folder?'); await h.type('list'); await h.rest(900);
+  h.key('\r'); await h.rest();
+  assert.deepStrictEqual(h.w.answers, []);
+  h.key('\x1b[B'); await h.rest(); h.key('\r'); await h.rest(); // an arrow first: that is an answer
+  assert.deepStrictEqual(h.w.answers, ['\r']);
+});
+
+test('"1", Enter answers one question, also when the next one follows without a pause', async () => {
+  const h = setup(); h.w.next = 'And the second?'; h.w.ask('The first?'); await h.rest();
+  h.key('1'); await sleep(100); h.key('\r'); await h.rest();
+  assert.deepStrictEqual(h.w.answers, ['1']);
+  h.key('\r'); await h.rest();
+  assert.deepStrictEqual(h.w.answers, ['1', '\r']);
+});
+
+test('a clock running below a question does not make words an answer', async () => {
+  const h = setup(); h.w.ask('Delete the folder?'); await h.rest();
+  let n = 0; const iv = setInterval(() => h.w.screen.write('\x1b7\x1b[12;1H  ' + (++n) + 's\x1b8'), 12);
+  await h.type('hello 1 there\r', 60); await h.rest(); clearInterval(iv);
+  assert.deepStrictEqual(h.w.answers, []);
+  assert.strictEqual(h.views.w.text, 'hello 1 there');
+});
+
+test('a picture into a question\'s text field, drawn late, with words behind it', async () => {
+  const h = setup(), c = h.w, w = c.write; c.field = true;
+  c.write = (d) => { if (/png/.test(d)) setTimeout(() => { c.note += '[Image #1]'; c.paint(); }, 700 / X); else w(d); };
+  c.ask('Which one?'); await h.rest(); h.key(paste('C:\\T\\x.png')); await h.type('look', 20); await h.rest(1500); h.key('\r'); await h.rest();
+  assert.deepStrictEqual(c.answers, ['[Image #1]look⏎']);
+  assert.ok(!h.views.w);
+});
+
 test('a screen HQ can not read stays locked', async () => {
   const h = setup();
   h.w.screen.write('\x1b[2J\x1b[HSomething else entirely'); await h.rest(100);
@@ -213,6 +246,58 @@ test('a Team Lead that is not running is started; its text and what is typed mea
   assert.deepStrictEqual(h.lead.got, []);
   r.ready = true; await h.rest(1500);
   assert.strictEqual(h.lead.box, 'one two');
+});
+
+test('an Enter pressed while the Team Lead starts or while the text goes in never sends that text', async () => {
+  for (const wait of [300, 0]) {
+    const h = setup(), r = h.rt.lead, p = r.proc;
+    if (wait) { r.proc = null; r.ready = false; }
+    await h.type('delete it?'); h.press('lead'); await h.rest(wait || 60);
+    r.proc = p; h.key('\r', 'lead'); await h.rest(500); r.ready = true; await h.rest(1500);
+    assert.ok(!h.lead.sent.some(Boolean), 'sent: ' + h.lead.sent);
+    assert.strictEqual(h.lead.box, 'delete it?');
+  }
+});
+
+test('a Team Lead stuck at a start screen HQ does not know still gets the manager\'s keys', async () => {
+  const h = setup(), r = h.rt.lead; r.ready = false;
+  h.lead.screen.write('\x1b[2J\x1b[HLogin: paste the code');
+  await h.type('x'); h.press('lead'); await h.rest(500);
+  for (const k of ['\r', '\x1b', '\x03']) h.key(k);
+  assert.deepStrictEqual(h.lead.got, ['\r', '\x1b', '\x03']);
+  await h.rest(8500); h.key('7');
+  assert.strictEqual(h.lead.got.at(-1), '7');
+  h.tabs.shift(); await h.rest(300); // or it waits for that input box for good
+});
+
+test('unlocked, left and locked again while its text still waits: new keys are kept, not queued behind it', async () => {
+  const h = setup(), r = h.rt.w; r.ready = false;
+  await h.type('abc'); h.press('here'); await h.rest(300); h.go('lead'); h.go('w');
+  await h.type('for the lead\r'); await h.rest(300); r.ready = true; await h.rest(1500);
+  assert.deepStrictEqual(h.w.sent, []); assert.strictEqual(h.w.box, 'abc');
+  assert.strictEqual(h.views.w.text, 'for the lead');
+});
+
+test('Vietnamese corrections on their way while the button is pressed still act on the right letters', async () => {
+  await Promise.all([1, 4, 9, 14].flatMap((n) => [0, 15, 60].map(async (gap) => {
+    const h = setup();
+    for (const k of TELEX.slice(0, n)) h.key(k, 'w');
+    h.press('lead');
+    for (const k of TELEX.slice(n)) { h.key(k, 'w'); if (gap) await sleep(gap); }
+    await h.rest(2500);
+    assert.strictEqual(h.lead.box, 'đường cũ được', `after ${n} keys, ${gap} ms apart`);
+    assert.deepStrictEqual(h.w.got, []);
+  })));
+});
+
+test('a question in the Team Lead between a picture and the text behind it: the rest waits, and nothing answers it', async () => {
+  const h = setup();
+  await h.type('see '); h.key(paste('C:\\T\\x.png')); await h.type(' here'); h.press('lead'); await sleep(350);
+  h.key(' ', 'lead'); h.key('1', 'lead'); h.lead.ask('Run it?'); await h.rest(3500);
+  assert.deepStrictEqual(h.lead.answers, []);
+  h.key('2'); await h.rest(2000);
+  assert.deepStrictEqual(h.lead.answers, ['2']);
+  assert.strictEqual(h.lead.box, 'see [Image #1] here 1');
 });
 
 test('what HQ types itself goes in as if nobody was there, also while keys are kept', async () => {

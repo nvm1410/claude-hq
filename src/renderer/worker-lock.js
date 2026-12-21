@@ -39,7 +39,7 @@ function createWorkerLock() {
     bar.classList.toggle('wait', wait);
     bar.classList.toggle('top', !!v.question); // never over a question
     set(head, wait ? 'Your text is kept' : 'This is a worker');
-    set(sub, wait ? 'It goes into the input box as soon as that is back.' : v.text ? 'Kept here, not sent:' : 'Nothing reached it. Enter, Esc and Ctrl+C are locked too.');
+    set(sub, wait ? 'It goes into the input box as soon as that is back.' : v.text ? (v.question ? 'Kept here, not sent. Enter waits until you pick an answer:' : 'Kept here, not sent:') : 'Nothing reached it. Enter, Esc and Ctrl+C are locked too.');
     if (text.textContent !== (v.text || '')) { set(text, v.text || ''); text.scrollTop = text.scrollHeight; } // the newest words in sight
     drop.classList.toggle('hidden', !v.text);
     row.classList.toggle('hidden', wait);

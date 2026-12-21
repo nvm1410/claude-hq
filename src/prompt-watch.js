@@ -32,7 +32,15 @@ function answers(rows) {
   const plain = plainList(rows);
   return plain && { first: plain.first, plain };
 }
-const answersFrom = (rows) => { const a = answers(rows); return a ? a.first : -1; };
+// the answers' rows, up to the blank row or rule under the last one: what is typed into an answer shows there, a status
+// line further down does not
+function answerRows(rows) {
+  const a = answers(rows);
+  if (!a) return [];
+  let end = a.plain ? a.plain.last : rows.findLastIndex((l) => OPTION.test(l));
+  while (end + 1 < rows.length && rows[end + 1].trim() && !RULE.test(rows[end + 1])) end++;
+  return rows.slice(a.first, end + 1);
+}
 
 // rows as drawn -> { text, options } or null when no prompt with answers to choose from is on screen
 function readPrompt(rows) {
@@ -84,4 +92,4 @@ function promptLine(p, max = 300) {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
-module.exports = { readPrompt, answersFrom, waitingPrompt, answeredElsewhere, promptLine, QUIET_MS };
+module.exports = { readPrompt, answerRows, waitingPrompt, answeredElsewhere, promptLine, QUIET_MS };

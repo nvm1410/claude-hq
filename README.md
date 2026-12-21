@@ -622,7 +622,8 @@ terminal to the buttons. Text you leave there is kept while Claude HQ runs, also
   and Ctrl+C would stop the worker, so they are locked too.
 - **Claude Code's own questions work at once**: permission, trust, choices, plan approval, also the text field of a question.
   Only your own keys go there, HQ adds none. Not taken as an answer: what you are typing when a question comes up, a key within
-  0.7 s after it came up, and words a question has no field for; then the bar shows above the question. When HQ cannot read
+  0.7 s after it came up, and words a question has no field for; then the bar shows above the question. While it shows your text, Enter alone does not
+  answer either: pick an answer with its number or an arrow key first. When HQ cannot read
   the screen, the tab stays locked.
 - **Reading is free**: scrolling, Page Up / Down, selecting, copying, the search and HQ's shortcuts.
 - **Not locked**: the Team Lead, the Assistant, and every session you opened yourself. This holds after a restart and after
