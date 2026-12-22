@@ -8,7 +8,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { endTrees } = require('../src/tree-end');
+const { endTrees, closeTerminal, savingNow } = require('../src/tree-end');
+const pty = require('@lydell/node-pty');
 
 const win = process.platform === 'win32';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -81,4 +82,35 @@ test('the sessions are ended also when the helper does not answer', { skip: !win
     assert.ok(r && r.error, JSON.stringify(o)); assert.ok(Date.now() - t0 < 5000);
     assert.ok(await until(() => !alive(s.claude.pid), 1000), 'its Claude is gone ' + JSON.stringify(o));
   }
+});
+
+// node-pty's own kill() stops Claude a moment after the terminal closes, in the middle of its last save. This "Claude"
+// takes 700 ms to save when its terminal closes
+const SAVER = String.raw`
+const fs = require('fs'), f = process.argv[2];
+fs.writeFileSync(f + '.ready', '');
+process.on('SIGHUP', () => { fs.writeFileSync(f + '.tmp', 'half'); setTimeout(() => { fs.renameSync(f + '.tmp', f); process.exit(); }, 700); });
+setInterval(() => {}, 1000); setTimeout(() => process.exit(), 30000);
+`;
+async function saver(kill) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-save-')), f = path.join(dir, 'save'), js = path.join(dir, 'saver.js');
+  fs.writeFileSync(js, SAVER);
+  const p = pty.spawn(process.execPath, [js, f], { cols: 80, rows: 20, cwd: dir, useConpty: true });
+  assert.ok(await until(() => fs.existsSync(f + '.ready')));
+  await endTrees([{ pid: () => p.pid, kill: () => kill(p) }]).all;
+  assert.ok(!alive(p.pid));
+  return { saved: fs.existsSync(f), half: fs.existsSync(f + '.tmp') };
+}
+test('a session finishes its last save when its terminal is closed', { skip: !win }, async () => {
+  assert.deepStrictEqual(await saver(closeTerminal), { saved: true, half: false });
+});
+test('with node-pty\'s own kill it does not (so the check above can fail)', { skip: !win }, async () => {
+  assert.strictEqual((await saver((p) => p.kill())).saved, false);
+});
+test('a save going on now is told from an old leftover, by name and time only', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-saving-')), f = path.join(dir, '.claude.json.tmp.12.ab');
+  assert.strictEqual(savingNow(dir), false);
+  fs.writeFileSync(f, ''); assert.strictEqual(savingNow(dir), true);
+  fs.utimesSync(f, new Date(Date.now() - 60000), new Date(Date.now() - 60000)); assert.strictEqual(savingNow(dir), false);
+  assert.strictEqual(savingNow(path.join(dir, 'none')), false);
 });

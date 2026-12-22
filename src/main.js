@@ -24,10 +24,12 @@ const stepGate = require('./step-gate');
 const { createPhoneActions } = require('./phone-actions');
 const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
-const { endTrees } = require('./tree-end');
+const { endTrees, closeTerminal } = require('./tree-end');
 const idleNote = require('./idle-note');
-const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
+const { createTodos, closedNote, reopenedNote, unskippedNote, isLater } = require('./todos');
+const closeWhenDone = require('./close-when-done');
 const skipped = require('./skipped');
+const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
 const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
@@ -73,7 +75,8 @@ if (!GOT_LOCK) { app.exit(0); process.exit(0); }
 if (process.argv.includes('--quit')) { app.exit(0); process.exit(0); }
 fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
-function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
+const { createLog, worthLogging } = require('./log');
+const log = createLog(LOG);
 // What a Claude Code shell sets for the commands it runs (checked in Claude Code 2.1.x). An HQ started from one (e.g.
 // relaunched by an install script) would pass it all on to every tab and keys_run command.
 // - CLAUDE_SESSION_ENV: the markers that say "running inside Claude Code" and the parent session's ids, socket and
@@ -466,10 +469,11 @@ function updateContext(tab, force) {
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
 // the last few closed workers, so the lead can see which model did which task
-function recentlyClosed() {
-  const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, 5);
+function recentlyClosed(all = false) {
+  const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, all ? 100 : 5);
   if (!list.length) return '';
-  return '\n\nRecently closed workers:\n' + list.map(c => `- ${c.tab.name} (${path.basename(c.tab.cwd)}): ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}${c.summary ? ' — ' + c.summary.slice(0, 120) : ''}`).join('\n');
+  const n = state.closedWorkers.length - list.length;
+  return `\n\n${all ? 'Closed' : 'Recently closed'} workers (not running; read_session can read them, nothing can be sent to them):\n` + list.map(c => closedLine(c, `, ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}`)).join('\n') + (n ? `\n…and ${n} older ones: closed: true lists them all.` : '');
 }
 // a worktree's main repo, for its lessons (worktree.js): looked up in the background, once per folder; spawn_session
 // waits for it, other starts use it as soon as it is known
@@ -680,7 +684,7 @@ const ending = new Map(); // tabId -> resolves once its Claude is gone
 const treesEnding = new Set(); // what a quit waits for
 function killPty(...tabIds) {
   const list = [];
-  for (const id of tabIds) { const r = rt.get(id); if (r && r.proc) { const p = r.proc; r.proc = null; list.push({ id, pid: () => p.pid, kill: () => p.kill() }); } }
+  for (const id of tabIds) { const r = rt.get(id); if (r && r.proc) { const p = r.proc; r.proc = null; list.push({ id, pid: () => p.pid, kill: () => closeTerminal(p) }); } }
   if (!list.length) return Promise.resolve();
   const { dead, all } = endTrees(list, { log });
   for (const { id } of list) { const d = dead.then(() => { if (ending.get(id) === d) ending.delete(id); }); ending.set(id, d); }
@@ -779,6 +783,21 @@ async function idleInFact(r) {
   const snap = r.screen.snap();
   return inputText(snap) !== null && !working(snap);
 }
+// close_session with when_done (src/close-when-done.js); true when it closed the tab
+async function closeIfDone(t, r) {
+  if (r.live !== 'waiting' || !r.screen) return false;
+  await r.screen.settle();
+  if (rt.get(t.id) !== r || !r.screen || !state.tabs.includes(t)) return false;
+  const what = closeWhenDone.look(t, r, { card: state.board[t.id], prompt: prompting.has(t.id) || devPrompts.has(t.id), pending: pending(r).length, empty: atEmptyPrompt(r.screen.snap()),
+    typing: typeLock.isWorker(t) && !typeLock.locked(t), keysRunning: keys.running(t.id).length });
+  if (!what) return false;
+  if (what !== 'close') { log('close when done:', t.name, '- still an old card'); save(); toItsLead(t, what.tell); return false; }
+  const m = t.closeWhenDone;
+  updateContext(t, true);
+  closeWorker(t, 'Team Lead', m.summary, { keepCard: m.keepCard });
+  log('close when done:', t.name);
+  return true;
+}
 let quietBusy = false;
 setInterval(async () => {
   if (quietBusy) return;
@@ -794,6 +813,7 @@ setInterval(async () => {
       const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
       if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
+      if (t.closeWhenDone && await closeIfDone(t, r)) break; // the list of tabs changed: go on in 2 s
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
       if (!quiet && !r.leftToManager) continue;
@@ -860,6 +880,10 @@ function tellTicks() {
   if (tabs.length) save();
   tellLead(note);
 }
+// the manager postpones an item to a day, or ('') brings it back now
+ipcMain.handle('todo:later', (_e, id, day) => {
+  try { const x = todos.update(String(id), { showOn: String(day || '') }); log('todo:', x.id, x.showOn ? 'postponed to ' + x.showOn : 'shown again now', 'by the manager'); push(); return { ok: true }; } catch (e) { log('todo:', e.message); return { error: e.message }; }
+});
 ipcMain.handle('todo:do', (_e, what, id, on, text) => (['tick', 'remove', 'skip'].includes(what) ? todoDo(what, String(id), !!on, String(text || '')) : { error: 'unknown' }));
 
 // Sessions waiting at a prompt only the manager can answer (src/prompt-watch.js): looked at every 2 s, shown in the
@@ -898,8 +922,10 @@ async function lookForPrompts() {
 setInterval(() => { lookForPrompts().catch((e) => log('prompt:', e.message)); }, 2000).unref();
 
 // ---------------------------------------------------------------- auto-resume after a restart HQ started (src/restart-note.js)
+// a session at rest whose keys_run command still runs (its call was cut off or moved to the background) is at work
+const liveNow = (t) => (R(t.id).live === 'waiting' && keys.running(t.id).length ? 'working' : R(t.id).live);
 function busyNow() {
-  return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+  return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: liveNow(t), boardStatus: (state.board[t.id] || {}).status })));
 }
 // after announce_restart: keep the marker's busy list current until HQ stops (an install script kills HQ ~30 s later)
 let pendingRestart = null;
@@ -1008,7 +1034,7 @@ function capClosed(list) {
 }
 function closeWorker(tab, by, summary, { keepCard = false } = {}) {
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
-  const entry = { tab: { ...tab, initialTask: null, held: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  const entry = { tab: { ...tab, initialTask: null, held: undefined, closeWhenDone: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
   if (!keepCard) { entry.cleared = true; entry.clearedAt = entry.closedAt; }
   state.closedWorkers = capClosed([entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)]);
   closeTab(tab.id, 'lead');
@@ -1047,13 +1073,11 @@ function reopenWorker(id) {
   return tab;
 }
 // close_session takes an id or a name; a partial name only when it matches exactly one session
-function findSessionStrict(ref) {
-  const r = String(ref || '').trim().toLowerCase(); if (!r) return null;
-  const exact = state.tabs.find(t => t.id === r) || state.tabs.find(t => t.name.toLowerCase() === r);
-  if (exact) return exact;
-  const some = state.tabs.filter(t => t.id.startsWith(r) || t.name.toLowerCase().includes(r));
-  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} sessions (${some.map(t => `${t.name} [id ${t.id}]`).join(', ')}). Use the exact name or id.`);
-  return some[0] || null;
+const findSessionStrict = (ref) => findOpen(state.tabs, ref);
+// what to say when no open session matches: a closed one is not written to
+function noSession(ref) {
+  let c = null; try { c = findClosed(state.closedWorkers || [], ref); } catch { c = true; }
+  return new Error(c ? `"${ref}" is a closed session: read_session can read it, but nothing can be sent to it. Only the manager can reopen it (folder tree, right-click its folder).` : `No session matches "${ref}". See list_sessions.`);
 }
 
 function ensureLead() {
@@ -1197,13 +1221,13 @@ const T = {
     }, required: ['reason'] },
   },
   list_sessions: {
-    description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline; then the workers closed last.',
+    inputSchema: { type: 'object', properties: { closed: { type: 'boolean', description: 'true: every closed worker HQ still knows (up to 100), not only the last 5. Default false.' } } },
   },
   read_session: {
-    description: 'Read another session\'s recent conversation (requests and replies, tool use summarised, long messages clipped) plus its board card. Use it to pick up context or check on another session\'s work.',
+    description: 'Read another session\'s recent conversation (requests and replies, tool use summarised, long messages clipped) plus its board card. Use it to pick up context or check on another session\'s work. Also reads a closed worker HQ still knows (marked CLOSED in the answer); that never reopens it.',
     inputSchema: { type: 'object', properties: {
-      session: { type: 'string', description: 'Session name or id from list_sessions.' },
+      session: { type: 'string', description: 'Session name or id from list_sessions, open or closed.' },
       last_messages: { type: 'number', description: 'How many recent messages (default 10, max 200).' },
       include_brief: { type: 'boolean', description: 'Also return the Team Lead\'s brief (its first message). Default false.' },
     }, required: ['session'] },
@@ -1303,6 +1327,7 @@ const LEAD_T = {
       project: { type: 'string', description: 'Optional: the project it belongs to, e.g. "signal-desk".' },
       session: TODO_SESSION,
       optional: TODO_OPTIONAL,
+      show_on: { type: 'string', description: 'Optional: the day the manager should see it (year-month-day, their local date), when it makes no sense before. Until then it is folded away under Later and not counted; it comes back by itself.' },
     }, required: ['text'] },
   },
   todo_update: {
@@ -1310,6 +1335,7 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from todo_list.' },
       text: { type: 'string' }, project: { type: 'string' }, session: TODO_SESSION, optional: TODO_OPTIONAL,
+      show_on: { type: 'string', description: 'Postpone it to this day (year-month-day); empty text shows it now. The manager can postpone items too: don\'t undo that without a reason.' },
     }, required: ['id'] },
   },
   todo_list: {
@@ -1351,6 +1377,7 @@ const LEAD_T = {
       summary: { type: 'string', description: 'One line: what it delivered. Kept with the closed session and shown on its card if you keep it.' },
       keep_card: { type: 'boolean', description: 'Keep its card on the board under Closed instead of clearing it. Default false. Rarely needed.' },
       force: { type: 'boolean', description: 'Close even while it is working or at a permission prompt (stops that work). Only when the manager asked for it.' },
+      when_done: { type: 'boolean', description: 'true: if it is still busy, close it by itself once it has finished: card on done, idle, nothing of its own running, no question or request for the manager open. false: take such a request back.' },
     }, required: ['session', 'summary'] },
   },
   clear_card: {
@@ -1478,15 +1505,21 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
-      }).join('\n') + recentlyClosed() || 'No sessions.';
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
+      }).join('\n') + recentlyClosed(a.closed === true) || 'No sessions.';
     case 'read_session': {
-      const t = findSessionStrict(a.session);
-      if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
+      const found = findToRead(state.tabs, state.closedWorkers || [], a.session);
+      if (!found) throw new Error('No session matches "' + a.session + '", open or closed. Use list_sessions (closed: true lists every closed one).');
+      if (found.closed) {
+        const x = found.closed, k = x.card || {}, conv = transcripts.read(x.tab.sessionId, x.tab.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
+        return `CLOSED session ${x.tab.name} (folder ${x.tab.cwd}), closed ${new Date(x.closedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC by ${x.closedBy === 'manager' ? 'the manager' : 'the ' + (x.closedBy || 'Team Lead')}. It is not running and nothing can be sent to it; reading does not reopen it.\n` +
+          `${x.summary ? 'Closed with: ' + x.summary + '\n' : ''}Its last card: ${k.status || '-'} — ${k.headline || ''}\n${k.summary ? 'Summary: ' + k.summary + '\n' : ''}--- last ${n} messages ---\n${conv}`;
+      }
+      const t = found.tab;
       const c = state.board[t.id] || {};
       const conv = transcripts.read(t.sessionId, t.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
-      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + skippedMark(t, c) + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
+      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(liveNow(t))}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + skippedMark(t, c) + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
     }
     case 'notes_list':
       return notes.listText();
@@ -1551,10 +1584,11 @@ async function callTool(tab, name, a = {}, call = null) {
         if (!t && String(a.session).trim()) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
         session = t ? { id: t.id, name: t.name } : null;
       }
-      const x = name === 'todo_add' ? todos.add({ text: a.text, project: a.project, session, optional: a.optional }, tab.name) : todos.update(a.id, { text: a.text, project: a.project, session, optional: a.optional });
+      const p = { text: a.text, project: a.project, session, optional: a.optional, showOn: a.show_on };
+      const x = name === 'todo_add' ? todos.add(p, tab.name) : todos.update(a.id, p);
       log('todo:', x.id, name === 'todo_add' ? 'added' : 'changed', 'by the Team Lead');
       push();
-      return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}`;
+      return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}${isLater(x) ? ` (shown again on ${x.showOn})` : ''}`;
     }
     case 'todo_finish': {
       if (!lead) break;
@@ -1578,11 +1612,19 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!t) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
       if (t.role === 'lead' || t.id === tab.id) throw new Error('The Team Lead cannot be closed with close_session.');
       if (t.role === 'assistant') throw new Error(`"${t.name}" is the manager's Assistant: it works for the manager directly, so only the manager closes it.`);
+      if (a.when_done === false) { const had = closeWhenDone.cancel(t); if (had) changed(); return had ? `"${t.name}" stays open: the request to close it when done is taken back.` : `"${t.name}" was not going to be closed by itself. Nothing changed.`; }
       const summary = String(a.summary || '').trim();
       if (!summary) throw new Error('Give a one-line summary of what it delivered.');
       const live = R(t.id).live;
-      if (!a.force && ['working', 'starting', 'needs_approval'].includes(live)) throw new Error(`"${t.name}" is ${liveLabel(live)}, so it was not closed. Wait until it finishes, or pass force: true only if the manager asked for it.`);
       const keepCard = a.keep_card === true;
+      const busy = ['working', 'starting', 'needs_approval'].includes(live), card = state.board[t.id] || {}, keysOn = keys.running(t.id).length;
+      if (!a.force && a.when_done === true && !(live === 'paused' || live === 'exited')) {
+        closeWhenDone.ask(t, { summary, keepCard, busy: busy || !!keysOn || card.status !== 'done' });
+        changed();
+        log('close when done: asked for', t.name);
+        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager. You need not look again; when_done: false takes this back.`;
+      }
+      if (!a.force && (busy || keysOn)) throw new Error(`"${t.name}" is ${busy ? liveLabel(live) : 'still running a keys_run command'}, so it was not closed. Pass when_done: true to have it closed by itself once it has finished, or force: true only if the manager asked for it.`);
       updateContext(t, true);
       closeWorker(t, 'Team Lead', summary, { keepCard });
       return `It ran on ${runTag(t)} (context ${ctxLabel(t.ctx)}). ` + (keepCard
@@ -1666,7 +1708,7 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'send_to_session': {
       if (!lead) break;
       const t = findSessionStrict(a.session);
-      if (!t) throw new Error('No session matches "' + a.session + '". See list_sessions.');
+      if (!t) throw noSession(a.session);
       if (t.id === tab.id) throw new Error('That is you.');
       const tr = R(t.id);
       const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
@@ -1730,7 +1772,7 @@ function onHook(tab, ev) {
   const r = R(tab.id);
   stepGate.hook(r, ev);
   lessonMemory.hook(tab, r, ev);
-  if (!/^(PreToolUse|SubagentStop)$/.test(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
+  if (worthLogging(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
@@ -2367,7 +2409,7 @@ function createTray() {
 // or waiting on something. The question is HQ's own dialog; if the page does not show it within 2.5 s (hung), Windows' own.
 let quitAsk = null;
 function requestQuit(from) {
-  const b = closing.quitBusy(state.tabs.map(t => ({ name: t.name, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+  const b = closing.quitBusy(state.tabs.map(t => ({ name: t.name, live: liveNow(t), boardStatus: (state.board[t.id] || {}).status })));
   log('quit asked from the', from + ':', b.active.length, 'working,', b.waiting.length, 'waiting on something');
   if (!b.active.length && !b.waiting.length) return app.quit();
   bringUp();

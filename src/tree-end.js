@@ -1,6 +1,6 @@
 // Ends a terminal together with everything its Claude session started (plugin and tool servers: cmd > npx > cmd > node).
 //
-// Ending only the terminal is not enough: node-pty kills Claude outright, so Claude can't end its own servers, and one
+// Ending only the terminal is not enough: Claude may not get to end its own servers, and one
 // that does not stop when its input closes stays for good. firebase-tools' does not, and then grows by a gigabyte a
 // minute (measured 13 Dec 2026, up to 5.4 GB). It depends on timing, so a check that finds none left proves little.
 //
@@ -9,8 +9,27 @@
 // is not touched. Windows soon gives a process number to another program, so a number alone proves nothing: the helper
 // opens a handle on each process it finds (Windows can't reuse the number while it is open), compares the start time, and
 // ends it through that handle. A root counts only if HQ itself started it.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { spawn } = require('child_process');
 const { waitGone } = require('./closing');
+
+// Closes the terminal and lets Claude end by itself: it saves ~/.claude.json on its way out. node-pty's own kill() closes
+// the terminal and then kills everything in it some 0.05 to 0.4 s later, in the middle of that save, which left
+// .claude.json.tmp.<number> files behind (10 of the 11 of 20 to 22 Dec 2026 lie within 0.3 s of a session HQ ended). The list
+// it kills by comes from _getConsoleProcessList: an empty one leaves only the closing. What has not ended after GONE_MS
+// is ended by the helper below.
+function closeTerminal(p) {
+  if (p._agent && typeof p._agent._getConsoleProcessList === 'function') p._agent._getConsoleProcessList = () => Promise.resolve([]);
+  p.kill();
+}
+// is some Claude writing that file right now? By the names only; an old leftover does not count
+const CONFIG = process.env.CLAUDE_CONFIG_DIR || os.homedir();
+function savingNow(dir = CONFIG, now = Date.now()) {
+  try { return fs.readdirSync(dir).some((f) => /^\.claude\.json\.tmp\./.test(f) && now - fs.statSync(path.join(dir, f)).mtimeMs < 3000); } catch { return false; }
+}
+const GONE_MS = 2500; // Claude needs 0.5 to 2 s; now and then it hangs after its save
 
 // stdin: one line ("go", or the end of HQ) once the sessions were ended. stdout: {ready, n}, then {done, ended, left}.
 const HELPER = String.raw`
@@ -47,13 +66,14 @@ $left = @($held.Values | Where-Object { $_.name -ne 'conhost.exe' -and -not $_.p
 [Console]::Out.WriteLine((@{ done = $true; ended = @($ended); left = @($left) } | ConvertTo-Json -Compress))
 `;
 
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const after = (ms, value) => new Promise((r) => setTimeout(() => r(value), ms));
 
 // list: [{ pid(), kill }] of terminals HQ started (node-pty knows the number only once the terminal has connected, about
 // 0.1 s after its start, and gives 0 until then: pidMs is how long to wait for it). Returns { dead, all }: dead resolves once the Claudes are gone (a new one
 // may start in the same tab then), all once the rest of their processes is gone too, with { ended, left } (names), or
 // { error } when the helper did not work. The sessions are ended either way, after readyMs at the latest.
-function endTrees(list, { log = () => {}, pidMs = 3000, readyMs = 4000, goneMs = 4000, doneMs = 7000, script = HELPER } = {}) {
+function endTrees(list, { log = () => {}, pidMs = 3000, readyMs = 4000, goneMs = GONE_MS, doneMs = 7000, script = HELPER, saving = savingNow } = {}) {
   if (!list.length) return { dead: Promise.resolve(), all: Promise.resolve({ ended: [], left: [] }) };
   let pids = [];
   const lines = { ready: null, done: null }, wait = {};
@@ -84,6 +104,7 @@ function endTrees(list, { log = () => {}, pidMs = 3000, readyMs = 4000, goneMs =
     if (!await Promise.race([ready, after(readyMs, null)])) log('end tree: the helper gave no list', error || `within ${readyMs} ms`);
     for (const x of list) { try { x.kill(); } catch {} }
     await waitGone(pids, { maxMs: goneMs });
+    for (const t0 = Date.now(); Date.now() - t0 < 3000 && pids.some(alive) && saving();) await after(50); // not in the middle of a save
   })();
   const all = dead.then(async () => {
     try { p.stdin.write('go\n'); } catch {}
@@ -96,4 +117,4 @@ function endTrees(list, { log = () => {}, pidMs = 3000, readyMs = 4000, goneMs =
   return { dead, all };
 }
 
-module.exports = { endTrees };
+module.exports = { endTrees, closeTerminal, savingNow, GONE_MS };

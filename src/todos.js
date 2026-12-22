@@ -5,6 +5,8 @@
 // A removed item has `removed: true` AND doneAt: 0.18.0 and older know only doneAt and would show it as open again.
 // Whether the Team Lead was told about a removal is in `removalTold`, not in `told`, which an older version would report
 // as "ticked as done".
+// An item with `showOn` (a local date, 2027-01-31) that is still to come is postponed: folded away in the drawer, out of the
+// number on the button, and back by itself on that day. 0.22.0 and older don't know the field: there it is simply open.
 // What the drawer also shows is not stored here: "needs you" lines come from the board cards (a skipped one:
 // src/skipped.js) and the waiting prompts from the sessions' screens (src/prompt-watch.js), and go away with them.
 const path = require('path');
@@ -20,6 +22,19 @@ const isRemoved = (x) => !!(x.doneAt && x.removed);
 const sameText = (a, b) => a.toLowerCase() === b.toLowerCase();
 // goes last, in its own group: what the Team Lead marked (optional: true / false), else what the text starts with
 const isOptional = (x) => (typeof x.optional === 'boolean' ? x.optional : /^(?:optional(?:ly)?|no hurry)\b/i.test(x.text));
+
+const pad = (n) => String(n).padStart(2, '0');
+const localDay = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const isLater = (x, now) => !!x.showOn && x.showOn > localDay(now);
+// '' or null: show it now. Otherwise a day after today and within two years, or it would be lost out of sight
+function showOnDay(v, now = Date.now()) {
+  const s = String(v == null ? '' : v).trim(); if (!s) return '';
+  const d = new Date(s + 'T12:00:00');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(d.getTime()) || localDay(d) !== s) throw new Error(`"${s.slice(0, 40)}" is not a date. Write it as year-month-day, e.g. ${localDay(now + 7 * 864e5)}.`);
+  if (s <= localDay(now)) throw new Error(`${s} is not after today (${localDay(now)}). Leave the date out to show the item now.`);
+  if (d.getTime() > now + 731 * 864e5) throw new Error(`${s} is more than two years away.`);
+  return s;
+}
 
 function createTodos(dataDir, log = () => {}) {
   const FILE = path.join(dataDir, 'todos.json');
@@ -47,16 +62,18 @@ function createTodos(dataDir, log = () => {}) {
   }
 
   // session: { id, name } of the tab it is about, or null; optional: true / false, or not given (then the text decides)
-  function add({ text, project, session, optional }, by) {
+  // showOn: the day it comes back, or nothing
+  function add({ text, project, session, optional, showOn }, by) {
     writable();
+    const later = showOnDay(showOn);
     const t = line(text, TEXT_MAX);
     if (!t) throw new Error('Give text: what the manager has to do.');
     const open = items.filter((x) => !x.doneAt);
     const same = open.find((x) => sameText(x.text, t));
-    if (same) throw new Error(`Already on the list: [${same.id}] ${same.text}`);
+    if (same) throw new Error(`Already on the list: [${same.id}] ${same.text}${isLater(same) ? ` (postponed: shown again on ${same.showOn})` : ''}`);
     refuseRemoved(t);
     if (open.length >= MAX_OPEN) throw new Error(`The list has ${open.length} open items already: finish some first.`);
-    const x = { id: 'T' + crypto.randomBytes(2).toString('hex'), text: t, project: line(project, 80), session: session || null, createdAt: Date.now(), createdBy: by, doneAt: null, doneBy: null, ...(typeof optional === 'boolean' ? { optional } : {}) };
+    const x = { id: 'T' + crypto.randomBytes(2).toString('hex'), text: t, project: line(project, 80), session: session || null, createdAt: Date.now(), createdBy: by, doneAt: null, doneBy: null, ...(typeof optional === 'boolean' ? { optional } : {}), ...(later ? { showOn: later } : {}) };
     while (byId(x.id)) x.id = 'T' + crypto.randomBytes(3).toString('hex');
     items.push(x); save();
     return x;
@@ -66,10 +83,12 @@ function createTodos(dataDir, log = () => {}) {
     const x = need(id);
     if (isRemoved(x)) throw new Error(`[${x.id}] was removed by the manager: they don't want to do it.`);
     if (x.doneAt) throw new Error(`[${x.id}] is already done.`);
+    const later = p.showOn == null ? null : showOnDay(p.showOn);
     if (p.text != null) { const t = line(p.text, TEXT_MAX); if (!t) throw new Error('text is empty.'); refuseRemoved(t); x.text = t; }
     if (typeof p.optional === 'boolean') x.optional = p.optional;
     if (p.project != null) x.project = line(p.project, 80);
     if (p.session !== undefined) x.session = p.session;
+    if (later) x.showOn = later; else if (later === '') delete x.showOn;
     x.updatedAt = Date.now(); save();
     return x;
   }
@@ -110,8 +129,9 @@ function createTodos(dataDir, log = () => {}) {
   const about = (x) => [x.project, x.session && `session "${x.session.name}"`].filter(Boolean).join(', ');
   function listText(withDone) {
     const all = open(), row = (x) => `- [${x.id}] ${x.text}${about(x) ? ` (${about(x)})` : ''} - added ${day(x.createdAt)}`;
-    const L = all.filter((x) => !isOptional(x)).map(row), O = all.filter(isOptional).map(row);
-    let s = all.length ? `The manager's to-do list, ${all.length} open:${L.length ? '\n' + L.join('\n') : ''}${O.length ? '\nOptional, no hurry (shown last):\n' + O.join('\n') : ''}` : 'The manager\'s to-do list is empty.';
+    const now = all.filter((x) => !isLater(x)), L = now.filter((x) => !isOptional(x)).map(row), O = now.filter(isOptional).map(row);
+    const P = all.filter((x) => isLater(x)).sort((a, b) => (a.showOn < b.showOn ? -1 : 1)).map((x) => `${row(x)}, shown again on ${x.showOn}${isOptional(x) ? ', optional' : ''}`);
+    let s = all.length ? `The manager's to-do list, ${all.length} open:${L.length ? '\n' + L.join('\n') : ''}${O.length ? '\nOptional, no hurry (shown last):\n' + O.join('\n') : ''}${P.length ? '\nPostponed (folded away until their day, not in the number on the button):\n' + P.join('\n') : ''}` : 'The manager\'s to-do list is empty.';
     const X = closed().filter(isRemoved);
     if (!withDone && X.length) s += `\n\n${X.length} removed by the manager (they don't want to do them); done: true lists them.`;
     if (withDone) {
@@ -148,4 +168,4 @@ function reopenedNote(was) {
 }
 const unskippedNote = (s) => HQ + `The manager took back skipping what ${s.lead ? 'your own board card' : `the board card of "${s.name}"`} asks: "${s.text}". They see it on their to-do list again.`;
 
-module.exports = { createTodos, closedNote, reopenedNote, unskippedNote, isOptional, TEXT_MAX };
+module.exports = { createTodos, closedNote, reopenedNote, unskippedNote, isOptional, isLater, localDay, TEXT_MAX };

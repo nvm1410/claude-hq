@@ -63,8 +63,9 @@ test('secrets read from the environment are deleted from process.env in the same
 // a terminal ended any other way leaves its session's plugin servers running (src/tree-end.js)
 test('terminals are ended only through killPty', () => {
   const s = read('src/main.js');
-  assert.deepStrictEqual(s.match(/\b(?:p|pty|proc)\.kill\(/g), ['p.kill('], 'only the one inside killPty');
-  assert.match(s.slice(s.indexOf('function killPty('), s.indexOf('function killPty(') + 700), /p\.kill\([\s\S]*endTrees\(/);
+  assert.strictEqual(s.match(/\b(?:p|pty|proc)\.kill\(/g), null, 'node-pty\'s kill stops Claude in the middle of its last save: closeTerminal (src/tree-end.js)');
+  assert.strictEqual(s.match(/closeTerminal\(/g).length, 1, 'only the one inside killPty');
+  assert.match(s.slice(s.indexOf('function killPty('), s.indexOf('function killPty(') + 700), /closeTerminal\([\s\S]*endTrees\(/);
 });
 
 // the page's scripts have no build step: a syntax error shows only as a missing part of the window
