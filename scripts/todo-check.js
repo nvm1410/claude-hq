@@ -148,7 +148,9 @@ async function main() {
     await key('Ctrl+Shift+6'); await key('Ctrl+Shift+F'); v = look();
     ok('the search opens from the drawer, which closes', !v.open && js(`return !document.querySelector('#search').classList.contains('hidden');`), v);
     await key('Ctrl+Shift+6'); v = look(); ok('and the other way round', v.open && v.focus === 'drawer' && js(`return document.querySelector('#search').classList.contains('hidden');`), v);
-    await key('Ctrl+Tab'); await sleep(200); v = look();
+    await key('Ctrl+Tab');
+    // a tab shown for the first time gets the focus with the next frame, and a hidden window draws about once a second
+    for (let i = 0; i < 15 && (v = look()).focus !== 'terminal b0000001'; i++) await sleep(200);
     ok('an app shortcut closes the drawer and works', !v.open && v.active === 'b0000001' && v.focus === 'terminal b0000001', v);
     cmd({ type: 'activate', tab: 'a0ead001' }); await sleep(300);
     await key('Ctrl+Shift+6'); cmd({ type: 'activate', tab: 'b0000003' }); await sleep(400); v = look();
