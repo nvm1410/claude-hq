@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createKeys } = require('../src/keys');
-const { createKeyRuns, KEEP_MS, KEEP_MAX } = require('../src/key-runs');
+const { createKeyRuns, KEEP_MS, KEEP_MAX, LOST_MS } = require('../src/key-runs');
 
 const FAKE = 'fake-SECRET-value-0123456789';
 const win = process.platform === 'win32';
@@ -18,17 +18,19 @@ const fakeStorage = {
 const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hq-runs-')));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cut = { onSent: () => {} };                 // a call that was cut off: its answer never goes out
-const got = { onSent: (fn) => fn() };             // a call whose answer arrived
+const got = { onSent: (fn) => fn(() => true) };   // a call whose answer arrived
 const idOf = (s) => (/\bR[0-9a-f]{6}\b/.exec(s) || [])[0];
 // a command that adds one line to count.txt each time it really runs, then prints the key
 // (no ping here: test/keys.test.js counts those while this runs)
 const CMD = (sec) => `echo x>>count.txt& node -e "setTimeout(()=>console.log('v='+process.env.HQ_TEST_KEY),${sec * 1000})"`;
 const count = (dir) => { try { return fs.readFileSync(path.join(dir, 'count.txt'), 'utf8').trim().split(/\s+/).length; } catch { return 0; } };
+const inFile = (data) => JSON.parse(fs.readFileSync(path.join(data, 'key-runs.json'), 'utf8')).runs;
 async function setup(projects) {
   const dir = tmp(), data = tmp(), logs = [];
-  const K = createKeys(data, (...a) => logs.push(a.join(' ')), fakeStorage);
+  const start = () => createKeys(data, (...a) => logs.push(a.join(' ')), fakeStorage, { arrivedMs: 50 }); // again = HQ restarted
+  const K = start();
   await K.set({ name: 'HQ_TEST_KEY', value: FAKE, projects });
-  return { dir, data, logs, K, a: { id: 'aaaa0001', name: 'One', cwd: dir }, b: { id: 'bbbb0002', name: 'Two', cwd: dir } };
+  return { dir, data, logs, K, start, a: { id: 'aaaa0001', name: 'One', cwd: dir }, b: { id: 'bbbb0002', name: 'Two', cwd: dir } };
 }
 
 test('a command that is still running is not started again, by the same session or another; the result can be read', { skip: !win, timeout: 60000 }, async () => {
@@ -52,13 +54,15 @@ test('a command that is still running is not started again, by the same session 
   assert.ok(res.includes('v=[KEY:HQ_TEST_KEY]') && !res.includes(FAKE), res);
   await first;
   assert.strictEqual(count(dir), 1, 'it ran once');
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(data, 'key-runs.json'), 'utf8')).running, []);
+  const [kept, ...more] = inFile(data); // not seen yet: that it ran and when it ended is written down, not what it printed
+  assert.ok(kept.id === id && kept.endedAt > kept.at && !more.length && !JSON.stringify(kept).includes('[KEY:'), JSON.stringify(kept));
   assert.ok(!logs.join('\n').includes(FAKE));
   // cut off, never read: sending it again gives the kept result and runs nothing
   const again = await K.run(a, args, got);
   assert.match(again, /^NOT RUN AGAIN/);
   assert.ok(again.includes('v=[KEY:HQ_TEST_KEY]') && !again.includes(FAKE));
   assert.strictEqual(count(dir), 1);
+  await sleep(120); assert.deepStrictEqual(inFile(data), [], 'seen: nothing left to remember');
   // now it has been seen: the next one is a new run
   assert.match(await K.run(a, { keys: ['HQ_TEST_KEY'], command: CMD(4), timeout_seconds: 20 }, got), /^Exit code 0/);
   assert.strictEqual(count(dir), 2);
@@ -99,24 +103,31 @@ test('a refused command leaves nothing behind, and is refused again', { skip: !w
   assert.ok(!fs.existsSync(path.join(data, 'key-runs.json')));
 });
 
-test('a command that was running when HQ stopped: refused while its process is there, then told once', () => {
+test('a command that was running when HQ stopped: refused while its process is there, then each session is told once', async () => {
   const dir = tmp(), file = path.join(dir, 'key-runs.json');
   const o = { command: 'node pay.mjs', cwd: 'D:\\x', names: ['K'], tabId: 'aaaa0001', by: 'One' };
   let t = 1_000_000, there = true;
-  const one = createKeyRuns({ file, now: () => t });
+  const open = (o2) => createKeyRuns({ file, now: () => t, arrivedMs: 1, ...o2 });
+  const one = open();
   one.started(one.begin(o).run, { cmd: 'node pay.mjs', pid: 4242 });
   t += 60_000;
-  const two = createKeyRuns({ file, now: () => t, alive: (p) => p === 4242 && there });
+  const two = open({ alive: (p) => p === 4242 && there });
   for (let i = 0; i < 2; i++) { const r = two.begin(o); assert.deepStrictEqual([r.why, r.still], ['lost', true]); }
   there = false;
-  let r = two.begin({ ...o, tabId: 'bbbb0002' });
-  assert.deepStrictEqual([r.why, r.still], ['lost', false]);
-  r = two.begin(o);
-  assert.ok(r.run && !r.why, 'told once: it may run now');
-  // a process number is soon another program's: after 15 minutes it says nothing, and a day later all is forgotten
+  const b = { ...o, tabId: 'bbbb0002' };
+  for (let i = 0; i < 2; i++) { const r = two.begin(b); assert.deepStrictEqual([r.why, r.still], ['lost', false], 'as long as the answer has not gone out'); }
+  two.told(two.begin(b).run, 'bbbb0002');
+  assert.strictEqual(two.begin(o).why, 'lost', 'the session that started it is told too');
+  two.told(two.begin(o).run, 'aaaa0001', () => false); // its Claude ended right after: it may not have it
+  await sleep(30);
+  // who was told outlives another restart
+  const three = open({ alive: () => false });
+  assert.strictEqual(three.begin(o).why, 'lost');
+  assert.ok(!three.begin(b).why, 'told once: it may run now');
+  // a process number is soon another program's: after 15 minutes it says nothing; days later it is still known, not for ever
   const file2 = path.join(dir, 'other.json'), x = createKeyRuns({ file: file2, now: () => t });
   x.started(x.begin(o).run, { cmd: 'node pay.mjs', pid: 4242 });
-  assert.ok(!createKeyRuns({ file: file2, now: () => t + 25 * 3600_000 }).begin(o).why);
+  for (const [ms, why] of [[25 * 3600_000, 'lost'], [6 * 24 * 3600_000, 'lost'], [LOST_MS, undefined]]) assert.strictEqual(createKeyRuns({ file: file2, now: () => t + ms, alive: () => false }).begin(o).why, why);
   assert.strictEqual(createKeyRuns({ file: file2, now: () => t + 16 * 60_000, alive: () => true }).begin(o).still, false);
 });
 
@@ -126,8 +137,71 @@ test('results are kept for hours, but not without end; unseen ones go last, runn
   const add = (c, seen) => { const { run } = X.begin({ command: c, cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }); if (seen !== null) { X.end(run, 'out ' + c); run.delivered = seen; } return run; };
   const runs = add('long', null), unseen = add('unseen', false);
   for (let i = 0; i < KEEP_MAX + 20; i++) add('c' + i, true);
-  assert.ok(X.all().length <= KEEP_MAX);
+  assert.ok(X.all().length <= KEEP_MAX + 1);
   assert.ok(X.byId(runs.id) && X.byId(unseen.id));
   t += KEEP_MS + 1;
-  assert.deepStrictEqual(X.all().map((r) => r.id), [runs.id]);
+  assert.deepStrictEqual(X.all().map((r) => r.id), [unseen.id, runs.id], 'the results are gone, not that an unseen one ran');
+  assert.deepStrictEqual([X.byId(unseen.id).text, X.byId(unseen.id).lost], ['', true]);
+  // hundreds of unseen ones: their results go first, that they ran stays
+  for (let i = 0; i < 100; i++) add('u' + i, false);
+  X.all(); assert.strictEqual(X.begin({ command: 'u3', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }).why, 'lost');
+});
+
+test('a command that ended unseen is known after a restart of HQ: the session that started it and others are told once each', { skip: !win, timeout: 60000 }, async () => {
+  const { dir, start, K, a, b, data } = await setup(), args = { keys: ['HQ_TEST_KEY'], command: CMD(0) };
+  await K.run(a, args, cut);
+  assert.strictEqual(count(dir), 1);
+  const K2 = start(), id = inFile(data)[0].id;
+  const list = await K2.result(a, {}, got), one = await K2.result(a, { id }, got);
+  assert.match(list, /ended .* UTC, result lost: check what it did/);
+  assert.match(one, /ran: started .* ended .* by an earlier call of yours\. Nobody has seen its result, and it is lost: Claude HQ was restarted since\. .*Check that first/);
+  // a warning whose call was cut off does not count
+  for (let i = 0; i < 2; i++) assert.match(await K2.run(a, args, cut), /^NOT STARTED: this same command already ran \(R\w+\), started .* by an earlier call of yours, ended .*Check that first/);
+  assert.match(await K2.run(b, args, got), /^NOT STARTED: .* by session "One", ended/);
+  assert.match(await K2.run(a, args, got), /^NOT STARTED/, 'session Two was told, session One was not');
+  assert.strictEqual(count(dir), 1, 'it ran once so far');
+  await sleep(120);
+  assert.match(await start().run(a, args, got), /^Exit code 0/, 'told: it may run now, also after one more restart');
+  assert.strictEqual(count(dir), 2);
+});
+
+test('another session\'s command whose result nobody has seen: told once, with where to read it', { skip: !win, timeout: 60000 }, async () => {
+  const { dir, K, a, b } = await setup(), args = { keys: ['HQ_TEST_KEY'], command: CMD(0) };
+  await K.run(a, args, cut);
+  assert.match(await K.run(b, args, cut), /^NOT STARTED/);
+  const w = await K.run(b, args, got);
+  assert.match(w, /^NOT STARTED: this same command already ran .* by session "One", ended .* nobody has seen its result/);
+  const read = await K.result(b, { id: /keys_result \(id "(\w+)"\)/.exec(w)[1] }, got); // the id from its own words
+  assert.ok(read.includes('v=[KEY:HQ_TEST_KEY]') && !read.includes(FAKE));
+  assert.strictEqual(count(dir), 1);
+  assert.match(await K.run(b, args, got), /^Exit code 0/); assert.strictEqual(count(dir), 2);
+  assert.match(await K.run(a, args, got), /^NOT RUN AGAIN/, 'the one that started it still gets its result first');
+  assert.match(await K.run(b, args, got), /^Exit code 0/, 'seen by its own session: nothing more to tell');
+  const c = { id: 'cccc0003', name: 'Three', cwd: dir };
+  assert.match(await K.run(c, args, got), /^Exit code 0/);
+});
+
+test('a result that went out to a Claude that ended right after counts as not seen', async () => {
+  const X = createKeyRuns({ arrivedMs: 20 }), o = { command: 'x', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' };
+  const { run } = X.begin(o); X.end(run, 'out');
+  X.delivered(run, () => false); assert.strictEqual(run.delivered, true); await sleep(50);
+  assert.strictEqual(X.begin(o).why, 'kept');
+  X.delivered(run, () => true); await sleep(50); assert.ok(!X.begin(o).why);
+});
+
+test('keys_result never sounds as if a command had not run', async () => {
+  const { K, a } = await setup();
+  assert.match(await K.result(a, {}, got), /does not mean that a command never ran.*check what it did/);
+  await assert.rejects(K.result(a, { id: 'R000000' }, got), /does not mean that a command never ran/);
+});
+
+test('a command stopped in the middle of printing a value shows no part of it, on either stream', { skip: !win, timeout: 60000 }, async () => {
+  const { dir, K, a } = await setup();
+  const go = async (js) => { fs.writeFileSync(path.join(dir, 'p.js'), js + ';setInterval(()=>{},999)'); return (await K.run(a, { keys: ['HQ_TEST_KEY'], command: 'node p.js', timeout_seconds: 2 }, got)).split('---\n')[1]; };
+  const k = 'const k=process.env.HQ_TEST_KEY;';
+  assert.strictEqual(await go(k + 'process.stdout.write("v="+k.slice(0,20))'), 'v=[KEY:HQ_TEST_KEY?]');
+  assert.strictEqual(await go(k + 'process.stdout.write("v="+k.slice(0,20));setTimeout(()=>process.stderr.write(" warning"),300)'), 'v=[KEY:HQ_TEST_KEY?] warning');
+  assert.strictEqual(await go(k + 'process.stdout.write(k.slice(0,12));setTimeout(()=>process.stderr.write(k.slice(12)+" end"),300)'), '[KEY:HQ_TEST_KEY] end', 'half on each: hidden whole');
+  assert.strictEqual(await go(k + 'process.stdout.write("x".repeat(3e6)+Buffer.from(k).toString("base64").slice(0,24))').then((s) => s.slice(-22)), 'xx[KEY:HQ_TEST_KEY?]'.padStart(22, 'x'));
+  assert.strictEqual(await go(k + 'process.stdout.write("all of it "+k+" done")'), 'all of it [KEY:HQ_TEST_KEY] done');
 });

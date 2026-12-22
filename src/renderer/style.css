@@ -565,6 +565,7 @@ h3.lflagged { color: #f0aa3c; }
 #cards .card.open .who.two { display: block; } #cards .card.open .who.two .pj::after { content: " - "; }
 #cards .card .state { display: flex; margin: 4px 0 1px; }
 #cards .card .state .pill { margin-left: 0; }
+#cards .card .state .pill + .pill { margin-left: 6px; }
 #cards .card .state .cwd { margin-left: 8px; font-size: 11px; color: var(--faint); }
 #cards .card.folded .bar { margin-top: 5px; height: 2px; }
 #cards .card .needs { margin-top: 5px; padding: 3px 8px; }

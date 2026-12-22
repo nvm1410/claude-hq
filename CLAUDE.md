@@ -140,6 +140,9 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   from a helper agent (22 Dec 2026). After a Claude Code update try one call of 3 minutes.
 - A command goes through `runs.begin` (src/key-runs.js) before anything is awaited, or two calls at one moment both start it.
   Its output is kept only after the values are hidden, and only in memory: `key-runs.json` never holds output.
+- An answer counts as seen or told only through `call.onSent` (src/hq-call.js), never when it is returned: the call may be cut off.
+- Lines in main.js or app.js that only connect tested modules: run them in test/connections.test.js (`partOf`), and see the
+  test fail once with the line removed.
 - What is in a system prompt in full is on the tab (`lessonsHad`, src/lesson-memory.js) and `lessons_read` leaves it out. When it is
   not sure what a conversation holds, everything is given: keep it that way.
 

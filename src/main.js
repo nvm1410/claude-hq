@@ -28,6 +28,7 @@ const { endTrees, closeTerminal } = require('./tree-end');
 const idleNote = require('./idle-note');
 const { createTodos, closedNote, reopenedNote, unskippedNote, isLater } = require('./todos');
 const closeWhenDone = require('./close-when-done');
+const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
 const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
 const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
@@ -217,7 +218,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(({ lessonsHad, ...t }) => ({ ...t, live: R(t.id).live, ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
+    tabs: state.tabs.map(({ lessonsHad, ...t }) => ({ ...t, live: R(t.id).live, ...(keys.running(t.id).length ? { keysRunning: keys.running(t.id).length } : {}), ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -243,7 +244,7 @@ function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
-    live: R(t.id).live, app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
+    live: liveNow(t), app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
     const c = card(x.card || {});
@@ -513,16 +514,13 @@ function uniqueName(base) {
 }
 function firstLine(s) { const l = String(s).split(/\r?\n/).find(x => x.trim()) || ''; return l.length > 140 ? l.slice(0, 137) + '…' : l; }
 
-// How long Claude Code waits for an answer of an hq tool. Without it Claude Code gives up after 60 seconds while HQ goes
-// on working: keys_run may take 10 minutes (MAX_SECONDS, src/keys.js), plus its start and the stop of a late command.
-const CALL_LIMIT_MS = 11 * 60_000;
 function writeSessionFiles(tab) {
   const dir = path.join(SESS_DIR, tab.id);
   fs.mkdirSync(dir, { recursive: true });
   // this tab's own token: the server accepts it only on this tab's own URL (src/hq-auth.js)
   const token = tabToken(SECRET, tab.id);
   const auth = { Authorization: `Bearer ${token}` };
-  const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth, timeout: CALL_LIMIT_MS } } };
+  const mcp = { mcpServers: { hq: serverEntry({ port, tabId: tab.id, headers: auth }) } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
   const settings = {
     ...advisorSetting(tab), // advisor on / off for this tab (0.11.0)
@@ -789,7 +787,7 @@ async function closeIfDone(t, r) {
   await r.screen.settle();
   if (rt.get(t.id) !== r || !r.screen || !state.tabs.includes(t)) return false;
   const what = closeWhenDone.look(t, r, { card: state.board[t.id], prompt: prompting.has(t.id) || devPrompts.has(t.id), pending: pending(r).length, empty: atEmptyPrompt(r.screen.snap()),
-    typing: typeLock.isWorker(t) && !typeLock.locked(t), keysRunning: keys.running(t.id).length });
+    typing: (typeLock.isWorker(t) && !typeLock.locked(t)) || typeLock.holds(t.id), front: state.activeTabId === t.id, keysRunning: keys.running(t.id).length });
   if (!what) return false;
   if (what !== 'close') { log('close when done:', t.name, '- still an old card'); save(); toItsLead(t, what.tell); return false; }
   const m = t.closeWhenDone;
@@ -797,6 +795,13 @@ async function closeIfDone(t, r) {
   closeWorker(t, 'Team Lead', m.summary, { keepCard: m.keepCard });
   log('close when done:', t.name);
   return true;
+}
+// at HQ's start, once the kept messages are loaded: the note goes behind them and is typed in when the Team Lead runs
+function dropCloseRequests() {
+  const note = closeWhenDone.dropAll(state.tabs), l = leadTab();
+  if (!note || !l) return;
+  log('close when done: requests dropped at the restart');
+  R(l.id).queue.push(cleanCtl(note)); queueChanged(l);
 }
 let quietBusy = false;
 setInterval(async () => {
@@ -1861,9 +1866,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
     const body = JSON.parse(await readBody(req) || 'null');
     const headers = { 'Content-Type': 'application/json', 'Mcp-Session-Id': tab.id };
-    let hungUp = false; // the session gave up on its call (a time limit, Esc, its end) before the answer went out
-    res.once('close', () => { hungUp = !res.writableFinished; });
-    const call = { onSent: (fn) => res.once('finish', () => { if (!hungUp) fn(); }) };
+    const claude = R(tab.id).proc; // the one that asks
+    const call = callOf(res, () => !!claude && (rt.get(tab.id) || {}).proc === claude);
     if (Array.isArray(body)) {
       const out = (await Promise.all(body.map(x => handleRpc(tab, x, call)))).filter(Boolean);
       if (!out.length) { res.writeHead(202, headers); return res.end(); }
@@ -2529,12 +2533,13 @@ function devControl() {
         await pause(40);
       }
     }
-    if (c.type === 'click' && wc) {
+    if (c.type === 'click' && wc) { // again: a second press of its own that many ms later (a new command comes seconds later on a busy PC)
       const ev = { x: c.x, y: c.y, button: c.button || 'left', clickCount: 1, modifiers: c.mods || [] };
       wc.sendInputEvent({ ...ev, type: 'mouseMove' }); await pause(30);
       wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30);
       wc.sendInputEvent({ ...ev, type: 'mouseUp' });
       if (c.double) { await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseDown', clickCount: 2 }); wc.sendInputEvent({ ...ev, type: 'mouseUp', clickCount: 2 }); }
+      if (c.again) { await pause(c.again); wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseUp' }); }
     }
     if (c.type === 'move' && wc) wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
     if (c.type === 'new') { const t = newTab({ cwd: c.cwd, name: c.name }); activate(t.id); }
@@ -2568,6 +2573,7 @@ app.whenReady().then(() => {
     ensureLead();
     for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); loadQueue(t); } // context size; worktree lessons; messages not typed before the restart
     pruneQueues();
+    dropCloseRequests();
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();

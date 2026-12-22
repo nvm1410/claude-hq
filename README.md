@@ -193,7 +193,8 @@ Notifications never take the focus either; only your click on one brings the win
   working or waiting at a permission prompt (unless it passes `force`, meant only for when you asked), and it can
   never close itself. Since 0.23.0 it can pass `when_done: true` for a busy one: HQ closes it about 15 s after it has finished
   (card on *done*, idle at an empty input box, nothing of its own running). It stays open as long as its card asks you for
-  something, it is at a prompt, or you are typing in it. The unfolded card says *closes by itself when done*.
+  something, it is at a prompt, you are typing in it, text you typed waits in its bar, or its tab is the one in front. A
+  restart of HQ drops the request and tells the lead. The unfolded card says *closes by itself when done*.
   `read_session` also reads a closed session HQ still knows, marked CLOSED, and `list_sessions` with `closed: true` lists them
   all. That never reopens one, and nothing can be sent to it.
   **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
@@ -340,7 +341,10 @@ Notifications never take the focus either; only your click on one brings the win
     Code moves it to the background and the result comes by itself), and the same command, folder and keys are **never started a second
     time while the first still runs**, whoever sends it: the answer says since when it runs and how to get its result
     (`keys_result`, kept for 12 hours in memory, values hidden as always). When the result never reached
-    the session, sending the command again gives that result first, and only the next time runs it (`src/key-runs.js`);
+    the session, sending the command again gives that result first, and only the next time runs it (`src/key-runs.js`).
+    That such a command ran, and when it ended, is remembered for a week, also over a restart of HQ (its output is not):
+    every session that sends it again is told once to check first what it did, and so is another session while nobody has seen
+    the result. While a command runs, its session's tab and card say *Command running*, and *Restart Claude* and *Close* ask first;
     each command runs inside a Windows job object that stops every process in it when the command ends or times out
     (after 120 seconds by default, 600 at most), so nothing it started (`start /b`, `Start-Process`, a server) keeps
     running with the keys. Not covered: something it hands to another program to start (a scheduled task, a
@@ -713,9 +717,16 @@ Code: `src/tree-end.js`.
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
 
+## Known limits
+
+- Quitting: when a helper program inside a session ignores the end of its terminal, Claude's last save can still be cut off.
+- Keys: a value that a command prints with a colour code inside it, or that is cut off where it was wrapped over a line, is not recognised and not hidden.
+- Lessons: after a conversation was resumed and then compacted, HQ may take a lesson for read in full that the session has by title only; `lessons_read` with `all: true` gives everything.
+- *Closes by itself when done*: after an Esc or a restart of its Claude, HQ does not know what a worker still runs in the background; if its card says *done*, it is closed all the same.
+
 ## Changes
 
-- **0.23.0** Commands with keys may take 10 minutes and are never started twice; a cut-off result can be read later. New
+- **0.23.0** Commands with keys may take 10 minutes and are never started twice at a time; a cut-off result can be read later. New
   sessions get the lessons on keys, money, deploys and git in full and all others by title, and read less twice; no more
   *check* badges. The Team Lead can read closed sessions and have a busy worker closed once it has finished. Tabs and cards
   show the task, not only the project. To-do items can wait until a day; optional ones are not counted. *Restart Claude* asks

@@ -4,6 +4,8 @@
 // - its card must say done, written after the request if it was at work then (an older "done" is of an earlier task);
 // - idle for REST_MS at an empty input box, no prompt or question, nothing typed there by the manager, no message on its
 //   way, nothing of its own running in the background and no keys_run command of it still running;
+// - not while its tab is the one in front, nor until REST_MS after the manager went to another: they may be reading;
+// - a restart of HQ drops the request (dropAll), and the Team Lead is told: the manager opens a paused tab to read or go on;
 // - a card that asks for something (needs input, blocked, or a "needs" text) keeps it open until that is settled.
 const REST_MS = 15_000;       // the last lines of its answer, and a manager who wants to type right after it
 const OLD_CARD_MS = 5 * 60_000; // idle this long with an older card: the Team Lead is told, once
@@ -11,11 +13,12 @@ const OLD_CARD_MS = 5 * 60_000; // idle this long with an older card: the Team L
 function ask(tab, { summary, keepCard, busy }, now = Date.now()) { tab.closeWhenDone = { at: now, summary, keepCard: !!keepCard, wasBusy: !!busy }; }
 function cancel(tab) { const had = !!tab.closeWhenDone; delete tab.closeWhenDone; return had; }
 
-// o: { card, prompt, pending, empty: its input box is on screen and empty, typing: the manager unlocked it to type,
-// keysRunning, now } -> null | 'close' | { tell }
+// o: { card, prompt, pending, empty: its input box is on screen and empty, typing: the manager unlocked it to type, or
+// text they typed waits in the bar of the locked tab, front: its tab is the one in front, keysRunning, now } -> null | 'close' | { tell }
 function look(tab, r, o) {
   const m = tab.closeWhenDone, now = o.now ?? Date.now();
-  if (!m || !r.proc || !r.ready || r.live !== 'waiting' || !r.restAt || now - r.restAt < REST_MS) return null;
+  if (m && o.front) r.frontAt = now;
+  if (!m || o.front || now - (r.frontAt || 0) < REST_MS || !r.proc || !r.ready || r.live !== 'waiting' || !r.restAt || now - r.restAt < REST_MS) return null;
   if (o.prompt || o.pending || !o.empty || o.typing || o.keysRunning || r.background > 0) return null;
   const c = o.card || {};
   if (c.status !== 'done' || c.needs) return null;
@@ -27,4 +30,10 @@ function look(tab, r, o) {
   return 'close';
 }
 
-module.exports = { ask, cancel, look, REST_MS, OLD_CARD_MS };
+// at HQ's start -> the note for the Team Lead, '' when there was no request
+function dropAll(tabs) {
+  const l = tabs.filter((t) => cancel(t));
+  return !l.length ? '' : `[Claude HQ, automatic] Claude HQ was restarted, so ${l.length > 1 ? 'these requests' : 'this request'} to close a worker when it is done ${l.length > 1 ? 'were' : 'was'} dropped: ${l.map((t) => `"${t.name}"`).join(', ')}. ${l.length > 1 ? 'They stay' : 'It stays'} open. Ask again with close_session if ${l.length > 1 ? 'they' : 'it'} should still be closed.`;
+}
+
+module.exports = { ask, cancel, dropAll, look, REST_MS, OLD_CARD_MS };

@@ -20,7 +20,7 @@ test('a worker is closed once it is done and at rest, not before', () => {
 });
 
 test('one that waits for the manager, or that the manager writes in, stays open', () => {
-  for (const o of [{ prompt: true }, { empty: false }, { typing: true }, { pending: 1 }, { keysRunning: 1 },
+  for (const o of [{ prompt: true }, { empty: false }, { typing: true }, { front: true }, { pending: 1 }, { keysRunning: 1 },
     { card: { status: 'needs_input', updatedAt: T0 + 5e4 } }, { card: { status: 'blocked', updatedAt: T0 + 5e4 } }, { card: { status: 'done', needs: 'Send me the price', updatedAt: T0 + 5e4 } }, { card: { status: 'working', updatedAt: T0 + 5e4 } }, { card: null }]) {
     assert.strictEqual(C.look(setup(), R(), O(o)), null, JSON.stringify(o));
     assert.strictEqual(C.look(setup(), R(), O({ ...o, now: T0 + 9e8 })), null, 'and not hours later: ' + JSON.stringify(o));
@@ -47,4 +47,11 @@ test('hq.log: the hooks of every step are left out, two files of a fixed size at
   const all = fs.readFileSync(f + '.old', 'utf8') + fs.readFileSync(f, 'utf8');
   assert.match(all, /line 199 x+\n$/);
   assert.ok(MAX >= 14 * 110_000, 'one file alone holds two weeks');
+});
+
+test('the tab in front stays open, and for a moment after the manager left it', () => {
+  const tab = setup(), r = R(), at = T0 + 60_000 + C.REST_MS;
+  assert.strictEqual(C.look(tab, r, O({ front: true, now: at + 5000 })), null);
+  assert.strictEqual(C.look(tab, r, O({ now: at + 7000 })), null, 'they may come right back');
+  assert.strictEqual(C.look(tab, r, O({ now: at + 5000 + C.REST_MS })), 'close');
 });

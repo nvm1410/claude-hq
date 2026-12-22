@@ -23,7 +23,7 @@ const MAX_VALUE = 32768;
 const USAGE_CAP = 60;      // usage entries kept per key
 const RAW_HALF = 2 << 20;  // output kept: the first 2 MB and the last 2 MB
 const OUT_MAX = 30000;     // characters returned to the session
-const MAX_SECONDS = 600;   // the longest a command may take; the hq server's own time limit is longer (CALL_LIMIT_MS, main.js)
+const MAX_SECONDS = 600;   // the longest a command may take; the hq server's own time limit is longer (src/hq-call.js)
 const clean = (v, max = 600) => String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, max);
 const low = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
 // `child` is `parent` or inside it (resolved, case-insensitive, on a separator boundary: D:\Code\foo is not in D:\Code\fo)
@@ -105,12 +105,18 @@ function decodeOutput(buf) {
 function makeRedactor(secrets) { // secrets: [{ name, value }]
   const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
   // replace every occurrence; returns { text, hidden }
-  function redact(text) {
+  // cuts: places where a stopped command's output breaks off; the first part of a value right before one is hidden too
+  function redact(text, cuts = []) {
     if (!text) return { text: text || '', hidden: 0 };
     const spans = [];
     for (const k of list) for (const v of k.vs) {
       v.re.lastIndex = 0; let m;
       while ((m = v.re.exec(text))) { spans.push([m.index, m.index + m[0].length, k.name]); if (!m[0].length) v.re.lastIndex++; }
+    }
+    for (const c of cuts) {
+      if (spans.some((s) => s[0] < c && c <= s[1])) continue; // a whole value goes on (or ends) there
+      const end = text.slice(0, c).replace(/\uFFFD+$/, ''), p = partAt(end, true); // it can break off inside a character
+      if (p) spans.push([end.length - p.len, c, p.name + '?']);
     }
     if (!spans.length) return { text, hidden: 0 };
     spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
@@ -125,16 +131,22 @@ function makeRedactor(secrets) { // secrets: [{ name, value }]
   }
   // the text was cut here: a value cut in two must not show its first (or last) characters
   function cutEdge(text, atEnd) {
+    const p = partAt(text, atEnd);
+    return p ? { text: atEnd ? text.slice(0, -p.len) + `[KEY:${p.name}?]` : `[KEY:${p.name}?]` + text.slice(p.len), hidden: 1 } : { text, hidden: 0 };
+  }
+  // the part of a value at the end (or start) of a text that was cut there: { len, name } or null, the longest of all keys
+  function partAt(text, atEnd) {
+    let best = null;
     for (const k of list) for (const v of k.vs) {
       const max = Math.min(v.s.length - 1, 256, text.length);
-      for (let L = max; L >= 4; L--) {
+      for (let L = max; L >= 4 && L > (best ? best.len : 0); L--) {
         const part = atEnd ? v.s.slice(0, L) : v.s.slice(v.s.length - L);
         const hit = v.ci ? (atEnd ? text.slice(-L).toLowerCase() === part.toLowerCase() : text.slice(0, L).toLowerCase() === part.toLowerCase())
           : (atEnd ? text.endsWith(part) : text.startsWith(part));
-        if (hit) return { text: atEnd ? text.slice(0, -L) + `[KEY:${k.name}?]` : `[KEY:${k.name}?]` + text.slice(L), hidden: 1 };
+        if (hit) best = { len: L, name: k.name };
       }
     }
-    return { text, hidden: 0 };
+    return best;
   }
   return { redact, cutEdge };
 }
@@ -227,9 +239,10 @@ function killTree(pid) {
   try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
 }
 
-function createKeys(dataDir, log = () => {}, safeStorage) {
+// startedAt: when this HQ started; what ran before that has lost its result with the restart
+function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now(), arrivedMs } = {}) {
   const FILE = path.join(dataDir, 'keys.json');
-  const runs = createKeyRuns({ file: path.join(dataDir, 'key-runs.json'), log }); // what is running, and the last results
+  const runs = createKeyRuns({ file: path.join(dataDir, 'key-runs.json'), log, arrivedMs }); // what is running, and the last results
   let data = { version: 1, keys: [], seenAt: 0 };
   let raw = null;
   try { raw = fs.readFileSync(FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') log('keys read', e.message); }
@@ -363,7 +376,8 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
   }
 
   // run a command with keys injected as environment variables; every value is hidden in what comes back.
-  // call.onSent(fn): fn runs once the answer has really gone out to the session (src/key-runs.js says why)
+  // call.onSent(fn): fn runs once the answer has really gone out to the session, with a function that says whether that
+  // session's Claude still runs (src/key-runs.js says why; src/hq-call.js)
   async function run(tab, a, call) {
     const names = [...new Set((Array.isArray(a.keys) ? a.keys : [a.keys]).filter(Boolean).map((n) => String(n).trim().toUpperCase()))];
     if (!names.length) throw new Error('Give the key names to inject, e.g. keys: ["BASE_RPC_URL"] (keys_list shows them).');
@@ -407,7 +421,9 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
       throw e;
     }
   }
-  const sent = (r, call) => { if (call && call.onSent) call.onSent(() => { r.delivered = true; }); else r.delivered = true; };
+  const onSent = (call, fn) => { if (call && call.onSent) call.onSent(fn); else fn(); };
+  const sent = (r, call) => onSent(call, (here) => runs.delivered(r, here));
+  const told = (r, tab, call) => onSent(call, (here) => runs.told(r, tab.id, here));
   const clock = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`; };
   const byWhom = (tab, r) => (r.tabId === tab.id ? 'by an earlier call of yours' : `by session "${r.by}"`);
@@ -418,28 +434,33 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
       sent(r, call);
       return `NOT RUN AGAIN: this command already ran (${r.id}), started ${clock(r.at)}, ended ${clock(r.endedAt)}, but its result never reached you (your call was cut off). Here is that result. Only if it should really run a second time, send it again.\n\n${r.text}`;
     }
-    return `NOT STARTED: Claude HQ stopped while this same command was running (started ${clock(r.at)}, ${byWhom(tab, r)}), so its result is lost. ` + (still
-      ? 'Its process is still there, so it may still be at work: wait until it has ended.'
-      : 'It may have done its work, all of it or a part. Check that first (the transaction, the deploy, the files). Send the command again only if it should really run now.');
+    if (still) return `NOT STARTED: Claude HQ stopped while this same command was running (started ${clock(r.at)}, ${byWhom(tab, r)}), so its result is lost. Its process is still there, so it may still be at work: wait until it has ended.`;
+    told(r, tab, call);
+    if (why === 'unseen') return `NOT STARTED: this same command already ran (${r.id}), started ${clock(r.at)} ${byWhom(tab, r)}, ended ${clock(r.endedAt)}, and nobody has seen its result: that session's call was cut off. Read it first with keys_result (id "${r.id}"). Send the command again only if it should really run a second time.`;
+    return `NOT STARTED: ${r.endedAt ? 'this same command already ran' : 'Claude HQ stopped while this same command was running'} (${r.id}), started ${clock(r.at)} ${byWhom(tab, r)}${r.endedAt ? `, ended ${clock(r.endedAt)}` : ''}. ${lostWhy(r)} ${CHECK} Send the command again only if it should really run now.`;
   }
+  const lostWhy = (r) => (r.endedAt ? `Nobody has seen its result, and it is lost: ${r.at < startedAt ? 'Claude HQ was restarted since' : 'results are kept for 12 hours'}.` : 'Its result is lost.');
+  const CHECK = 'It may have done its work, all of it or a part. Check that first (the transaction, the deploy, the files).';
+  // what keys_result says when it knows nothing: that is no proof that nothing ran
+  const NOT_KNOWN = 'This does not mean that a command never ran: a result is kept until Claude HQ restarts, for 12 hours at most. Before you send one again whose result you have not seen, check what it did (the transaction, the deploy, the files).';
   // The result of a command whose call was cut off, or that another session started. A session may read what it started
   // itself, or what it could run itself: a folder inside its own, and keys its folder may use.
   function mayRead(tab, r) {
     return r.tabId === tab.id || (inside(r.cwd, tab.cwd) && r.names.every((n) => { const k = byName(n); return !!k && allowedFor(k, tab.cwd); }));
   }
   async function result(tab, a, call) {
-    const line = (r) => `- ${r.id}: ${r.lost ? 'was running when Claude HQ stopped, result lost' : r.endedAt ? `ended ${clock(r.endedAt)}${r.delivered || r.tabId !== tab.id ? '' : ' (you have not seen its result)'}` : 'running'}, started ${clock(r.at)} ${byWhom(tab, r)}: ${r.cmd || '(starting)'}`;
+    const line = (r) => `- ${r.id}: ${r.lost ? (r.endedAt ? `ended ${clock(r.endedAt)}` : 'was running when Claude HQ stopped') + ', result lost: check what it did before you run it again' : r.endedAt ? `ended ${clock(r.endedAt)}${r.delivered || r.tabId !== tab.id ? '' : ' (you have not seen its result)'}` : 'running'}, started ${clock(r.at)} ${byWhom(tab, r)}: ${r.cmd || '(starting)'}`;
     if (!String(a.id || '').trim()) {
       const l = runs.all().filter((r) => mayRead(tab, r)).slice(0, 15);
-      return l.length ? 'Commands started with keys_run, newest first (results are kept for 12 hours, until Claude HQ restarts):\n' + l.map(line).join('\n') : 'No keys_run command is running, and no result is kept.';
+      return l.length ? 'Commands started with keys_run, newest first (results are kept for 12 hours, until Claude HQ restarts):\n' + l.map(line).join('\n') : 'No keys_run command is running, and no result is kept. ' + NOT_KNOWN;
     }
     const r = runs.byId(a.id);
-    if (!r || !mayRead(tab, r)) throw new Error(`No command ${String(a.id).slice(0, 20)} is known here (results are kept for 12 hours, until Claude HQ restarts). keys_result without an id lists them.`);
-    if (r.lost) return `The result of ${r.id} is lost: Claude HQ stopped while it was running (started ${clock(r.at)}). Check what it did before you run it again.`;
+    if (!r || !mayRead(tab, r)) throw new Error(`No command ${String(a.id).slice(0, 20)} is known here. ${NOT_KNOWN} keys_result without an id lists what is kept.`);
+    if (r.lost) return `${r.id} ${r.endedAt ? `ran: started ${clock(r.at)}, ended ${clock(r.endedAt)}` : `was running when Claude HQ stopped (started ${clock(r.at)})`}, ${byWhom(tab, r)}. ${lostWhy(r)} ${CHECK}`;
     const wait = Math.max(0, Math.min(300, Number(a.wait_seconds) || 0)) * 1000;
     if (!r.endedAt && wait) { let t; await Promise.race([r.done, new Promise((ok) => { t = setTimeout(ok, wait); })]); clearTimeout(t); }
     if (!r.endedAt) return `${r.id} is still running, since ${clock(r.at)} (${ago(r.at)}). Ask again with wait_seconds; do not send the command again.`;
-    if (r.tabId === tab.id) sent(r, call);
+    if (r.tabId === tab.id) sent(r, call); else told(r, tab, call);
     return `${r.id}, started ${clock(r.at)}, ended ${clock(r.endedAt)}.\n${r.text}`;
   }
 
@@ -473,15 +494,16 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     const res = await new Promise((resolve) => {
       const head = [], tail = []; let headLen = 0, tailLen = 0, total = 0;
       let p, done = false, timedOut = false;
-      const take = (d) => {
-        total += d.length;
+      const ends = {}; // where in the whole output each of the two streams was last written to
+      const take = (from, d) => {
+        total += d.length; ends[from] = total;
         if (headLen < RAW_HALF) { const n = Math.min(d.length, RAW_HALF - headLen); head.push(d.subarray(0, n)); headLen += n; d = d.subarray(n); }
         if (d.length) { tail.push(d); tailLen += d.length; while (tail.length > 1 && tailLen - tail[0].length >= RAW_HALF) tailLen -= tail.shift().length; }
       };
-      const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
+      const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, ends: Object.values(ends), head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
       try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
       runs.started(rec, { cmd: cmdShort(red), pid: p.pid });
-      p.stdout.on('data', take); p.stderr.on('data', take);
+      p.stdout.on('data', (d) => take('out', d)); p.stderr.on('data', (d) => take('err', d));
       p.on('error', (e) => finish(null, e.message));
       p.on('close', (code) => {
         const noJob = code === JOB_FAILED && Buffer.concat(head).toString('utf8').trim() === JOB_FAILED_LINE;
@@ -499,11 +521,14 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     // hide every value in what comes back, over the whole captured output (a value split across two chunks is found),
     // before anything is cut
     let hidden = 0;
-    const h1 = R.redact(decodeOutput(res.head)); hidden += h1.hidden;
+    // a command stopped by its time limit can break off in the middle of a value, on either stream
+    const cuts = (buf, from) => (res.timedOut ? res.ends.filter((e) => e > from && e <= from + buf.length).map((e) => decodeOutput(buf.subarray(0, e - from)).length) : []);
+    const tailFrom = res.total - res.tail.length;
+    const h1 = R.redact(decodeOutput(res.head), cuts(res.head, 0)); hidden += h1.hidden;
     let text = h1.text;
     if (res.tail.length) {
       const e1 = R.cutEdge(text, true); text = e1.text; hidden += e1.hidden;
-      const t1 = R.redact(decodeOutput(res.tail)); hidden += t1.hidden;
+      const t1 = R.redact(decodeOutput(res.tail), cuts(res.tail, tailFrom)); hidden += t1.hidden;
       const e2 = R.cutEdge(t1.text, false); hidden += e2.hidden;
       text += `\n[... ${res.total - res.head.length - res.tail.length} bytes of output not kept ...]\n` + e2.text;
     }
@@ -532,4 +557,4 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
   return { secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, result, running: runs.running, byName };
 }
 
-module.exports = { createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };
+module.exports = { MAX_SECONDS, createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };

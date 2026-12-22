@@ -249,7 +249,10 @@ function createTypeLock({ R, tabById, active, send, start, toLead, passes = () =
     if (isWorker(tab) && !L(id).seen) look(id);
   }
 
-  return { input, output, pressed, refresh, views, isWorker, locked, bring };
+  // is there anything the manager typed for this tab that is not in its input box yet?
+  function holds(id) { const l = tabs.get(id); return !!l && (!l.held.empty() || !!l.going || l.busy || l.line.length > 0); }
+
+  return { input, output, pressed, refresh, views, isWorker, locked, holds, bring };
 }
 
 // Text put at the cursor of a box that holds something already: does it need a space on either side?

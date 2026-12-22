@@ -733,10 +733,17 @@ function cycle(d) {
   if (id) { hq.activate(id); setTimeout(() => focusTerm(id), 30); }
 }
 const closedTerms = new Set(); // ids of tabs closed here: their late terminal output is dropped
+// what Close and "Restart Claude" would cut short, for their question; '' = nothing, no question
+function cutShort(t, what) {
+  const busy = ['working', 'needs_approval', 'starting'].includes(t.live), n = t.keysRunning || 0;
+  return [busy ? `It is still running: ${what} stops that work.` : '',
+    n ? `${n > 1 ? n + ' commands' : 'A command'} with keys that it started ${n > 1 ? 'are' : 'is'} still running. ${n > 1 ? 'They go' : 'It goes'} on, but the session may not see the result.` : ''].filter(Boolean).join(' ');
+}
 async function closeTab(id) {
   const t = S.tabs.find((x) => x.id === id); if (!t) return;
-  if (['working', 'needs_approval', 'starting'].includes(t.live)) {
-    const ok = await modal(`Close "${t.name}"?`, 'It is still running: closing it stops that work. The conversation is kept and can be reopened from the folder tree.', ['Close it', 'Cancel']);
+  const why = cutShort(t, 'closing it');
+  if (why) {
+    const ok = await modal(`Close "${t.name}"?`, why + ' The conversation is kept and can be reopened from the folder tree.', ['Close it', 'Cancel']);
     if (ok !== 0 || !S.tabs.some((x) => x.id === id)) return;
   }
   hq.closeTab(id);
@@ -748,8 +755,9 @@ async function closeTab(id) {
 // "Restart Claude" stops what the session is doing, as Close does: ask first
 async function restartTab(t) {
   const now = S.tabs.find((x) => x.id === t.id); if (!now) return;
-  if (['working', 'needs_approval', 'starting'].includes(now.live)) {
-    const ok = await modal(`Restart "${now.name}"?`, 'It is still running: a restart stops that work. The conversation is kept, but the session does not go on by itself afterwards.', ['Restart it', 'Cancel']);
+  const why = cutShort(now, 'a restart');
+  if (why) {
+    const ok = await modal(`Restart "${now.name}"?`, why + ' The conversation is kept, but the session does not go on by itself afterwards.', ['Restart it', 'Cancel']);
     if (ok !== 0 || !S.tabs.some((x) => x.id === t.id)) return;
   }
   hq.restart(t.id);
@@ -762,9 +770,9 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 // what the tab strip, the folder tree and the board show: a state push that changes none of it (most hook events)
 // rebuilds nothing, so a click or double-click never lands on a replaced element
 let tabsKey = '', treeKey = '', boardKey = '';
-const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, (S.board[t.id] || {}).status, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
+const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, (S.board[t.id] || {}).status, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
 const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
-const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.cwd, !!t.closeWhenDone]), S.board, S.activeTabId, S.closedWorkers,
+const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, t.cwd, !!t.closeWhenDone]), S.board, S.activeTabId, S.closedWorkers,
   (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
 function render() {
   applyLayout();
@@ -899,7 +907,7 @@ function renderTabs() {
     const big = typeof t.ctx === 'number' && t.ctx > CTX_BIG;
     el.title = `${t.name}\n${t.cwd}\n${stateText(t)}\nRuns on: ${t.run || 'default model'}` +
       (typeof t.ctx === 'number' ? `\nContext: ${Math.round(t.ctx / 1000)}k tokens` + (big ? ' (large: /compact or a fresh session would make each step cheaper)' : '') : '');
-    const dot = h('span', 'dot ' + t.live);
+    const dot = h('span', 'dot ' + dotOf(t));
     const nm = nameInto(h('span', 'nm'), t.name);
     const x = h('button', 'x', '✕'); x.title = 'Close (Ctrl+Shift+W)';
     // a tab just brought to the front has its ✕ where the pointer is: the second press of a double click must not close it
@@ -1025,15 +1033,20 @@ function renameTab(el, t) {
 function liveText(l) {
   return { paused: 'Paused — open to resume', starting: 'Starting…', working: 'Working', waiting: 'Idle', needs_approval: 'Needs your approval', exited: 'Stopped' }[l] || l;
 }
+// at rest, but a command with keys (keys_run) it started still runs: it is at work, and says with what
+const keysOn = (t) => t.live === 'waiting' && t.keysRunning > 0;
+const dotOf = (t) => (keysOn(t) ? 'working' : t.live);
+const KEYS_TEXT = 'Command running';
 // "Idle" only when its card asks for nothing
 function stateText(t) {
   const c = S.board[t.id] || {};
+  if (keysOn(t)) return KEYS_TEXT + ' (with keys)';
   return t.live === 'waiting' && ['needs_input', 'blocked'].includes(c.status) ? STATUS_TEXT[c.status] : liveText(t.live);
 }
 const STATUS_TEXT = { working: 'Working', needs_input: 'Needs you', blocked: 'Blocked', done: 'Done', idle: 'Idle' };
 function bucket(t, c) {
   if (t.live === 'needs_approval' || c.status === 'needs_input' || c.status === 'blocked') return 0;
-  if (t.live === 'working' || t.live === 'starting') return 1;
+  if (t.live === 'working' || t.live === 'starting' || keysOn(t)) return 1;
   if (c.status === 'done') return 3;
   return 2;
 }
@@ -1115,16 +1128,17 @@ function renderBoard() {
     const isOpen = openCards.has(t.id) || (fbOpen && fbOpen.id === t.id);
     const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
     const top = h('div', 'top');
-    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
-    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
-    const dot = h('span', 'dot ' + t.live); dot.title = pillText;
+    const asks = ['needs_input', 'blocked'].includes(c.status);
+    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held || (keysOn(t) && !asks)) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
+    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : keysOn(t) && !asks ? KEYS_TEXT : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
+    const dot = h('span', 'dot ' + dotOf(t)); dot.title = keysOn(t) ? stateText(t) : pillText;
     const who = nameInto(h('span', 'who'), t.name, t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : ''); who.title = t.name + '\nOpen its tab';
     who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     top.append(dot, who, h('span', 'chev', isOpen ? '▾' : '▸'));
     card.append(top);
     // on a line of its own, so the name keeps its room. Folded, only a state that asks for the manager gets one, unless
-    // the "Needs you" line below says it already; the dot carries the rest
-    if (isOpen || ['needs_approval', 'blocked'].includes(pillState) || (pillState === 'needs_input' && !c.needs)) { const st1 = h('div', 'state'); st1.append(h('span', 'pill ' + pillState, pillText)); if (isOpen && t.closeWhenDone) st1.append(h('span', 'cwd', 'closes by itself when done')); card.append(st1); }
+    // the "Needs you" line below says it already, or a command with keys that still runs; the dot carries the rest
+    if (isOpen || keysOn(t) || ['needs_approval', 'blocked'].includes(pillState) || (pillState === 'needs_input' && !c.needs)) { const st1 = h('div', 'state'); st1.append(h('span', 'pill ' + pillState, pillText)); if (keysOn(t) && pillText !== KEYS_TEXT) st1.append(h('span', 'pill working', KEYS_TEXT)); if (isOpen && t.closeWhenDone) st1.append(h('span', 'cwd', 'closes by itself when done')); card.append(st1); }
     if (isOpen) card.append(h('div', 'where', t.cwd));
     if (c.headline) { const hl = withLinks(h('div', 'hl' + (isOpen ? '' : ' one')), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }

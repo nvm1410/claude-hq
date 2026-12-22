@@ -30,7 +30,7 @@ function shot(name) {
   js(`for (const x of terms.values()) { x.term.reset(); x.term.write('\\x1b[?25l\\r\\n  \\x1b[90m(made-up data for this picture)\\x1b[0m\\r\\n\\r\\n\\x1b[38;5;173m●\\x1b[0m The new opening hours are on the test page.\\r\\n' + '\\x1b[' + x.term.rows + ';1H  \\x1b[90mthe last line of the terminal\\x1b[0m'); } await wait(150); return 1;`);
   run('dev-cmd.js', [...dd, 'shot', path.join(SHOTS, name + '.png').replace(/\\/g, '/')]);
 }
-async function click(sel) { const p = js(`const r = R(${JSON.stringify(sel)}); return r && { x: Math.round(r.l + r.w / 2), y: Math.round(r.t + r.h / 2) };`); cmd({ type: 'click', ...p }); await sleep(250); }
+async function click(sel, more = {}) { const p = js(`const r = R(${JSON.stringify(sel)}); return r && { x: Math.round(r.l + r.w / 2), y: Math.round(r.t + r.h / 2) };`); cmd({ type: 'click', ...p, ...more }); await sleep(250 + (more.again || 0)); }
 async function key(keys) { cmd({ type: 'key', keys }); await sleep(250); }
 
 const NAMES = ['Bakery website', 'Newsletter', 'Photo archive', 'Garden shop', 'Invoices 2026', 'Ticket printer', 'Weather page', 'Book club', 'Bike rental', 'Museum map', 'Recipe cards'];
@@ -218,6 +218,13 @@ async function main() {
 
     js(`window.__a = [...document.querySelectorAll('#runLink *, #pbLink *')]; renderBoard(); return 1;`);
     ok('the links in the Board heading keep their elements (a press during an update is not lost)', js(`const now = [...document.querySelectorAll('#runLink *, #pbLink *')]; return now.length === 4 && now.every((e, i) => e === __a[i]);`));
+    console.log('a command with keys that still runs');
+    const KEYS = `const t = S.tabs.find((x) => x.role === 'worker' && x.id !== S.activeTabId), was = { ...t }, card = S.board[t.id]; t.live = 'waiting'; S.board[t.id] = { ...card, status: 'working', needs: '', headline: 'x' }; const draw = () => { renderTabs(); renderBoard(); const el = [...document.querySelectorAll('#tabs .tab')][S.tabs.indexOf(t)], c = [...document.querySelectorAll('#cards .card')].find((e) => e.querySelector('.who') && e.querySelector('.who').title.startsWith(t.name + '\\n')); return { tab: el.querySelector('.dot').className, tip: el.title.split('\\n')[2], dot: c.querySelector('.dot').className, pill: [...c.querySelectorAll('.pill')].map((e) => e.textContent).join() }; };
+      const ask = async (f) => { f(t); await wait(100); const m = q('.modal'), s = m ? m.innerText : ''; if (m) [...m.querySelectorAll('button')].pop().click(); await wait(50); return s; };`;
+    const kr = js(KEYS + ` const idle = draw(); t.keysRunning = 1; const run = draw(); S.board[t.id].status = 'needs_input'; S.board[t.id].needs = 'x'; const needs = draw(); const restart = await ask(restartTab), close = await ask((x) => closeTab(x.id)); const there = S.tabs.includes(t); Object.assign(t, was); delete t.keysRunning; S.board[t.id] = card; renderTabs(); renderBoard(); return { idle, run, needs, restart, close, there };`);
+    ok('its tab and card show it, and are idle without one', kr.idle.tab === 'dot waiting' && kr.idle.tip === 'Idle' && kr.idle.pill === '' && kr.run.tab === 'dot working' && kr.run.dot === 'dot working' && kr.run.tip === 'Command running (with keys)' && kr.run.pill === 'Command running', kr);
+    ok('beside a request for the manager, not instead of it', kr.needs.pill === 'Needs you,Command running', kr.needs);
+    ok('Restart Claude and Close ask first, and Cancel does nothing', /Restart "[\s\S]*A command with keys that it started is still running/.test(kr.restart) && /Close "[\s\S]*A command with keys/.test(kr.close) && kr.there, kr);
     console.log('the smallest window: presses and pop-ups');
     cmd({ type: 'size', width: 640, height: 420 }); await sleep(400); panel(true);
     js(`window.__lw = q('#rcSwitch .lbl').firstChild; return 1;`);
@@ -225,7 +232,9 @@ async function main() {
     ok('a click turns Remote on; its label stays the same element (a press during an update is not lost)', js(`return S.remote.on && !!q('#topbar #rcSwitch.on') && q('#rcSwitch .lbl').firstChild === window.__lw && __lw.nodeType === 1;`));
     ok('the workers\' switch is on from the start and says what it does', js(`return S.remoteWorkers.on && q('#rcWorkers').classList.contains('on') && q('#rcWorkers').title;`).includes('answer its permission prompts from your phone'));
     await click('#rcWorkers'); ok('its question fits too', js(`return q('#rcWorkers').classList.contains('arm') && S.remoteWorkers.on;`) && !look().bad.length, look());
-    await sleep(700); await click('#rcWorkers'); await sleep(300); ok('the second click turns it off', js(`return !S.remoteWorkers.on && !q('#rcWorkers').classList.contains('on');`));
+    // both presses in one command: the switch waits 4 s for the second, and a new command can take that long to come
+    await sleep(4500); ok('the question is gone when no second click came', js(`return !q('#rcWorkers').classList.contains('arm') && S.remoteWorkers.on;`));
+    await click('#rcWorkers', { again: 800 }); await sleep(300); ok('the second click turns it off', js(`return !S.remoteWorkers.on && !q('#rcWorkers').classList.contains('on');`));
     await click('#rcWorkers'); await sleep(300); ok('one click turns it on again', js(`return S.remoteWorkers.on;`));
     await click('#rcSwitch'); let v = look();
     ok('the question before turning it off fits', js(`return q('#rcSwitch').classList.contains('arm');`) && !v.bad.length, v);

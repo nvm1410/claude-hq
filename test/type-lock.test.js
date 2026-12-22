@@ -123,6 +123,18 @@ test('Type here anyway: the text goes into this box unsent, keys go straight on,
   assert.strictEqual(h.views.w.text, 'x');
 });
 
+test('HQ knows of text that waits in the bar, on its way or as keys not read yet, until it is gone', async () => {
+  const h = setup();
+  assert.strictEqual(h.lock.holds('w'), false);
+  h.key('a'); assert.strictEqual(h.lock.holds('w'), true, 'at once');
+  await h.rest(); assert.strictEqual(h.lock.holds('w'), true); assert.strictEqual(h.lock.holds('lead'), false);
+  h.go('lead'); assert.strictEqual(h.lock.holds('w'), true, 'also with another tab in front');
+  h.go('w'); h.press('here'); await sleep(20); assert.strictEqual(h.lock.holds('w'), true, 'on its way into the box');
+  await h.rest(1500); assert.strictEqual(h.w.box, 'a'); assert.strictEqual(h.lock.holds('w'), false);
+  h.go('lead'); h.go('w'); await h.type('b\x7f'); await h.rest(); assert.strictEqual(h.lock.holds('w'), false, 'typed and deleted again');
+  await h.type('c'); h.press('drop'); await h.rest(); assert.strictEqual(h.lock.holds('w'), false, 'thrown away');
+});
+
 test('the Team Lead, the Assistant and a tab the manager opened are never locked', async () => {
   const h = setup();
   for (const id of ['lead', 'asst', 'mine']) {
