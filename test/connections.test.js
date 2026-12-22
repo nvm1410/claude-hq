@@ -52,6 +52,13 @@ test('an answer counts as arrived only when it went out to a Claude that still r
   assert.strictEqual(runs[0].here(), false);
 });
 
+// Node sends no "finish" today for an answer whose connection was closed before; the rule must not rest on that
+test('an answer whose connection was closed first does not count, even if it is reported as finished later', () => {
+  const { EventEmitter } = require('node:events');
+  const go = (...events) => { const res = Object.assign(new EventEmitter(), { writableFinished: false }); let n = 0; hqCall.callOf(res).onSent(() => { n++; }); for (const e of events) { if (e === 'finish') res.writableFinished = true; res.emit(e); } return n; };
+  assert.deepStrictEqual([go('close', 'finish'), go('close'), go('finish', 'close')], [0, 0, 1]);
+});
+
 // "close when done" as main.js asks for it: what it sees of the tab
 async function closing(o = {}) {
   const now = Date.now(), closed = [], r = { proc: {}, ready: true, live: 'waiting', restAt: now - 60_000, background: 0, screen: { settle: async () => {}, snap: () => ({}) } };
