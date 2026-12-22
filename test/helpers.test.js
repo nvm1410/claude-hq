@@ -26,7 +26,8 @@ function fakePty() {
 }
 
 test('createDriver: one write, read after the whole redraw plus quiet; a write that draws nothing says so', async () => {
-  const d = createDriver(fakePty(), { cols: 20, rows: 3, timeoutMs: 100 });
+  // more quiet than the default 15 ms: on a busy PC the two chunks came further apart than that
+  const d = createDriver(fakePty(), { cols: 20, rows: 3, quietMs: 120, timeoutMs: 400 });
   const a = await d.step('right');
   assert.strictEqual(a.drawn, true);
   assert.strictEqual(a.snap.cursorX, 1); // after the second chunk, not the first (column 0)
