@@ -14,7 +14,8 @@ const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const worktree = require('./worktree');
 const { createNotes } = require('./notes');
-const { createLessons, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
+const { createLessons, mark: lessonMark, TEXT_MAX: LESSON_MAX, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
+const lessonMemory = require('./lesson-memory');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
@@ -101,10 +102,7 @@ const TAB_ENV_DROP = ['NO_COLOR', ...(FROM_CLAUDE_SHELL ? CLAUDE_SHELL_ENV : [])
   if (gone.length || kept.length) log('started from a Claude Code shell?', FROM_CLAUDE_SHELL ? 'yes' : 'no', '- removed:', gone.join(' ') || 'none', '- not passed to tabs:', kept.join(' ') || 'none');
 }
 const notes = createNotes(DATA, log);
-// a project lesson for a folder of projects counts like an all-sessions one for the "check" badge (src/wide-folder.js)
-let stateLoaded = false;
-const lessonRoots = () => (stateLoaded ? state.roots : [defaultRoot()]);
-const lessons = createLessons(DATA, log, { isWide: (f) => wideFolder(f, lessonRoots(), os.homedir()) });
+const lessons = createLessons(DATA, log);
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
 // the manager's to-do list, kept by the Team Lead (the To do drawer)
@@ -173,7 +171,6 @@ function checkState(st) {
   return st;
 }
 let state = loadState();
-stateLoaded = true;
 // The secret behind every tab's token (src/hq-auth.js): new at every start and only in memory, so a token read from
 // a session's files stops working when HQ restarts. The session files are rewritten at every start anyway.
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -217,7 +214,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
+    tabs: state.tabs.map(({ lessonsHad, ...t }) => ({ ...t, live: R(t.id).live, ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -512,13 +509,16 @@ function uniqueName(base) {
 }
 function firstLine(s) { const l = String(s).split(/\r?\n/).find(x => x.trim()) || ''; return l.length > 140 ? l.slice(0, 137) + '…' : l; }
 
+// How long Claude Code waits for an answer of an hq tool. Without it Claude Code gives up after 60 seconds while HQ goes
+// on working: keys_run may take 10 minutes (MAX_SECONDS, src/keys.js), plus its start and the stop of a late command.
+const CALL_LIMIT_MS = 11 * 60_000;
 function writeSessionFiles(tab) {
   const dir = path.join(SESS_DIR, tab.id);
   fs.mkdirSync(dir, { recursive: true });
   // this tab's own token: the server accepts it only on this tab's own URL (src/hq-auth.js)
   const token = tabToken(SECRET, tab.id);
   const auth = { Authorization: `Bearer ${token}` };
-  const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
+  const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth, timeout: CALL_LIMIT_MS } } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
   const settings = {
     ...advisorSetting(tab), // advisor on / off for this tab (0.11.0)
@@ -568,7 +568,9 @@ function startPty(tab, cols, rows) {
   const spPath = path.join(SESS_DIR, tab.id, 'system-prompt.md');
   // a git worktree gets its main repo's project lessons too (system prompt, lessons_read); worked out once per tab
   if (tab.role !== 'lead' && tab.lessonCwd === undefined) { const k = worktree.known(tab.cwd); if (k !== undefined) { tab.lessonCwd = k; save(); } else resolveLessonFolder(tab); }
-  fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
+  const book = lessons.compose(tab);
+  if (!hasTranscript) { lessonMemory.begins(tab, book.held); save(); }
+  fs.writeFileSync(spPath, prompts.system(tab, state, book.text));
   args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
   args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
@@ -1215,8 +1217,12 @@ const T = {
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
   lessons_read: {
-    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). Your system prompt has the ones approved when this conversation began; call this at the start of each new task to see lessons approved since.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). It gives in full what you do not have in full yet: the lessons your system prompt lists by title only, and the ones approved or changed since this conversation began. Call it at the start of each later task, and with ids or category before you do what a title is about.',
+    inputSchema: { type: 'object', properties: {
+      ids: { type: 'array', items: { type: 'string' }, description: 'Only these lessons, by the ids beside their titles.' },
+      category: { type: 'string', enum: CATEGORIES, description: 'Only this heading, e.g. "Testing" before you test something.' },
+      all: { type: 'boolean', description: 'true: every lesson that applies to you, also those you already have in full (long). Default false.' },
+    } },
   },
   running_list: {
     description: 'List the Running register: everything that keeps running on its own outside a chat (cloud routines / scheduled agents, scheduled functions, cron jobs, Windows scheduled tasks, VPS machines, bots, services, funded wallets), one line per piece with its status. Pass id (or detail: true) for where it runs, schedule, cost, how to check and stop it. Check it before setting up or changing such a piece.',
@@ -1258,7 +1264,7 @@ const T = {
     inputSchema: { type: 'object', properties: {} },
   },
   keys_run: {
-    description: 'Run a shell command with chosen keys from the Keys section as environment variables, never seeing their values. Claude HQ runs it (not your shell) in your folder or a cwd inside it, stdin closed, and returns the exit code and output with every injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Use %NAME% in cmd (default), $env:NAME in powershell, $NAME in bash (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other folders. Every use is logged for the manager; output that had to be hidden is flagged.',
+    description: 'Run a shell command with chosen keys from the Keys section as environment variables, never seeing their values. Claude HQ runs it (not your shell) in your folder or a cwd inside it, stdin closed, and returns the exit code and output with every injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Use %NAME% in cmd (default), $env:NAME in powershell, $NAME in bash (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other folders. Every use is logged for the manager; output that had to be hidden is flagged. A long command: give timeout_seconds; after about 2 minutes Claude Code may move the call to the background and tell you when it ends. If a call is cut off, the command goes on: read its result with keys_result, don\'t send it again (the same command never runs twice at a time).',
     inputSchema: { type: 'object', properties: {
       command: { type: 'string', description: 'The command line, e.g. "node scripts/check.mjs".' },
       keys: { type: 'array', items: { type: 'string' }, description: 'Key names, e.g. ["BASE_RPC_URL"].' },
@@ -1267,11 +1273,18 @@ const T = {
       timeout_seconds: { type: 'number', description: 'Default 120, max 600.' },
     }, required: ['command', 'keys'] },
   },
+  keys_result: {
+    description: 'The result of a command started with keys_run whose call was cut off, or that is still running: hidden values stay hidden. Without id: the commands running now and the last ones, with their ids. Never send a keys_run command a second time because its call failed or timed out: look here first.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'The id from keys_run\'s answer or from the list, e.g. "R1a2b3c".' },
+      wait_seconds: { type: 'number', description: 'If it still runs, wait up to this long for it to end (max 300). Default 0.' },
+    } },
+  },
   propose_lesson: {
-    description: 'Propose a Playbook lesson: what the team should do differently next time, learned from a mistake or a gap. It does nothing until the Team Lead or the manager approves it.',
+    description: 'Propose a Playbook lesson: what the team should do differently next time, learned from a mistake or a gap. It does nothing until the Team Lead or the manager approves it. The lesson may have 600 characters at most.',
     inputSchema: { type: 'object', properties: {
       title: { type: 'string', description: 'Max ~8 words, for the manager\'s Playbook list (e.g. "Clean git status after every commit"); sessions read the full lesson.' },
-      lesson: { type: 'string', description: 'One short sentence, an instruction for next time (e.g. "Run the tests before reporting done").' },
+      lesson: { type: 'string', description: `One short sentence, an instruction for next time (e.g. "Run the tests before reporting done"). At most ${LESSON_MAX} characters; a longer one is refused.` },
       scope: { type: 'string', enum: ['all', 'project'], description: '"all": every session should follow it; "project": only one project folder.' },
       folder: { type: 'string', description: 'For "project": the folder (default: yours).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
@@ -1360,7 +1373,7 @@ const LEAD_T = {
     }, required: ['id', 'decision'] },
   },
   lessons_update: {
-    description: 'Change an approved Playbook lesson\'s category and/or scope (all sessions <-> one project folder). Its id, text, title, why and who approved it stay; the change is recorded on the lesson with "Team Lead" as who made it, and shown in the manager\'s Playbook. Widening a lesson (to all sessions, or to a folder of projects) puts the "check" badge on it for the manager. Use it to fix a guessed category or a lesson filed under the wrong scope; it never edits the text (propose a merge for that) and cannot retire a lesson (only the manager can).',
+    description: 'Change an approved Playbook lesson\'s category and/or scope (all sessions <-> one project folder). Its id, text, title, why and who approved it stay; the change is recorded on the lesson with "Team Lead" as who made it, and shown in the manager\'s Playbook. Use it to fix a guessed category or a lesson filed under the wrong scope; it never edits the text (propose a merge for that) and cannot retire a lesson (only the manager can).',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Lesson id from lessons_read.' },
       category: { type: 'string', enum: CATEGORIES, description: 'The new category.' },
@@ -1443,7 +1456,8 @@ function askRenderer(channel, payload, ms = 5000) {
 }
 ipcMain.on('renderer:answer', (_e, id, r) => { const f = rendererAsks.get(id); if (f) f(r); });
 
-async function callTool(tab, name, a = {}) {
+// call.onSent(fn): fn runs once the answer has gone out (not when the session's call was cut off meanwhile)
+async function callTool(tab, name, a = {}, call = null) {
   const lead = tab.role === 'lead';
   switch (name) {
     case 'board_update':
@@ -1481,8 +1495,11 @@ async function callTool(tab, name, a = {}) {
       if (!n) throw new Error('No note matches "' + a.name + '". Notes: \n' + notes.listText());
       return `Note "${n.title}"${n.archived ? ' (archived)' : ''}:\n\n${n.text.replace(/\s*\[→ ([^\]]*)\]\(hq:tab\/[0-9a-f]+\/\d+\)/g, ' (sent to $1)') || '(empty)'}`;
     }
-    case 'lessons_read':
-      return lessons.readText(tab);
+    case 'lessons_read': {
+      const agent = !!R(tab.id).lessonsAgent, got = lessons.read(tab, a, agent ? null : lessonMemory.had(tab));
+      if (!agent && call) call.onSent(() => { lessonMemory.wasRead(tab, got.given, lessonMark); save(); });
+      return got.text;
+    }
     case 'propose_lesson': {
       const title = String(a.title || '').replace(/\s+/g, ' ').trim();
       if (!title) throw new Error('Give a short title (at most about 8 words) for the manager\'s Playbook list, e.g. "Clean git status after every commit".');
@@ -1505,10 +1522,11 @@ async function callTool(tab, name, a = {}) {
     case 'keys_list':
       return keys.listText(tab);
     case 'keys_run': {
-      const out = await keys.run(tab, a);
-      push(); // last used / usage log in the Keys section
-      return out;
+      push();
+      try { return await keys.run(tab, a, call); } finally { push(); } // last used / usage log in the Keys section
     }
+    case 'keys_result':
+      return keys.result(tab, a, call);
     case 'running_list':
       return running.listText(a);
     case 'running_upsert': {
@@ -1630,7 +1648,7 @@ async function callTool(tab, name, a = {}) {
       const r = lessons.relabel(a.id, { category: a.category, scope: a.scope, folder: folder || (a.scope ? null : a.folder) }, 'Team Lead');
       changed();
       if (!r.change) return `Lesson ${r.lesson.id} already has that (${r.lesson.category}; ${lessons.scopeLabel(r.lesson)}). Nothing changed.`;
-      return `Changed lesson ${r.lesson.id}: ${r.change}. Recorded as changed by Team Lead; the manager sees it in the Playbook.${r.lesson.check ? ' It now reaches more sessions, so it has the "check" badge for the manager.' : ''}`;
+      return `Changed lesson ${r.lesson.id}: ${r.change}. Recorded as changed by Team Lead; the manager sees it in the Playbook.`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -1665,7 +1683,7 @@ async function callTool(tab, name, a = {}) {
   throw new Error('Unknown tool: ' + name);
 }
 
-async function handleRpc(tab, msg) {
+async function handleRpc(tab, msg, call) {
   const { id, method, params } = msg;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   log('mcp', tab.name, method, method === 'tools/call' ? params.name : '');
@@ -1687,7 +1705,7 @@ async function handleRpc(tab, msg) {
       }
       case 'tools/call': {
         try {
-          const text = await callTool(tab, params.name, params.arguments || {});
+          const text = await callTool(tab, params.name, params.arguments || {}, call);
           return ok({ content: [{ type: 'text', text }] });
         } catch (e) {
           return ok({ content: [{ type: 'text', text: 'Error: ' + e.message }], isError: true });
@@ -1711,6 +1729,7 @@ function onHook(tab, ev) {
   if (TRACE) trace(tab, { hook: ev.hook_event_name, agent: ev.agent_id, tool: ev.tool_name, kind: ev.notification_type, prompt: ev.prompt && String(ev.prompt).slice(0, 160) });
   const r = R(tab.id);
   stepGate.hook(r, ev);
+  lessonMemory.hook(tab, r, ev);
   if (!/^(PreToolUse|SubagentStop)$/.test(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
@@ -1800,12 +1819,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
     const body = JSON.parse(await readBody(req) || 'null');
     const headers = { 'Content-Type': 'application/json', 'Mcp-Session-Id': tab.id };
+    let hungUp = false; // the session gave up on its call (a time limit, Esc, its end) before the answer went out
+    res.once('close', () => { hungUp = !res.writableFinished; });
+    const call = { onSent: (fn) => res.once('finish', () => { if (!hungUp) fn(); }) };
     if (Array.isArray(body)) {
-      const out = (await Promise.all(body.map(x => handleRpc(tab, x)))).filter(Boolean);
+      const out = (await Promise.all(body.map(x => handleRpc(tab, x, call)))).filter(Boolean);
       if (!out.length) { res.writeHead(202, headers); return res.end(); }
       res.writeHead(200, headers); return res.end(JSON.stringify(out));
     }
-    const out = await handleRpc(tab, body);
+    const out = await handleRpc(tab, body, call);
     if (!out) { res.writeHead(202, headers); return res.end(); }
     res.writeHead(200, headers); res.end(JSON.stringify(out));
   } catch (e) {
@@ -2143,16 +2165,6 @@ function notSaved(e) {
   dialog.showMessageBox(win, { type: 'warning', title: 'Claude HQ', message: 'This change was not saved', detail: e.message }).catch(() => {});
 }
 ipcMain.handle('lessons:update', (_e, id, patch) => { try { lessons.update(id, patch || {}); changed(); } catch (e) { notSaved(e); } return true; });
-// the manager's click on a lesson's "check" badge (an all-sessions lesson the Team Lead approved): read, fine as it is
-ipcMain.handle('lessons:checked', (_e, id) => {
-  try { const l = lessons.checked(String(id || '')); if (l) { log('lesson checked by manager', l.id); changed(); } return !!l; }
-  catch (e) { notSaved(e); return true; }
-});
-// "Mark all as read" on the Playbook's check badges
-ipcMain.handle('lessons:checkedAll', () => {
-  try { const n = lessons.checkedAll(); if (n) { log('lessons checked by manager (all)', n); changed(); } return n; }
-  catch (e) { notSaved(e); return 0; }
-});
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
 // the manager's decision, with the Playbook's buttons or on the phone (via)
 function decideLesson(id, status, via = '') {
@@ -2192,7 +2204,7 @@ function compactRequest(auto) {
   const why = auto
     ? `[Claude HQ, automatic] ${COMPACT_EVERY} lessons have been approved since the Playbook was last compacted (${n} approved in all).`
     : `The Playbook has ${n} approved lessons.`;
-  return `${why} Please compact it now: call lessons_read, then follow this rule. ${MERGE_RULE} If nothing overlaps, change nothing. Then tell the manager in one or two plain lines what you merged.`;
+  return `${why} Please compact it now: call lessons_read with all: true, then follow this rule. ${MERGE_RULE} If nothing overlaps, change nothing. Then tell the manager in one or two plain lines what you merged.`;
 }
 function askCompact(auto) {
   ensureLead();

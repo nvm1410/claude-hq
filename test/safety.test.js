@@ -317,7 +317,6 @@ test('an unreadable lessons.json is never written over', { skip: process.platfor
   assert.ok(fs.statSync(path.join(dir, 'lessons.json')).isDirectory());
   // refused before anything changes, so nothing looks saved in the app that is not
   assert.strictEqual(L.snapshot().length, 0);
-  assert.throws(() => L.checkedAll(), /could not be read/);
   assert.doesNotThrow(() => L.compactSent(), 'the Playbook\'s merge button never throws');
 });
 
@@ -330,7 +329,7 @@ test('an unreadable running.json refuses changes before making them', { skip: pr
   assert.strictEqual(Rn.snapshot().length, 0);
 });
 
-test('a folder of projects is told apart from one project (project lessons for it count as "all")', () => {
+test('a folder of projects is told apart from one project (a project lesson for it would reach them all)', () => {
   const { wideFolder } = require('../src/wide-folder');
   const root = tmp('hq-wide-');
   const mk = (rel, file) => { fs.mkdirSync(path.join(root, rel), { recursive: true }); if (file) fs.writeFileSync(path.join(root, rel, file), '{}'); };
@@ -348,53 +347,28 @@ test('a folder of projects is told apart from one project (project lessons for i
   assert.strictEqual(wideFolder(path.join(C, 'plain'), [C]), '');
   assert.strictEqual(wideFolder(path.parse(root).root, []), 'a drive root');
   assert.strictEqual(wideFolder(os.homedir(), [], os.homedir()), 'your home folder');
-  // a project lesson for the code root, approved by the Team Lead, gets the check badge; one project's lesson does not
-  const dir = tmp();
-  const L = createLessons(dir, () => {}, { isWide: (f) => wideFolder(f, [C]) });
-  const wide = L.propose({ title: 'W', text: 'Wide rule.', scope: 'project', folder: C, source: 'self-review' }).lesson;
-  const one = L.propose({ title: 'O', text: 'One project rule.', scope: 'project', folder: path.join(C, 'shop'), source: 'self-review' }).lesson;
-  L.decide(wide.id, 'approve', 'Team Lead'); L.decide(one.id, 'approve', 'Team Lead');
-  assert.strictEqual(L.snapshot().find((l) => l.id === wide.id).check, true);
-  assert.ok(!L.snapshot().find((l) => l.id === one.id).check);
-  // "Mark all as read"
-  const all = L.propose({ title: 'A', text: 'All rule.', scope: 'all', source: 'self-review' }).lesson;
-  L.decide(all.id, 'approve', 'Team Lead');
-  assert.strictEqual(L.checkedAll(), 2);
-  assert.ok(L.snapshot().every((l) => !l.check));
-  assert.strictEqual(L.checkedAll(), 0);
 });
 
-test('lessons: control characters are stripped; an all-sessions lesson the lead approves gets "check"', () => {
+test('lessons: control characters are stripped; the Team Lead approving one puts no "check" badge on it', () => {
   const dir = tmp();
   const L = createLessons(dir, () => {});
   const p = L.propose({ title: `T${ESC}[201~`, text: `Rule ${ESC}[201~!touch x\u0007 here.`, why: `why\u009b`, scope: 'all', source: 'self-review', from: `w${ESC}` }).lesson;
   assert.strictEqual(p.text, 'Rule [201~!touch x here.');
   assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(p.title + p.why + p.from));
   L.decide(p.id, 'approve', 'Team Lead');
-  assert.strictEqual(L.snapshot().find((l) => l.id === p.id).check, true);
-  assert.ok(L.checked(p.id));
-  assert.strictEqual(L.snapshot().find((l) => l.id === p.id).check, false);
-  // the manager's own approval, and project lessons, get no badge
-  const q = L.propose({ title: 'Q', text: 'Another rule.', scope: 'all', source: 'self-review' }).lesson;
-  L.setStatus(q.id, 'approved', 'manager');
-  assert.ok(!L.snapshot().find((l) => l.id === q.id).check);
-  const r = L.propose({ title: 'R', text: 'Project rule.', scope: 'project', folder: dir, source: 'self-review' }).lesson;
-  L.decide(r.id, 'approve', 'Team Lead');
-  assert.ok(!L.snapshot().find((l) => l.id === r.id).check);
+  assert.ok(!L.snapshot().find((l) => l.id === p.id).check);
 });
 
-test('lessons approved by the lead before 0.11.0 get the "check" badge once', () => {
+test('the "check" badges of an older version stay in the file as they are, for a way back', () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'lessons.json'), JSON.stringify({ lessons: [
-    { id: 'La1', title: 'A', text: 'Lead approved, all.', scope: 'all', status: 'approved', decidedBy: 'Team Lead' },
-    { id: 'La2', title: 'B', text: 'Manager approved.', scope: 'all', status: 'approved', decidedBy: 'manager' },
-  ] }));
+    { id: 'La1', title: 'A', text: 'Lead approved, all.', scope: 'all', status: 'approved', decidedBy: 'Team Lead', check: true, category: 'Git' },
+    { id: 'La2', title: 'B', text: 'Manager approved.', scope: 'all', status: 'approved', decidedBy: 'manager', check: false, category: 'Git' },
+  ], checkSince: 5 }));
   const L = createLessons(dir, () => {});
-  assert.strictEqual(L.snapshot().find((l) => l.id === 'La1').check, true);
-  assert.ok(!L.snapshot().find((l) => l.id === 'La2').check);
-  L.checked('La1');
-  const L2 = createLessons(dir, () => {});
-  assert.strictEqual(L2.snapshot().find((l) => l.id === 'La1').check, false, 'not marked again on the next start');
+  L.propose({ title: 'C', text: 'A new one.', scope: 'all', approved: true });
+  const now = JSON.parse(fs.readFileSync(path.join(dir, 'lessons.json'), 'utf8'));
+  assert.deepStrictEqual([now.checkSince, ...now.lessons.map((l) => l.check)], [5, true, false, undefined]);
 });
 
 // ---------------------------------------------------------------- notes

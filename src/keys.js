@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { atomicWrite } = require('./fsutil');
+const { createKeyRuns } = require('./key-runs');
 
 const NAME_RX = /^[A-Z][A-Z0-9_]{1,63}$/;
 // names Windows or the tools themselves rely on: a key may not replace them
@@ -22,6 +23,7 @@ const MAX_VALUE = 32768;
 const USAGE_CAP = 60;      // usage entries kept per key
 const RAW_HALF = 2 << 20;  // output kept: the first 2 MB and the last 2 MB
 const OUT_MAX = 30000;     // characters returned to the session
+const MAX_SECONDS = 600;   // the longest a command may take; the hq server's own time limit is longer (CALL_LIMIT_MS, main.js)
 const clean = (v, max = 600) => String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, max);
 const low = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
 // `child` is `parent` or inside it (resolved, case-insensitive, on a separator boundary: D:\Code\foo is not in D:\Code\fo)
@@ -227,6 +229,7 @@ function killTree(pid) {
 
 function createKeys(dataDir, log = () => {}, safeStorage) {
   const FILE = path.join(dataDir, 'keys.json');
+  const runs = createKeyRuns({ file: path.join(dataDir, 'key-runs.json'), log }); // what is running, and the last results
   let data = { version: 1, keys: [], seenAt: 0 };
   let raw = null;
   try { raw = fs.readFileSync(FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') log('keys read', e.message); }
@@ -359,8 +362,9 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     return L.join('\n');
   }
 
-  // run a command with keys injected as environment variables; every value is hidden in what comes back
-  async function run(tab, a) {
+  // run a command with keys injected as environment variables; every value is hidden in what comes back.
+  // call.onSent(fn): fn runs once the answer has really gone out to the session (src/key-runs.js says why)
+  async function run(tab, a, call) {
     const names = [...new Set((Array.isArray(a.keys) ? a.keys : [a.keys]).filter(Boolean).map((n) => String(n).trim().toUpperCase()))];
     if (!names.length) throw new Error('Give the key names to inject, e.g. keys: ["BASE_RPC_URL"] (keys_list shows them).');
     if (names.length > 20) throw new Error('At most 20 keys per command.');
@@ -378,7 +382,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     const cwd = path.resolve(tab.cwd, String(a.cwd || '.'));
     if (!inside(cwd, tab.cwd)) throw new Error(`cwd must be your session's folder (${tab.cwd}) or a folder inside it.`);
     try { if (!fs.statSync(cwd).isDirectory()) throw 0; } catch { throw new Error('Folder not found: ' + cwd); }
-    const timeout = Math.round(Math.max(1, Math.min(600, Number(a.timeout_seconds) || 120)) * 1000);
+    const timeout = Math.round(Math.max(1, Math.min(MAX_SECONDS, Number(a.timeout_seconds) || 120)) * 1000);
     const at = Date.now();
     const cmdShort = (red) => red(command).slice(0, 300);
     // refusals are logged too, so the manager can see them
@@ -389,6 +393,57 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     };
     const blocked = keys.filter((k) => !allowedFor(k, tab.cwd));
     if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked);
+    // never the same command twice at a time; nothing may wait (await) before this
+    const b = runs.begin({ command, cwd, names, tabId: tab.id, by: tab.name });
+    if (!b.run || b.why) { log('keys run', tab.name, names.join(','), 'not started again:', b.why, b.run.id); return notAgain(tab, b, call); }
+    const rec = b.run;
+    try {
+      const text = await execute(tab, { rec, keys, names, command, shell, cwd, timeout, at, refuse, cmdShort });
+      runs.end(rec, text);
+      sent(rec, call);
+      return text;
+    } catch (e) {
+      if (rec.pid) runs.end(rec, 'The command was started, but Claude HQ failed while reading its output, so its result is not known.'); else runs.drop(rec);
+      throw e;
+    }
+  }
+  const sent = (r, call) => { if (call && call.onSent) call.onSent(() => { r.delivered = true; }); else r.delivered = true; };
+  const clock = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+  const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`; };
+  const byWhom = (tab, r) => (r.tabId === tab.id ? 'by an earlier call of yours' : `by session "${r.by}"`);
+  const howToRead = (r) => `Get its result with keys_result (id "${r.id}"; wait_seconds: 120 waits for it).`;
+  function notAgain(tab, { why, run: r, still }, call) {
+    if (why === 'running') return `NOT STARTED AGAIN: the same command is already running (${r.id}), started ${clock(r.at)}, ${ago(r.at)} ago, ${byWhom(tab, r)}. ${howToRead(r)} Do not send the command again.`;
+    if (why === 'kept') {
+      sent(r, call);
+      return `NOT RUN AGAIN: this command already ran (${r.id}), started ${clock(r.at)}, ended ${clock(r.endedAt)}, but its result never reached you (your call was cut off). Here is that result. Only if it should really run a second time, send it again.\n\n${r.text}`;
+    }
+    return `NOT STARTED: Claude HQ stopped while this same command was running (started ${clock(r.at)}, ${byWhom(tab, r)}), so its result is lost. ` + (still
+      ? 'Its process is still there, so it may still be at work: wait until it has ended.'
+      : 'It may have done its work, all of it or a part. Check that first (the transaction, the deploy, the files). Send the command again only if it should really run now.');
+  }
+  // The result of a command whose call was cut off, or that another session started. A session may read what it started
+  // itself, or what it could run itself: a folder inside its own, and keys its folder may use.
+  function mayRead(tab, r) {
+    return r.tabId === tab.id || (inside(r.cwd, tab.cwd) && r.names.every((n) => { const k = byName(n); return !!k && allowedFor(k, tab.cwd); }));
+  }
+  async function result(tab, a, call) {
+    const line = (r) => `- ${r.id}: ${r.lost ? 'was running when Claude HQ stopped, result lost' : r.endedAt ? `ended ${clock(r.endedAt)}${r.delivered || r.tabId !== tab.id ? '' : ' (you have not seen its result)'}` : 'running'}, started ${clock(r.at)} ${byWhom(tab, r)}: ${r.cmd || '(starting)'}`;
+    if (!String(a.id || '').trim()) {
+      const l = runs.all().filter((r) => mayRead(tab, r)).slice(0, 15);
+      return l.length ? 'Commands started with keys_run, newest first (results are kept for 12 hours, until Claude HQ restarts):\n' + l.map(line).join('\n') : 'No keys_run command is running, and no result is kept.';
+    }
+    const r = runs.byId(a.id);
+    if (!r || !mayRead(tab, r)) throw new Error(`No command ${String(a.id).slice(0, 20)} is known here (results are kept for 12 hours, until Claude HQ restarts). keys_result without an id lists them.`);
+    if (r.lost) return `The result of ${r.id} is lost: Claude HQ stopped while it was running (started ${clock(r.at)}). Check what it did before you run it again.`;
+    const wait = Math.max(0, Math.min(300, Number(a.wait_seconds) || 0)) * 1000;
+    if (!r.endedAt && wait) { let t; await Promise.race([r.done, new Promise((ok) => { t = setTimeout(ok, wait); })]); clearTimeout(t); }
+    if (!r.endedAt) return `${r.id} is still running, since ${clock(r.at)} (${ago(r.at)}). Ask again with wait_seconds; do not send the command again.`;
+    if (r.tabId === tab.id) sent(r, call);
+    return `${r.id}, started ${clock(r.at)}, ended ${clock(r.endedAt)}.\n${r.text}`;
+  }
+
+  async function execute(tab, { rec, keys, names, command, shell, cwd, timeout, at, refuse, cmdShort }) {
     const secrets = [];
     for (const k of keys) secrets.push({ name: k.name, value: await decrypt(k) });
     const R = makeRedactor(secrets);
@@ -425,6 +480,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
       };
       const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
       try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
+      runs.started(rec, { cmd: cmdShort(red), pid: p.pid });
       p.stdout.on('data', take); p.stderr.on('data', take);
       p.on('error', (e) => finish(null, e.message));
       p.on('close', (code) => {
@@ -473,7 +529,7 @@ function createKeys(dataDir, log = () => {}, safeStorage) {
     return out;
   }
   const version = () => data.keys.map((k) => `${k.name}:${k.updatedAt}`).join();
-  return { secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, byName };
+  return { secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, result, running: runs.running, byName };
 }
 
 module.exports = { createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };
