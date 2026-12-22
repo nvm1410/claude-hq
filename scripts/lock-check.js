@@ -28,6 +28,7 @@ async function cmd(c, out) {
   return fs.readFileSync(o, 'utf8');
 }
 const js = async (code) => { const o = await cmd({ type: 'js', code: `(async () => { ${code} })()` }, 'js-out.txt'); try { return JSON.parse(o); } catch { throw new Error(o.slice(0, 300) + ' in: ' + code.slice(0, 200)); } };
+const WAIT = 2500;
 let failed = 0, passed = 0;
 function ok(name, good, seen) { if (good) { passed++; console.log('  ok    ' + name); } else { failed++; console.log('  FAIL  ' + name + (seen === undefined ? '' : ': ' + JSON.stringify(seen).slice(0, 900))); } }
 
@@ -49,7 +50,21 @@ const look = () => js(`const bar = document.querySelector('#wlock'), strip = doc
     buttons: [...bar.querySelectorAll('button')].filter(vis).map((b) => b.textContent), focus: t ? 'terminal ' + t.dataset.id : bar.contains(a) ? 'button ' + a.textContent : a.id || a.tagName, top: box(ax.el)[1], size: [ax.term.cols, ax.term.rows], errs: window.__errs || [], over: document.documentElement.scrollWidth > innerWidth };`);
 const go = async (id) => { await cmd({ type: 'activate', tab: id }); await sleep(250); await js('focusTerm(S.activeTabId); return 1;'); };
 const type = async (text) => { await cmd({ type: 'type', text }); await sleep(120); };
-const key = async (keys, only) => { await cmd({ type: 'key', keys, ...(only ? { only } : {}) }); await sleep(120); };
+// Right after its start the page can stop for a second (0.21.1 did too): keys arrive late then, none is lost. So key() waits
+// until the page has had them, and check() until what it looks for is there
+const key = async (keys, only) => {
+  await js(`if (window.__had === undefined) { window.__had = 0; for (const n of ['keydown', 'keyup']) window.addEventListener(n, () => window.__had++, true); } window.__had = 0; return 1;`);
+  await cmd({ type: 'key', keys, ...(only ? { only } : {}) });
+  const want = [].concat(keys).length * (only ? 1 : 2);
+  for (const t0 = Date.now(); Date.now() - t0 < WAIT && await js('return window.__had;') < want;) await sleep(50);
+  await sleep(120);
+};
+async function check(name, good, seen = (v) => v) {
+  let v = await look();
+  for (const t0 = Date.now(); !good(v) && Date.now() - t0 < WAIT;) { await sleep(100); v = await look(); }
+  ok(name, good(v), seen(v));
+  return v;
+}
 async function click(what) {
   const p = await js(`const b = [...document.querySelectorAll('#wlock button')].find((x) => x.dataset.do === ${JSON.stringify(what)}); if (!b) return null; const r = b.getBoundingClientRect(); return r.width ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : null;`);
   if (!p) return ok('the button "' + what + '" is there', false);
@@ -79,48 +94,42 @@ async function main() {
     const size = v.size;
 
     console.log('typing');
-    await type('kiểm tra trang giá'); v = await look();
-    ok('the bar shows what was typed, over the bottom, and the terminal keeps its size and the keyboard', v.bar && v.text === 'kiểm tra trang giá' && v.barBox[3] === 10 && JSON.stringify(v.size) === JSON.stringify(size) && v.focus === 'terminal b0000001', v);
+    await type('kiểm tra trang giá'); v = await check('the bar shows what was typed, over the bottom, and the terminal keeps its size and the keyboard', (v) => v.bar && v.text === 'kiểm tra trang giá' && v.barBox[3] === 10 && JSON.stringify(v.size) === JSON.stringify(size) && v.focus === 'terminal b0000001');
     await shot('03-bar');
-    await key(['Backspace', 'Backspace']); v = await look(); ok('Backspace works on it', v.text === 'kiểm tra trang g', v.text);
+    await key(['Backspace', 'Backspace']); v = await check('Backspace works on it', (v) => v.text === 'kiểm tra trang g', (v) => v.text);
     await js(`const t = terms.get(S.activeTabId).term; t.reset(); t.write('select me please'); await new Promise((r) => setTimeout(r, 200)); t.select(0, 0, 9); return 1;`);
-    await key('Backspace'); v = await look(); ok('Backspace with text selected in the terminal takes one letter of the kept text, nothing else', v.text === 'kiểm tra trang ', v.text);
+    await key('Backspace'); v = await check('Backspace with text selected in the terminal takes one letter of the kept text, nothing else', (v) => v.text === 'kiểm tra trang ', (v) => v.text);
     await js(`const t = document.querySelector('.term.active'), d = new DataTransfer(); d.setData('application/x-hq-path', 'C:\\\\Temp\\\\a plan.pdf'); t.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: d })); return 1;`); await sleep(150);
-    v = await look(); ok('a dropped file is kept too', v.text === 'kiểm tra trang [a plan.pdf]', v.text);
-    await go('a0ead001'); v = await look(); ok('no bar on the Team Lead\'s tab', !v.bar, v);
-    await go('b0000001'); v = await look(); ok('back on the worker\'s tab the text is still there', v.text === 'kiểm tra trang [a plan.pdf]', v.text);
+    v = await check('a dropped file is kept too', (v) => v.text === 'kiểm tra trang [a plan.pdf]', (v) => v.text);
+    await go('a0ead001'); v = await check('no bar on the Team Lead\'s tab', (v) => !v.bar);
+    await go('b0000001'); v = await check('back on the worker\'s tab the text is still there', (v) => v.text === 'kiểm tra trang [a plan.pdf]', (v) => v.text);
 
     console.log('by keyboard');
-    await key('Tab'); v = await look(); ok('Tab goes to the first button', v.focus === 'button Write to Team Lead', v.focus);
+    await key('Tab'); v = await check('Tab goes to the first button', (v) => v.focus === 'button Write to Team Lead', (v) => v.focus);
     await shot('04-keyboard');
-    await key('Tab'); v = await look(); ok('Tab again to the second', v.focus === 'button Type here anyway', v.focus);
-    await key('x'); v = await look(); ok('a letter typed on a button goes on into the text', v.text.endsWith(']x') && v.focus === 'terminal b0000001', v);
-    await key('Tab'); await key('Escape', 'down'); v = await look(); const before = v.bar; await key('Escape', 'up'); v = await look();
-    ok('Esc puts the bar away when it is let go, back to the terminal', before && !v.bar && v.focus === 'terminal b0000001', v);
-    await type('y'); v = await look(); ok('the text is still kept', v.text.endsWith(']xy'), v.text);
-    await click('drop'); v = await look(); ok('Throw away: the bar is gone', !v.bar && v.focus === 'terminal b0000001', v);
-    await type('z'); v = await look(); ok('and the text too', v.text === 'z', v.text);
-    await key('Tab'); await key('Tab'); await key('Enter', 'down'); await key('Enter', 'down'); v = await look();
-    ok('a held Enter does nothing yet', v.strip.includes('locked') && v.bar, v);
-    await key('Enter', 'up'); v = await look();
-    ok('let go: this tab is open, the strip says so', v.strip === 'WORKER Newsletter You can type here until you leave this tab' && v.focus === 'terminal b0000001', v);
+    await key('Tab'); v = await check('Tab again to the second', (v) => v.focus === 'button Type here anyway', (v) => v.focus);
+    await key('x'); v = await check('a letter typed on a button goes on into the text', (v) => v.text.endsWith(']x') && v.focus === 'terminal b0000001');
+    await key('Tab'); await key('Escape', 'down'); v = await look(); const before = v.bar; await key('Escape', 'up'); v = await check('Esc puts the bar away when it is let go, back to the terminal', (v) => before && !v.bar && v.focus === 'terminal b0000001');
+    await type('y'); v = await check('the text is still kept', (v) => v.text.endsWith(']xy'), (v) => v.text);
+    await click('drop'); v = await check('Throw away: the bar is gone', (v) => !v.bar && v.focus === 'terminal b0000001');
+    await type('z'); v = await check('and the text too', (v) => v.text === 'z', (v) => v.text);
+    await key('Tab'); await key('Tab'); await key('Enter', 'down'); await key('Enter', 'down'); v = await check('a held Enter does nothing yet', (v) => v.strip.includes('locked') && v.bar);
+    await key('Enter', 'up'); v = await check('let go: this tab is open, the strip says so', (v) => v.strip === 'WORKER Newsletter You can type here until you leave this tab' && v.focus === 'terminal b0000001');
     await shot('05-unlocked');
-    await go('b0000002'); await go('b0000001'); v = await look(); ok('left and back: locked again', v.strip === 'WORKER Newsletter Typing is locked', v.strip);
+    await go('b0000002'); await go('b0000001'); v = await check('left and back: locked again', (v) => v.strip === 'WORKER Newsletter Typing is locked', (v) => v.strip);
 
     console.log('narrow, long name');
     await go('b0000002'); await type('Please make the pictures on the front page smaller and send me the new prices for the Christmas box, all three shops, by Friday evening. ' + 'https://example.com/' + 'abcdefghij'.repeat(8));
     for (const [w, h] of [[1480, 900], [1100, 700], [900, 620]]) {
-      await cmd({ type: 'size', width: w, height: h }); await sleep(1800); v = await look();
-      ok(`${w} px: the bar lies inside the terminal, no button is cut, the name stays readable`, v.bar && v.barBox.every((n) => n >= 8) && !v.cut.length && v.buttons.length === 3 && v.nameShown >= 60 && !v.over, v);
+      await cmd({ type: 'size', width: w, height: h }); await sleep(1800); v = await check(`${w} px: the bar lies inside the terminal, no button is cut, the name stays readable`, (v) => v.bar && v.barBox.every((n) => n >= 8) && !v.cut.length && v.buttons.length === 3 && v.nameShown >= 60 && !v.over);
       await shot('06-long-name-' + w);
     }
     await cmd({ type: 'size', width: 1480, height: 900 }); await sleep(1500);
     await cmd({ type: 'media', features: { 'prefers-color-scheme': 'light' } }); await shot('07-windows-in-light-mode'); await cmd({ type: 'media', features: {} });
 
     console.log('to the Team Lead');
-    await click('lead'); await sleep(900); v = await look();
-    ok('its tab comes up with the keyboard', v.active === 'a0ead001' && v.focus === 'terminal a0ead001', v);
-    ok('it does not run here: the text waits, and says so', v.bar && v.head === 'Your text is kept' && !v.buttons.length, v);
+    await click('lead'); v = await check('its tab comes up with the keyboard', (v) => v.active === 'a0ead001' && v.focus === 'terminal a0ead001');
+    v = await check('it does not run here: the text waits, and says so', (v) => v.bar && v.head === 'Your text is kept' && !v.buttons.length);
     await shot('08-team-lead-not-ready');
     ok('no error in the page', !v.errs.length, v.errs);
   } finally { console.log(run('dev-cmd.js', ['stop']).trim()); }
