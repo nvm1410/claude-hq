@@ -793,7 +793,7 @@ active one start when you first click them.
 | Closing a worker once it has finished | `src/close-when-done.js` |
 | `hq.log`: what goes in, how large it gets | `src/log.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
-| Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js`; what runs and the last results: `src/key-runs.js` |
+| Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js`; what runs, the last results and who was told: `src/key-runs.js`; how long a session's call may take and whether its answer went out: `src/hq-call.js` |
 | Plan usage meter: parsing Claude Code's `get_usage` answer and what the bar shows (main and page) | `src/usage.js` |
 | Plan usage meter: asking a short-lived `claude -p` for it over stream-json | `src/usage-read.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |
