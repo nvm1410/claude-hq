@@ -84,8 +84,8 @@ Notifications never take the focus either; only your click on one brings the win
   Ctrl+Shift+T, to open a session in that folder. Double-click a file to open it (only folders, text, Markdown, images, PDF, audio and video open; everything else, programs and scripts included, is only revealed in Explorer, never run). The number badge counts the sessions in that folder.
 - **Tabs**: one Claude session each. Drag to reorder, double-click to rename, middle-click or Ctrl+Shift+W to close,
   Ctrl+Tab to cycle. With more tabs than fit, the names get shorter, but never below about 12 letters (a short name stays whole, the full one
-  is in the tooltip); from there on scroll the tab row with the mouse wheel. A fade at the edge shows there are more; the active
-  tab is kept in view. The ✕ of another tab comes over its end while the pointer is on it. The dot shows live state: blue pulsing = working, green = waiting for you,
+  is in the tooltip). Of a name like "Bakery website - new opening hours" the project shrinks first, to a few letters, so the task stays readable (since 0.23.0); from there on scroll the tab row with the mouse wheel. A fade at the edge shows there are more; the active
+  tab is kept in view. The ✕ of another tab comes over its end while the pointer is on it. The dot shows live state: blue pulsing = working, green = idle,
   amber pulsing = needs your approval in the terminal, hollow = paused, red = stopped (press Enter to resume).
 - **Terminal**: drop files from Explorer or the tree to insert their paths (quoted if needed). Ctrl+click a path or URL
   to open it (paths follow the same rule as the tree: harmless kinds open, the rest is only revealed). Ctrl+C copies a selection, Ctrl+V pastes text, Shift+Enter inserts a newline.
@@ -123,13 +123,14 @@ Notifications never take the focus either; only your click on one brings the win
   terminal, click outside it to close it. This squeezing is for display only: your chosen widths
   come back when the window is bigger. The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
   Smallest window: 640 x 420.
-- **Board**: one card per session, grouped *Needs you / Working / Waiting / Done*. Sessions write their own cards
-  in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Since 0.7.0 a card is **one
-  short line**: status dot, session name, headline (cut with … if long), a thin progress bar and, only when a session
+- **Board**: one card per session, grouped *Needs you / Working / Idle or paused / Done*. Sessions write their own cards
+  in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Since 0.7.0 a card is **folded**
+  to the least: status dot, session name, headline (two lines at most since 0.23.0), a thin progress bar and, only when a session
   needs something from you, one *Needs you: …* line. **Click a card to unfold it** (folder, summary, next steps,
   history, 👍/👎, **open tab**) and click again to fold it. **Click the session's name** (or double-click the card) to
   jump to its tab. Sessions are told to keep the headline to about 10 words and *needs_from_manager* to one short
   sentence; the full text is always stored, and `read_session` returns all of it.
+  The state of an unfolded card (*Working*, *Paused — open to resume*, *Idle*) has a line of its own, so the name keeps its room.
   Since 0.8.0 long links and other long unbroken text wrap inside an unfolded card, and links on cards are clickable.
 - **Model, effort and advisor per worker** (since 0.11.0): the Team Lead picks them for each worker it starts
   (`spawn_session` with `model`, `effort`, `advisor`), e.g. Sonnet at medium effort for routine tasks and Opus at high
@@ -190,7 +191,11 @@ Notifications never take the focus either; only your click on one brings the win
   (one closed card, or `all: true`; lead only) take such a card off the board; the session stays reopenable from the
   folder tree. Closed cards from before 0.6.1 stay on the board until cleared. The lead is refused while a session is
   working or waiting at a permission prompt (unless it passes `force`, meant only for when you asked), and it can
-  never close itself.
+  never close itself. Since 0.23.0 it can pass `when_done: true` for a busy one: HQ closes it about 15 s after it has finished
+  (card on *done*, idle at an empty input box, nothing of its own running). It stays open as long as its card asks you for
+  something, it is at a prompt, or you are typing in it. The unfolded card says *closes by itself when done*.
+  `read_session` also reads a closed session HQ still knows, marked CLOSED, and `list_sessions` with `closed: true` lists them
+  all. That never reopens one, and nothing can be sent to it.
   **Closing the Team Lead loses nothing.** Its tab stays as a dimmed *★ Team Lead ↺* slot. Clicking it, typing into
   *Ask the Team Lead*, or restarting the app brings back the same conversation (`claude --resume`, same tab, same
   board card). Worker reports that arrive while it is closed wait for it (the slot shows how many) and are delivered
@@ -248,9 +253,8 @@ Notifications never take the focus either; only your click on one brings the win
   rules, or overriding an earlier instruction of yours). A flagged lesson stays pending and shows at the top under
   *⚑ Flagged for you* with the lead's note (the board header says *⚑ n flagged for you*); only you decide it. A
   lesson from your own 👍/👎 the lead may approve or flag but never reject. Every approval records who made it and
-  when (*Approved by Team Lead · Dec 8 — note*); you can **Edit** or **Retire** any approved lesson. Since 0.11.0 a
-  lesson the Team Lead approved for all sessions shows a **check** badge until you click it (**Mark all as read**
-  clears them all); so does a project lesson for a folder that holds other projects. Sessions cannot propose a
+  when (*Approved by Team Lead · Dec 8 — note*); you can **Edit** or **Retire** any approved lesson. (The **check**
+  badge on lessons the Team Lead approved is gone since 0.23.0; the flagged ones are what you decide.) Sessions cannot propose a
   project lesson for a code root, a drive, your home folder or a folder of projects: they must name one project or use
   *All sessions*. You can still
   **Keep**, **Edit** or **Reject** any pending lesson yourself, or write one. **Reject and Retire delete a lesson**:
@@ -258,11 +262,14 @@ Notifications never take the focus either; only your click on one brings the win
   retired and merged ones were deleted, after a copy of the file was saved as `lessons.before-purge.json`). (A Team
   Lead conversation resumed from before 0.4.0 gets the two tools and their descriptions, which carry the flag rule, but
   not the rule in its system prompt; *New conversation* gives it that.) Since 0.11.0 every approved lesson that applies
-  goes into a session's system prompt (written to a file, `--append-system-prompt-file`, so there is no small cap):
-  the ones for its project first, under one heading per folder, then the ones for all sessions, newest first. The
-  brief no longer repeats them. A session in a git worktree also gets its main repo's project lessons. Any session
+  goes into a session's system prompt (written to a file, `--append-system-prompt-file`):
+  the ones for its project first, under one heading per folder, then the ones for all sessions, newest first. Since 0.23.0
+  the text is about 24,000 characters at most: its project's lessons always in full, then Secrets & keys, On-chain & money, Deploy and
+  Git in full as far as they fit, and every other lesson by its id and title under its category, so none is left out unseen;
+  the last line says how many. The brief no longer repeats them. A session in a git worktree also gets its main repo's project lessons. Any session
   can read the current list with `lessons_read` (a long-running session uses it to see lessons approved since it
-  started). **After installing 0.11.0, start a new Team Lead conversation** (right-click its tab > *Start a new Team
+  started). Since 0.23.0 it gives only what the session has not got in full yet (`all: true` for everything, `category` or
+  `ids` for some); HQ remembers per conversation what it gave, and after a compaction or `/clear` gives it again. **After installing 0.11.0, start a new Team Lead conversation** (right-click its tab > *Start a new Team
   Lead conversation*): a resumed conversation keeps the system prompt it began with (Claude Code replays it until
   the conversation is compacted), so the old one lacks the model guidance and the new lesson layout.
   **Categories (since 0.12.0):** every lesson has one of Git, Testing, Browser, Secrets & keys, Deploy, On-chain &
@@ -274,8 +281,7 @@ Notifications never take the focus either; only your click on one brings the win
   category (the file as it was is kept as `lessons.before-categories.json`). **The Team Lead can change an approved
   lesson's category or scope** (all sessions ↔ one project) with `lessons_update` (lead only, never workers): the
   lesson keeps its id, text, title, why and approver, the change is recorded on it (*Changed by Team Lead · date:
-  category A → B*, also for your own Edit), and widening a lesson to all sessions (or to a folder of projects) puts the
-  **check** badge on it. It cannot edit the text or retire a lesson; only you can.
+  category A → B*, also for your own Edit). It cannot edit the text or retire a lesson; only you can.
   **The Team Lead compacts the Playbook itself:** after every 10 approvals (merges do not count; the count is kept in
   `lessons.json`), Claude HQ types one request into the Team Lead (starting it if needed). The lead groups lessons that
   overlap and have the same scope and folder, proposes one merged lesson per group with `propose_lesson`
@@ -329,7 +335,12 @@ Notifications never take the focus either; only your click on one brings the win
     at any position), hex, JSON-escaped, and split over a line break; for a URL-shaped value (an RPC URL, a database
     URL) also its password, path segments of 16+ characters and query values of 8+ characters on their own. Output
     in UTF-16 is decoded and CRLF is read as LF before values are hidden. Values are trimmed when saved. Long output keeps the start and the end (30,000
-    characters at most, and it says so);
+    characters at most, and it says so). **Long commands** (since 0.23.0): a command may run for 10 minutes. Before, Claude
+    Code gave up after 60 s while HQ went on, so the session sent the same command again. Now the call waits (after 2 minutes Claude
+    Code moves it to the background and the result comes by itself), and the same command, folder and keys are **never started a second
+    time while the first still runs**, whoever sends it: the answer says since when it runs and how to get its result
+    (`keys_result`, kept for 12 hours in memory, values hidden as always). When the result never reached
+    the session, sending the command again gives that result first, and only the next time runs it (`src/key-runs.js`);
     each command runs inside a Windows job object that stops every process in it when the command ends or times out
     (after 120 seconds by default, 600 at most), so nothing it started (`start /b`, `Start-Process`, a server) keeps
     running with the keys. Not covered: something it hands to another program to start (a scheduled task, a
@@ -543,8 +554,8 @@ is busy*). `hq.log` gets one `remote control:` line per state change, without th
 
 ## Your to-do list (since 0.16.0)
 
-Everything only you can do, in one place. The **To do** button at the right end of the top row shows how many things are open and is in
-sight from every tab. Press it (or **Ctrl+Shift+6**) and the list slides in on the right, under its button, over the board
+Everything only you can do, in one place. The **To do** button at the right end of the top row shows how many things wait for you and is in
+sight from every tab (since 0.23.0 without the optional and the postponed ones; its tooltip counts those). Press it (or **Ctrl+Shift+6**) and the list slides in on the right, under its button, over the board
 (a drawer since 0.19.0; before, it was a panel above the Team Lead's terminal; under the top row since 0.20.2). It lies on top: no terminal changes
 size. A click outside, Esc or the button closes it, and the keyboard goes back to where it was. That click only closes
 it: it does not press what is under it. The top row stays usable beside it: the usage and the Remote switches work
@@ -561,6 +572,9 @@ The button is **orange** while a session waits for your answer. In this order:
   the worker goes on working.
 - **From the Team Lead**: items it added (`todo_add`, `todo_update`, `todo_list`, `todo_finish`; no other session has these).
 - **Optional, no hurry**: those it marked optional (`optional: true`), or whose text starts with "Optional" or "No hurry".
+- **Later** (since 0.23.0), folded: items postponed to a day. Press **Later** on an item and choose tomorrow, a week, a month or a
+  date; the Team Lead can set one too (`show_on`). On that day, by this PC's date, the item is back by itself. **Show now**
+  brings it back at once. Items without a date are as before.
 
 **Done and Remove are two things.** Tick an item when it is done. Press **✕** when you don't want to do it: the Team Lead is
 told so, must not add it again (the same text is refused) and says so once if something depends on it. A card's request
@@ -570,7 +584,7 @@ Windows notifications) until that card asks for something different. The Team Le
 end of the list has the last ones, with **Bring back**.
 
 Kept in `todos.json`: the last 100 finished and the last 100 removed ones stay there. 0.18.0 and older can read the file;
-they show a removed item as finished. Skipped card requests are kept with their tab in `state.json`.
+they show a removed item as finished. 0.22.0 and older don't know the day of a postponed item and show it as open. Skipped card requests are kept with their tab in `state.json`.
 
 Code: `src/todos.js`, `src/skipped.js` (card requests you removed), `src/prompt-watch.js` (reads the prompt),
 `src/renderer/todo.js` (the button and the drawer). Check: `npm run test:todo`.
@@ -683,12 +697,14 @@ in the tray, next to the clock, and says so once, the first time. Click the icon
 the window back. If Windows gives HQ no tray icon, the X minimizes the window instead.
 
 **To really quit:** right-click the tray icon > *Quit Claude HQ*, or the ☰ menu at the bottom of the activity bar. HQ
-asks first when a session is working, is at a prompt, or is idle while its card says working or blocked (it waits on a
+asks first when a session is working, is at a prompt, still has a `keys_run` command running, or is idle while its card says working or blocked (it waits on a
 run or on a wake-up, which a quit cancels). Windows shutting down, an installer and `"Claude HQ.exe" --quit` (clean
 quit without asking, used by `npm run install:hq`) are never held up by this.
 
 A quit saves everything first, then ends the sessions with every plugin and tool server they started and waits until those
-are gone (about 1.5 s; after some seconds without success it quits anyway). Closing or restarting a tab ends them too. A
+are gone (about 1.5 s; after some seconds without success it quits anyway). Closing or restarting a tab ends them too
+(*Restart Claude* in the tab's menu asks first while the session is working). Since 0.23.0 Claude ends by itself when its
+terminal closes and gets 2.5 s for it: killed sooner, it left half-written `.claude.json.tmp.…` files in the user folder. A
 program a session opened on its own, like a browser, stays. hq.log has a line for each step (`quitting: saving`,
 `quitting: saved`, `end tree: 4 sessions, 24 processes; 3 had to be ended`, `quitting: 4 sessions ended in 1208 ms`).
 Code: `src/tree-end.js`.
@@ -699,6 +715,12 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.23.0** Commands with keys may take 10 minutes and are never started twice; a cut-off result can be read later. New
+  sessions get the lessons on keys, money, deploys and git in full and all others by title, and read less twice; no more
+  *check* badges. The Team Lead can read closed sessions and have a busy worker closed once it has finished. Tabs and cards
+  show the task, not only the project. To-do items can wait until a day; optional ones are not counted. *Restart Claude* asks
+  first while a session works. `hq.log` goes back weeks. The phone page goes on after a refresh that hangs (update the
+  small server for that and for *Later*).
 - **0.22.0** A worker's tab is locked for typing, so nothing meant for the Team Lead lands there by mistake. A strip shows the
   worker's name; when you type, a bar offers *Write to Team Lead* (brings your text along, not sent) or *Type here anyway*.
   Claude's own questions still take your answer at once.
@@ -755,8 +777,12 @@ active one start when you first click them.
 | Prompts: lead/worker system prompt, MCP instructions, worker brief | `src/prompts.js` |
 | Notes storage (`.md` files, archive, auto-tick) | `src/notes.js` |
 | Playbook lessons (propose / approve / inject / promote) | `src/lessons.js` |
+| What a conversation has of the lessons already | `src/lesson-memory.js` |
+| Finding a session by name or id, open or closed | `src/session-find.js` |
+| Closing a worker once it has finished | `src/close-when-done.js` |
+| `hq.log`: what goes in, how large it gets | `src/log.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
-| Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js` |
+| Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js`; what runs and the last results: `src/key-runs.js` |
 | Plan usage meter: parsing Claude Code's `get_usage` answer and what the bar shows (main and page) | `src/usage.js` |
 | Plan usage meter: asking a short-lived `claude -p` for it over stream-json | `src/usage-read.js` |
 | Paste timing in `hq.log`, clipboard helper (owner, formats, Keys copy / clear) | `src/paste.js` |

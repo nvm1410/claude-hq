@@ -104,7 +104,7 @@ async function main() {
     let v = look();
     console.log('closed after a start');
     ok('starts closed, nothing of the old panel above the terminal', !v.open && !v.seen && dims()[0][5] === '', v);
-    ok('the button counts everything open (2 cards, 5 items) and is not orange', v.btn === 'To do 7' && !v.orange, v.btn);
+    ok('the button counts what is asked (2 cards, 3 items; not the 2 optional ones) and is not orange', v.btn === 'To do 5' && !v.orange, v.btn);
     for (const t of ['b0000001', 'b0000003', 'a0ead001']) { cmd({ type: 'activate', tab: t }); await sleep(200); ok('the button is in sight from tab ' + t, js(`const r = document.querySelector('#todoBtn').getBoundingClientRect(); return r.width > 40 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('#todoBtn') !== null;`)); }
     shot('01-closed');
 
@@ -160,14 +160,14 @@ async function main() {
     await click('#todoBtn');
     const item = (text) => readTodos().find((x) => x.text.startsWith(text));
     await click('#todo-' + item('Ask Anna').id); await sleep(300);
-    ok('a tick finishes the item', item('Ask Anna').doneAt && !item('Ask Anna').removed && look().btn === 'To do 6', look().btn);
+    ok('a tick finishes the item', item('Ask Anna').doneAt && !item('Ask Anna').removed && look().btn === 'To do 4', look().btn);
     const rm = (id) => `#todo [data-k="x${id}"]`;
     await click(rm(item('Pay the domain').id)); await sleep(300);
     let x = item('Pay the domain');
-    ok('✕ removes the item: kept in the file as removed', x.removed === true && !!x.doneAt && look().btn === 'To do 5', x);
+    ok('✕ removes the item: kept in the file as removed', x.removed === true && !!x.doneAt && look().btn === 'To do 3', x);
     shot('03-removed-undo');
     ok('a click on the toast does not close the drawer', (await click('#toast a'), look().open));
-    ok('Undo brings it back', !item('Pay the domain').doneAt && !item('Pay the domain').removed && look().btn === 'To do 6', item('Pay the domain'));
+    ok('Undo brings it back', !item('Pay the domain').doneAt && !item('Pay the domain').removed && look().btn === 'To do 4', item('Pay the domain'));
     await click(rm(item('Press Publish').id)); await sleep(7600);
     let notes = leadNotes();
     ok('the Team Lead is told once: done and not wanted, apart', notes.length === 1 && /ticked an item off.*Ask Anna/.test(notes[0]) && /removed an item.*don't want to do it.*Press Publish/.test(notes[0]) && /Don't add it to the list again/.test(notes[0]), notes);
@@ -182,13 +182,35 @@ async function main() {
     notes = leadNotes();
     ok('brought back after the note: the Team Lead gets a correction', !item('Press Publish').doneAt && notes.length === 2 && /took back the removal.*Press Publish/.test(notes[1]), notes);
 
+    console.log('later');
+    const id = item('Pay the domain').id, on = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const part = () => js(`const g = document.querySelector('#todo [data-k="later"]'); return { later: g && g.textContent, open: !!g && g.getAttribute('aria-expanded') === 'true', shown: !!document.querySelector('#todo-${id}'), text: (document.querySelector('#todo [data-k="c${id}"]') || { closest: () => ({ innerText: '' }) }).closest('.trow').innerText.replace(/\\s+/g, ' ') };`);
+    ok('nothing postponed, no group', !part().later && look().btn === 'To do 4', part());
+    await click(`#todo [data-k="l${id}"]`);
+    await click(`#todo [data-k="ld${id}"]`); ok('a click on the date puts the cursor there', js(`return document.activeElement.type;`) === 'date');
+    js(`const i = document.querySelector('#todo [data-k="ld${id}"]'); i.value = '${on(40)}'; i.dispatchEvent(new Event('input')); hq.rename('b0000003', 'Photo archive 2'); await wait(400); return 1;`.replace('await wait(400)', 'await new Promise((f) => setTimeout(f, 400))'));
+    ok('a change elsewhere does not lose the date typed in', js(`const i = document.querySelector('#todo [data-k="ld${id}"]'); return i && i.value;`) === on(40));
+    shot('04b-later-choose');
+    await click(`#todo [data-k="ls${id}"]`); await sleep(300); v = part();
+    ok('the item is folded away under Later until its day and not counted', item('Pay the domain').showOn === on(40) && /Later · 1, next /.test(v.later) && !v.open && !v.shown && look().btn === 'To do 3', { v, btn: look().btn });
+    ok('the Team Lead sees it in todo_list, and is not told', /Postponed[^]*Pay the domain[^]*shown again on/.test(cmd({ type: 'tool', name: 'todo_list' })) && leadNotes().length === 2);
+    await click('#todo [data-k="later"]'); v = part(); ok('opened, it shows its day', v.shown && /shown again /.test(v.text), v); shot('04c-later');
+    js(`S.todos.find((x) => x.id === '${id}').showOn = '${on(0)}'; renderTodo(); return 1;`); v = part();
+    ok('on its day it is back by itself and counted', v.shown && !v.later && /back since /.test(v.text) && look().btn === 'To do 4', v);
+    cmd({ type: 'tool', name: 'todo_update', args: { id, show_on: on(3) } }); await sleep(300);
+    ok('the Team Lead can postpone too', !!part().later && look().btn === 'To do 3', part());
+    if (!part().open) await click('#todo [data-k="later"]');
+    await click(`#todo [data-k="l${id}"]`); await sleep(300);
+    ok('"Show now" brings it back', !part().later && !item('Pay the domain').showOn && look().btn === 'To do 4', part());
+    ok('todo_add refuses a day that is over', /not after today/.test(cmd({ type: 'tool', name: 'todo_add', args: { text: 'Made-up', show_on: on(-2) } })));
+
     console.log('a card\'s request');
     let onPhone = await phoneCard('b0000001', 0);
     ok('the phone page showed the request before', !!onPhone && /the oven/.test(onPhone.needs), onPhone);
     await click(rm('need:b0000001Choose the photo for the front page: the oven or the counter?').replace(/\?"/, '?"')); await sleep(400);
     const b = () => js(`const c = S.board.b0000001; return { needs: c.needs, status: c.status, skipped: c.skipped || '', bucket: bucket(S.tabs.find((t) => t.id === 'b0000001'), c), counts: document.querySelector('#boardCounts').textContent, badge: document.querySelector('#actbar .act[data-sec="folders"] .abadge').textContent };`);
     let c = b();
-    ok('hidden in the drawer, on the card, in the counts and on the badge', !c.needs && c.status === 'idle' && c.bucket !== 0 && !/need you/.test(c.counts) && c.badge === '' && look().btn === 'To do 5', { c, btn: look().btn });
+    ok('hidden in the drawer, on the card, in the counts and on the badge', !c.needs && c.status === 'idle' && c.bucket !== 0 && !/need you/.test(c.counts) && c.badge === '' && look().btn === 'To do 3', { c, btn: look().btn });
     await sleep(7600);
     ok('the Team Lead is told that it was skipped', /skipped what the board card of "Bakery website" asks.*the oven or the counter/.test(leadNotes().at(-1)), leadNotes());
     const ask = (needs, o = {}) => cmd({ type: 'tool', name: 'board_update', tab: 'b0000001', args: { status: 'needs_input', headline: 'Waiting for a photo', needs_from_manager: needs, ...o } });
@@ -207,7 +229,7 @@ async function main() {
 
     console.log('a session waiting at a prompt');
     cmd({ type: 'prompt', tab: 'b0000003', text: 'Bash command\nmove-pictures --year 2019\nDo you want to proceed?', options: ['1. Yes', '2. Yes, and don\'t ask again', '3. No'] }); await sleep(300);
-    v = look(); ok('the button is orange and counts it', v.orange && v.btn === 'To do 7', v.btn);
+    v = look(); ok('the button is orange and counts it', v.orange && v.btn === 'To do 5', v.btn);
     shot('05-orange-closed');
     js(`focusTerm(S.activeTabId); return 1;`);
     await click('#todoBtn'); v = look();

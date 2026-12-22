@@ -53,6 +53,9 @@ const WorkerLock = createWorkerLock(); // worker-lock.js
   hq.onPtyReset((id) => { const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); } lastActive = null; render(); });
   setInterval(renderBoard, 30000);
 })();
+// the first draw above can come before the scripts after this one have run (the To do number was missing until the next
+// change then): draw once more when they all have
+addEventListener('load', () => { if (S) render(); });
 
 // ------------------------------------------------------------ layout: activity bar, one side panel, splitters
 // Like VS Code: an icon column on the far left (Folders, Notes, Playbook, Running, Keys); the chosen section opens in ONE
@@ -985,7 +988,7 @@ function tabFloors(bar) {
     if (two) {
       const pj = Math.min(two[1], PROJ_MIN);
       two[0].style.minWidth = Math.ceil(pj) + 'px';
-      least = Math.min(name, pj + 6 + Math.min(two[2], TASK_MIN) + 12); // 6: the gap; 12: the Assistant's ◆
+      least = Math.min(name, pj + 5 + Math.min(two[2], TASK_MIN) + 12); // 5: the gap; 12: the Assistant's ◆
     }
     el.style.minWidth = Math.ceil(w - name + least) + 'px';
   }

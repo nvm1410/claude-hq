@@ -151,11 +151,10 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-wid
 /* how narrow a tab may get: app.js tabFloors, which measures them all at their full width first */
 #tabs.natural .tab { flex: none; min-width: 0 !important; }
 /* "Project - task" (app.js nameInto): the project gives way first, down to a few letters */
-#tabs .nm.two, #cards .who.two { display: flex; gap: 6px; }
+#tabs .nm.two, #cards .who.two { display: flex; gap: 5px; }
 #tabs .nm.two .pj, #cards .who.two .pj { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: .68; }
 #tabs .nm.two .tk, #cards .who.two .tk { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #tabs.natural .nm.two .pj, #tabs.natural .nm.two .tk { flex: none; min-width: 0 !important; }
-#tabs .tab.assistant .nm.two, #tabs .tab.lead .nm.two { gap: 5px; }
 .tab .x { border: 0; background: transparent; padding: 0 4px; color: var(--faint); visibility: hidden; }
 .tab:hover .x, .tab.active .x { visibility: visible; }
 /* the ✕ of a tab that is not in front takes no room from the name: it comes over the tab's end while the pointer is on

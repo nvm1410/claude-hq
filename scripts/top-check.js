@@ -128,7 +128,10 @@ async function sizes(label, withShots) {
 const TABS = `${SETTLE}
   const bad = [], bar = q('#tabs'), z = bar.getBoundingClientRect(), shown = [], tabs = [...bar.querySelectorAll('.tab')];
   for (const el of tabs) {
-    const nm = el.querySelector('.nm'), n = nm.getBoundingClientRect(), e = el.getBoundingClientRect(), text = nm.firstChild, cut = nm.scrollWidth > nm.clientWidth;
+    // "Project - task": the task is what must stay readable; the project before it may shrink to a few letters
+    const nm = el.querySelector('.nm'), pj = nm.querySelector('.pj'), tk = nm.querySelector('.tk') || nm, n = tk.getBoundingClientRect(), e = el.getBoundingClientRect(), text = tk.firstChild, cut = tk.scrollWidth > tk.clientWidth;
+    if (pj && pj.scrollWidth > pj.clientWidth && pj.clientWidth < 38) bad.push('nothing readable left of the project: ' + pj.textContent + ' ' + pj.clientWidth);
+    if (pj && tk.scrollWidth > tk.clientWidth + 1 && pj.clientWidth > 60) bad.push('the task is cut while its project has room: ' + pj.textContent);
     let k = 0; for (; k < text.length; k++) { const g = document.createRange(); g.setStart(text, k); g.setEnd(text, k + 1); if (g.getBoundingClientRect().right > n.right - (cut ? 10 : 0) + .5) break; }
     shown.push(cut ? text.data.slice(0, k) + '…' : text.data);
     if (k < 12 && k < text.length) bad.push('only "' + text.data.slice(0, k) + '" of "' + text.data + '"');
@@ -138,7 +141,7 @@ const TABS = `${SETTLE}
     const end = Math.max(n.right, ...marks.map((m) => m.right)), x = el.querySelector('.x').getBoundingClientRect();
     if (!el.classList.contains('active') && !el.querySelector('.rmiss') && e.right - end > 12) bad.push('empty room at the end of ' + text.data + ': ' + Math.round(e.right - end));
     if (el.classList.contains('active') && (x.left < end || x.right > e.right || getComputedStyle(el.querySelector('.x')).visibility !== 'visible')) bad.push('the tab in front has no free ✕');
-    if (!el.title.startsWith(S.tabs.find((t) => t.name === text.data).name + '\\n')) bad.push('the tooltip lacks the name');
+    if (!S.tabs.some((t) => el.title.startsWith(t.name + '\\n') && t.name.endsWith(text.data))) bad.push('the tooltip lacks the name');
   }
   const a = q('#tabs .tab.active').getBoundingClientRect();
   if (a.left < z.left - .5 || a.right > z.right + .5) bad.push('the tab in front is not in full view');

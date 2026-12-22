@@ -48,7 +48,7 @@ function makeData() {
   fs.writeFileSync(path.join(dir, 'todos.json'), JSON.stringify({ version: 1, items: [
     item(1, 'Pay the domain renewal (18 euros, due on Friday).', { project: 'bakery', session: { id: 'b0000001', name: LONG } }),
     item(2, 'Press Publish on the test page once you like it: ' + URL120, { project: 'bakery' }), item(3, 'Ask Anna which week the shop is closed. ' + XSS, { project: 'newsletter' }),
-    item(4, 'Optional: try the new order form on your phone.', { project: 'bakery' }), item(5, 'Sign in to the newsletter service again.', { doneAt: now - 2 * H, doneBy: 'manager', told: true }) ] }));
+    item(4, 'Optional: try the new order form on your phone.', { project: 'bakery' }), item(6, 'Renew the parking permit.', { showOn: '2099-03-04' }), item(5, 'Sign in to the newsletter service again.', { doneAt: now - 2 * H, doneBy: 'manager', told: true }) ] }));
   const lesson = (id, title, text, o = {}) => ({ id, title, text, why: 'It went wrong once in November.', scope: 'all', category: 'Testing', source: 'worker', from: LONG, status: 'proposed', createdAt: now - 5 * H, ...o });
   fs.writeFileSync(path.join(dir, 'lessons.json'), JSON.stringify({ lessons: [
     lesson('L1', 'Check opening hours on a phone', 'Open the page on a phone before you report new opening hours as done.', { flagged: true, flagNote: 'This changes how every website task ends.' }),
@@ -120,6 +120,7 @@ async function main() {
 
   console.log('not paired');
   ok('the to-do list has the drawer\'s groups', /ASKED BY A SESSION \(1\)[\s\S]*FROM THE TEAM LEAD \(3\)[\s\S]*OPTIONAL, NO HURRY \(1\)/i.test(await text()), await text());
+  ok('a postponed item only under Later, and not counted: 3 items and 1 request', /Later \(1\)/.test(await text()) && !/OPTIONAL[\s\S]*Renew the parking permit[\s\S]*Later/.test(await text()) && await text('#n-todo') === '4', [await text('#n-todo'), await text()]);
   ok('the boxes are off, and it says what to do', await page.locator('.tick:not([disabled])').count() === 0 && /pair this phone first/.test(await text()));
   ok('usage: both limits, the weekly one marked', /5h 42%.*Week 83%/s.test(await text('#usage')) && await page.locator('#usage .warn').count() === 1, await text('#usage'));
   await page.click('#usage'); ok('all limits after a tap', /Opus/.test(await text('#usageMore'))); await shot('usage-open', false); await page.click('#usage');
@@ -240,6 +241,10 @@ async function main() {
   await twice(() => card('.todo', 'Ask Anna').locator('.tick'));
   ok('its next press does nothing and says why', !!await until(async () => /not paired/.test(await text())) && !file('todos.json').items.find((x) => x.id === 'T1003').doneAt, await text());
   await show('notes'); ok('the notes are gone from the page', await page.locator('#code').count() === 1 && !/Ideas/.test(await text()));
+  // a refresh that never gets an answer (a phone between two networks) must not hold up the next ones
+  await page.route('**/data.json', () => {}); await page.evaluate(() => { poll(); }); await page.waitForTimeout(300);
+  const stuck = await page.evaluate(() => busy); await page.unroute('**/data.json');
+  ok('a refresh that hangs is given up, and the page goes on', stuck && !!await until(() => page.evaluate(() => !busy), 20000));
   errors.check();
   console.log(stop().split('\n').pop());
   await page.reload(); await show('todo');
