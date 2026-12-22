@@ -53,6 +53,9 @@ const WorkerLock = createWorkerLock(); // worker-lock.js
   hq.onPtyReset((id) => { const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); } lastActive = null; render(); });
   setInterval(renderBoard, 30000);
 })();
+// the first draw above can come before the scripts after this one have run (the To do number was missing until the next
+// change then): draw once more when they all have
+addEventListener('load', () => { if (S) render(); });
 
 // ------------------------------------------------------------ layout: activity bar, one side panel, splitters
 // Like VS Code: an icon column on the far left (Folders, Notes, Playbook, Running, Keys); the chosen section opens in ONE
@@ -730,16 +733,34 @@ function cycle(d) {
   if (id) { hq.activate(id); setTimeout(() => focusTerm(id), 30); }
 }
 const closedTerms = new Set(); // ids of tabs closed here: their late terminal output is dropped
+// what Close and "Restart Claude" would cut short, for their question; '' = nothing, no question
+function cutShort(t, what) {
+  const busy = ['working', 'needs_approval', 'starting'].includes(t.live), n = t.keysRunning || 0;
+  return [busy ? `It is still running: ${what} stops that work.` : '',
+    n ? `${n > 1 ? n + ' commands' : 'A command'} with keys that it started ${n > 1 ? 'are' : 'is'} still running. ${n > 1 ? 'They go' : 'It goes'} on, but the session may not see the result.` : ''].filter(Boolean).join(' ');
+}
 async function closeTab(id) {
   const t = S.tabs.find((x) => x.id === id); if (!t) return;
-  if (['working', 'needs_approval', 'starting'].includes(t.live)) {
-    const ok = await modal(`Close "${t.name}"?`, 'It is still running: closing it stops that work. The conversation is kept and can be reopened from the folder tree.', ['Close it', 'Cancel']);
+  const why = cutShort(t, 'closing it');
+  if (why) {
+    const ok = await modal(`Close "${t.name}"?`, why + ' The conversation is kept and can be reopened from the folder tree.', ['Close it', 'Cancel']);
     if (ok !== 0 || !S.tabs.some((x) => x.id === id)) return;
   }
   hq.closeTab(id);
   closedTerms.add(id);
   const x = terms.get(id); if (x) { x.term.dispose(); x.el.remove(); terms.delete(id); }
   if (lastActive === id) lastActive = null; // a reopened tab (the Team Lead keeps its id) must be started again
+}
+
+// "Restart Claude" stops what the session is doing, as Close does: ask first
+async function restartTab(t) {
+  const now = S.tabs.find((x) => x.id === t.id); if (!now) return;
+  const why = cutShort(now, 'a restart');
+  if (why) {
+    const ok = await modal(`Restart "${now.name}"?`, why + ' The conversation is kept, but the session does not go on by itself afterwards.', ['Restart it', 'Cancel']);
+    if (ok !== 0 || !S.tabs.some((x) => x.id === t.id)) return;
+  }
+  hq.restart(t.id);
 }
 
 // ------------------------------------------------------------ render
@@ -749,9 +770,9 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 // what the tab strip, the folder tree and the board show: a state push that changes none of it (most hook events)
 // rebuilds nothing, so a click or double-click never lands on a replaced element
 let tabsKey = '', treeKey = '', boardKey = '';
-const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
+const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, (S.board[t.id] || {}).status, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
 const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
-const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.role, t.cwd]), S.board, S.activeTabId, S.closedWorkers,
+const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, t.cwd, !!t.closeWhenDone]), S.board, S.activeTabId, S.closedWorkers,
   (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
 function render() {
   applyLayout();
@@ -863,6 +884,15 @@ for (const { id, which } of RC) {
   });
 }
 
+// "Project - task" in two parts, so that where room is short the project gives way first and the task stays readable
+function nameParts(name) { const m = /^(.{2,30}?)(?:\s+[-–—|]\s+|:\s+)(\S.+)$/.exec(name); return m ? [m[1], m[2]] : null; }
+function nameInto(el, name, lead = '') {
+  const p = nameParts(name);
+  if (!p) { el.textContent = lead + name; return el; }
+  el.classList.add('two');
+  el.append(h('span', 'pj', lead + p[0]), h('span', 'tk', p[1]));
+  return el;
+}
 let dragTab = null, revealedTab = null, tabPressed = 0;
 const CTX_BIG = 150000; // above this a tab's context size is highlighted
 function renderTabs() {
@@ -875,10 +905,10 @@ function renderTabs() {
   for (const t of S.tabs) {
     const el = h('div', 'tab' + (t.id === S.activeTabId ? ' active' : '') + (t.role === 'lead' ? ' lead' : t.role === 'assistant' ? ' assistant' : ''));
     const big = typeof t.ctx === 'number' && t.ctx > CTX_BIG;
-    el.title = `${t.name}\n${t.cwd}\n${liveText(t.live)}\nRuns on: ${t.run || 'default model'}` +
+    el.title = `${t.name}\n${t.cwd}\n${stateText(t)}\nRuns on: ${t.run || 'default model'}` +
       (typeof t.ctx === 'number' ? `\nContext: ${Math.round(t.ctx / 1000)}k tokens` + (big ? ' (large: /compact or a fresh session would make each step cheaper)' : '') : '');
-    const dot = h('span', 'dot ' + t.live);
-    const nm = h('span', 'nm', t.name);
+    const dot = h('span', 'dot ' + dotOf(t));
+    const nm = nameInto(h('span', 'nm'), t.name);
     const x = h('button', 'x', '✕'); x.title = 'Close (Ctrl+Shift+W)';
     // a tab just brought to the front has its ✕ where the pointer is: the second press of a double click must not close it
     x.onclick = (e) => { e.stopPropagation(); if (Date.now() - tabPressed > 500) closeTab(t.id); };
@@ -918,7 +948,7 @@ Click to dismiss.`;
       ];
       showMenu(e.clientX, e.clientY, [
         ['Rename', () => renameTab(el, t)],
-        ['Restart Claude (resume)', () => hq.restart(t.id)],
+        ['Restart Claude (resume)', () => restartTab(t)],
         ['Reveal folder', () => hq.openPath(t.cwd)],
         ['Copy session id', () => hq.clipWrite(t.sessionId)],
         ...leadItems,
@@ -928,7 +958,7 @@ Click to dismiss.`;
           : ['Make this the Assistant', () => {
             hq.setAssistant(t.id, true);
             // its tools are listed when its Claude starts, so a running one gets notes_append at its next start
-            if (!['paused', 'exited'].includes(t.live)) toast(`${t.name} is the Assistant. It can add to your notes after its Claude restarts.`, 'Restart now', () => hq.restart(t.id));
+            if (!['paused', 'exited'].includes(t.live)) toast(`${t.name} is the Assistant. It can add to your notes after its Claude restarts.`, 'Restart now', () => restartTab(t));
           }]]),
         null,
         [t.role === 'lead' ? 'Close (the conversation is kept)' : 'Close', () => closeTab(t.id)],
@@ -953,13 +983,23 @@ Click to dismiss.`;
   stripFade(bar);
 }
 // When the tabs don't all fit they get narrower, but a name keeps its first NAME_MIN pixels (about 14 letters; a shorter
-// one stays whole) beside whatever marks its tab has; from there on the row scrolls
-const NAME_MIN = 100;
+// one stays whole) beside whatever marks its tab has; from there on the row scrolls. Of "Project - task" the project
+// shrinks first, to PROJ_MIN (about 5 letters), and the task keeps TASK_MIN (about 16)
+const NAME_MIN = 100, PROJ_MIN = 42, TASK_MIN = 112;
 function tabFloors(bar) {
   bar.classList.add('natural');
-  const wants = [...bar.children].map((el) => [el, el.getBoundingClientRect().width, el.querySelector('.nm').getBoundingClientRect().width]);
+  const wide = (e) => e.getBoundingClientRect().width;
+  const wants = [...bar.children].map((el) => { const nm = el.querySelector('.nm'), p = nm.querySelector('.pj'); return [el, wide(el), wide(nm), p && [p, wide(p), wide(nm.querySelector('.tk'))]]; });
   bar.classList.remove('natural');
-  for (const [el, w, name] of wants) el.style.minWidth = Math.ceil(w - Math.max(0, name - NAME_MIN)) + 'px';
+  for (const [el, w, name, two] of wants) {
+    let least = Math.min(name, NAME_MIN);
+    if (two) {
+      const pj = Math.min(two[1], PROJ_MIN);
+      two[0].style.minWidth = Math.ceil(pj) + 'px';
+      least = Math.min(name, pj + 5 + Math.min(two[2], TASK_MIN) + 12); // 5: the gap; 12: the Assistant's ◆
+    }
+    el.style.minWidth = Math.ceil(w - name + least) + 'px';
+  }
 }
 function activeInView(strip) {
   const a = strip.querySelector('.tab.active'); if (!a) return false;
@@ -991,16 +1031,26 @@ function renameTab(el, t) {
 
 // ------------------------------------------------------------ board
 function liveText(l) {
-  return { paused: 'Paused — open to resume', starting: 'Starting…', working: 'Working', waiting: 'Waiting for you', needs_approval: 'Needs your approval', exited: 'Stopped' }[l] || l;
+  return { paused: 'Paused — open to resume', starting: 'Starting…', working: 'Working', waiting: 'Idle', needs_approval: 'Needs your approval', exited: 'Stopped' }[l] || l;
+}
+// at rest, but a command with keys (keys_run) it started still runs: it is at work, and says with what
+const keysOn = (t) => t.live === 'waiting' && t.keysRunning > 0;
+const dotOf = (t) => (keysOn(t) ? 'working' : t.live);
+const KEYS_TEXT = 'Command running';
+// "Idle" only when its card asks for nothing
+function stateText(t) {
+  const c = S.board[t.id] || {};
+  if (keysOn(t)) return KEYS_TEXT + ' (with keys)';
+  return t.live === 'waiting' && ['needs_input', 'blocked'].includes(c.status) ? STATUS_TEXT[c.status] : liveText(t.live);
 }
 const STATUS_TEXT = { working: 'Working', needs_input: 'Needs you', blocked: 'Blocked', done: 'Done', idle: 'Idle' };
 function bucket(t, c) {
   if (t.live === 'needs_approval' || c.status === 'needs_input' || c.status === 'blocked') return 0;
-  if (t.live === 'working' || t.live === 'starting') return 1;
+  if (t.live === 'working' || t.live === 'starting' || keysOn(t)) return 1;
   if (c.status === 'done') return 3;
   return 2;
 }
-const BUCKETS = ['Needs you', 'Working', 'Waiting / idle', 'Done'];
+const BUCKETS = ['Needs you', 'Working', 'Idle or paused', 'Done'];
 const openHist = new Set();
 const openCards = new Set(); // cards the manager unfolded (tab ids, or 'closed:<id>'); every card starts folded
 let fbOpen = null; // { id, kind, text } while the manager writes feedback on a card
@@ -1078,20 +1128,21 @@ function renderBoard() {
     const isOpen = openCards.has(t.id) || (fbOpen && fbOpen.id === t.id);
     const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
     const top = h('div', 'top');
-    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
-    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
-    const dot = h('span', 'dot ' + t.live); dot.title = pillText;
-    const who = h('span', 'who', (t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : '') + t.name); who.title = 'Open its tab';
+    const asks = ['needs_input', 'blocked'].includes(c.status);
+    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held || (keysOn(t) && !asks)) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
+    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : keysOn(t) && !asks ? KEYS_TEXT : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
+    const dot = h('span', 'dot ' + dotOf(t)); dot.title = keysOn(t) ? stateText(t) : pillText;
+    const who = nameInto(h('span', 'who'), t.name, t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : ''); who.title = t.name + '\nOpen its tab';
     who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
-    top.append(dot, who);
-    // folded, only a state that asks for the manager gets a pill; the dot carries the rest
-    if (isOpen || ['needs_approval', 'needs_input', 'blocked'].includes(pillState)) top.append(h('span', 'pill ' + pillState, pillText));
-    top.append(h('span', 'chev', isOpen ? '▾' : '▸'));
+    top.append(dot, who, h('span', 'chev', isOpen ? '▾' : '▸'));
     card.append(top);
+    // on a line of its own, so the name keeps its room. Folded, only a state that asks for the manager gets one, unless
+    // the "Needs you" line below says it already, or a command with keys that still runs; the dot carries the rest
+    if (isOpen || keysOn(t) || ['needs_approval', 'blocked'].includes(pillState) || (pillState === 'needs_input' && !c.needs)) { const st1 = h('div', 'state'); st1.append(h('span', 'pill ' + pillState, pillText)); if (keysOn(t) && pillText !== KEYS_TEXT) st1.append(h('span', 'pill working', KEYS_TEXT)); if (isOpen && t.closeWhenDone) st1.append(h('span', 'cwd', 'closes by itself when done')); card.append(st1); }
     if (isOpen) card.append(h('div', 'where', t.cwd));
     if (c.headline) { const hl = withLinks(h('div', 'hl' + (isOpen ? '' : ' one')), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
-    if (c.needs) { const n = h('div', 'needs' + (isOpen ? '' : ' one')); n.append(h('b', null, 'Needs you: ')); withLinks(n, c.needs); card.append(n); }
+    if (c.needs) { const n = h('div', 'needs'), tx = h('div', isOpen ? null : 'one'); tx.append(h('b', null, 'Needs you: ')); withLinks(tx, c.needs); if (!isOpen) n.title = c.needs; n.append(tx); card.append(n); }
     card.onclick = () => { if (String(getSelection())) return; if (openCards.has(t.id)) openCards.delete(t.id); else openCards.add(t.id); renderBoard(); };
     card.ondblclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     if (!isOpen) { frag.append(card); continue; }
@@ -1138,8 +1189,10 @@ function renderBoard() {
       const key = 'closed:' + x.id, isOpen = openCards.has(key);
       const card = h('div', 'card closed' + (isOpen ? ' open' : ' folded'));
       const top = h('div', 'top');
-      top.append(h('span', 'dot closed'), h('span', 'who', x.name), h('span', 'pill closed', 'Closed'), h('span', 'chev', isOpen ? '▾' : '▸'));
+      const who = nameInto(h('span', 'who'), x.name); who.title = x.name;
+      top.append(h('span', 'dot closed'), who, h('span', 'chev', isOpen ? '▾' : '▸'));
       card.append(top);
+      if (isOpen) { const st1 = h('div', 'state'); st1.append(h('span', 'pill closed', 'Closed')); card.append(st1); }
       card.onclick = () => { if (String(getSelection())) return; if (openCards.has(key)) openCards.delete(key); else openCards.add(key); renderBoard(); };
       const line = x.summary || c.headline;
       if (!isOpen) { if (line) { const hl = h('div', 'hl one', line); hl.title = line; card.append(hl); } frag.append(card); continue; }

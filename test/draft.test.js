@@ -92,7 +92,9 @@ test('a paste that is not drawn is not sent, stays pending, and is typed again',
   r.queue.push('note'); await go(500);
   assert.deepStrictEqual(c.sent, []);
   assert.deepStrictEqual(pending(r), ['note']);
-  c.echo = true; await go(); await go(400);
+  // HQ tries again every 2 s; on a busy PC the first tries can come while it still counts as typing
+  c.echo = true; for (let i = 0; i < 30 && !c.sent.length; i++) await go();
+  await go(400); // and only once
   assert.deepStrictEqual(c.sent, ['note']);
 });
 

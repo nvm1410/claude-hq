@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('hq', {
   restart: (id) => ipcRenderer.send('tab:restart', id),
   moveTab: (id, to) => ipcRenderer.send('tab:move', id, to),
   askLead: (text) => ipcRenderer.send('lead:ask', text),
+  todoLater: (id, day) => ipcRenderer.invoke('todo:later', id, day), // day: '2027-01-31', or '' for now
   todoDo: (what, id, on, text) => ipcRenderer.invoke('todo:do', what, id, on, text), // what: tick, remove, skip
   restoreLead: () => ipcRenderer.send('lead:restore'),
   newLead: () => ipcRenderer.send('lead:new'),
@@ -89,8 +90,6 @@ contextBridge.exposeInMainWorld('hq', {
   // playbook
   lessonPropose: (p) => ipcRenderer.invoke('lessons:propose', p),
   lessonUpdate: (id, patch) => ipcRenderer.invoke('lessons:update', id, patch),
-  lessonChecked: (id) => ipcRenderer.invoke('lessons:checked', id),
-  lessonsCheckedAll: () => ipcRenderer.invoke('lessons:checkedAll'),
   lessonStatus: (id, status) => ipcRenderer.invoke('lessons:status', id, status),
   lessonPromote: (id) => ipcRenderer.invoke('lessons:promote', id),
   lessonAskMerge: () => ipcRenderer.send('lessons:askMerge'),

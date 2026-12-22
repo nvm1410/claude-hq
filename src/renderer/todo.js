@@ -6,7 +6,9 @@
 //   ("I don't want to do this") until that card asks for something different (src/skipped.js);
 // - items the Team Lead added (src/todos.js): a checkbox (done) and a ✕ (doesn't want to do it);
 // - the same, marked optional;
+// - "Later", folded: items postponed to a day, by the manager ("Later" on the item) or the Team Lead. They come back on it;
 // - "Recently finished": what was ticked, removed or skipped, to bring it back.
+// The number on the button counts the first three only: optional and postponed items don't press.
 // The drawer lies on top of everything: it is outside the page's grid, so no terminal changes size. While it is open it
 // has the keyboard: a click outside, Escape or the button closes it and the focus goes back where it was. Such a click
 // only closes it (#todoBack catches it), and Escape never goes on to a terminal, where it would stop Claude's turn. The
@@ -26,12 +28,18 @@
   const nameOf = (t) => (t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : '') + t.name;
   const cut = (s) => (s.length > 60 ? s.slice(0, 59) + '…' : s);
 
+  // the PC's own date, as src/todos.js counts it
+  const dayOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const inDays = (n) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return dayOf(d); };
+  const isLater = (i) => !!i.showOn && i.showOn > inDays(0);
+  const dayText = (s) => { const d = new Date(s + 'T12:00:00'); return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }); };
+
   function data() {
-    const tab = (id) => S.tabs.find((t) => t.id === id), card = (t) => S.board[t.id] || {}, items = S.todos || [];
+    const tab = (id) => S.tabs.find((t) => t.id === id), card = (t) => S.board[t.id] || {}, all = S.todos || [], items = all.filter((i) => !isLater(i));
     return {
       prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
       needs: S.tabs.filter((t) => card(t).needs).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
-      items: items.filter((i) => !i.optional), optional: items.filter((i) => i.optional),
+      items: items.filter((i) => !i.optional), optional: items.filter((i) => i.optional), later: all.filter(isLater).sort((a, b) => (a.showOn < b.showOn ? -1 : a.showOn > b.showOn ? 1 : 0)),
       recent: [...(S.todosRecent || []).map((r) => ({ what: r.removed ? 'remove' : 'tick', id: r.id, text: r.text, at: r.doneAt, how: r.removed ? 'removed by you' : 'done, ' + (r.doneBy === 'manager' ? 'ticked by you' + (r.doneVia ? ' on the ' + r.doneVia : '') : 'by ' + r.doneBy) })),
         ...S.tabs.filter((t) => card(t).skipped).map((t) => ({ what: 'skip', id: t.id, text: card(t).skipped, at: (t.skipped || {}).at || 0, how: `from ${nameOf(t)}'s card, removed by you` }))].sort((a, b) => b.at - a.at),
     };
@@ -39,13 +47,14 @@
 
   // ------------------------------------------------------------ the button
   function drawButton(d) {
-    const n = d.prompts.length + d.needs.length + d.items.length + d.optional.length, w = d.prompts.length;
+    const n = d.prompts.length + d.needs.length + d.items.length, w = d.prompts.length;
+    const more = [d.optional.length && `${d.optional.length} optional`, d.later.length && `${d.later.length} for later`].filter(Boolean).join(', ');
     const num = btn.querySelector('.tn');
     num.textContent = n || ''; num.classList.toggle('hidden', !n);
     if (window.fitTopbar) fitTopbar();
     btn.classList.toggle('wait', !!w);
     btn.title = (w ? `${w === 1 ? d.prompts[0].tab.name + ' waits' : w + ' sessions wait'} for your answer\n` : '') +
-      (n ? `${n} open: what only you can do` : 'Nothing for you right now') + ' (Ctrl+Shift+6)';
+      (n ? `${n} open: what only you can do` : 'Nothing for you right now') + (more ? `\nNot counted: ${more}` : '') + '\n(Ctrl+Shift+6)';
     cnt.textContent = n ? String(n) : '';
   }
 
@@ -92,16 +101,43 @@
     r.append(t); if (rm) r.append(rm);
     return r;
   }
+  // "Later" on an item: a line with days to choose from. The date typed so far outlives a redraw
+  let choosing = null; // { id, value }
+  async function postpone(i, day) {
+    const was = i.showOn || '', k = i.id;
+    const r = await hq.todoLater(k, day);
+    if (r && r.error) { toast(r.error); return; }
+    choosing = null; draw(true);
+    if (day) toast(`Shown again on ${dayText(day)}: ${cut(i.text)} `, 'Undo', () => hq.todoLater(k, was > inDays(0) ? was : ''));
+  }
+  function laterRow(i) {
+    const r = h('div', 'tlater'), k = i.id, btn1 = (text, day) => { const b = h('button', 'go', text); b.title = dayText(day); b.dataset.k = 'l' + text + k; b.onclick = () => postpone(i, day); return b; };
+    const inp = h('input'); inp.type = 'date'; inp.min = inDays(1); inp.value = choosing.value || ''; inp.dataset.k = 'ld' + k; inp.setAttribute('aria-label', 'Show it again on');
+    const set = h('button', 'go', 'Set'); set.dataset.k = 'ls' + k; set.title = 'Show it again on this day'; set.disabled = !inp.value;
+    set.onclick = () => postpone(i, inp.value);
+    inp.oninput = () => { choosing.value = inp.value; set.disabled = !inp.value; };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (inp.value && !e.repeat) set.click(); } };
+    inp.onblur = () => setTimeout(() => draw(), 0);
+    r.append(h('span', 'tlt', 'Show again:'), btn1('Tomorrow', inDays(1)), btn1('In a week', inDays(7)), btn1('In a month', inDays(30)), inp, set);
+    return r;
+  }
   function itemRow(i) {
     const k = i.id, c = h('input');
     c.type = 'checkbox'; c.id = 'todo-' + i.id; c.dataset.k = 'c' + k; c.checked = busy.get(k) === 'tick'; c.disabled = busy.has(k); c.title = 'Done: the Team Lead is told';
     c.onchange = () => act(k, 'tick', i.id, i.text);
     const txt = withLinks(h('label', 'ttext'), i.text); txt.htmlFor = c.id;
     const s = i.session && S.tabs.some((y) => y.id === i.session.id && y.role !== 'lead') ? i.session : null;
-    return row('item' + (busy.has(k) ? ' gone' : ''), c, [txt], [i.project, i.session && i.session.name, 'added ' + ago(i.createdAt)].filter(Boolean).join(' · '),
+    const off = isLater(i), when = off ? 'shown again ' + dayText(i.showOn) : i.showOn ? 'back since ' + dayText(i.showOn) : '';
+    const lb = h('button', 'go', off ? 'Show now' : 'Later'); lb.dataset.k = 'l' + k; lb.disabled = busy.has(k);
+    lb.title = off ? 'Put it back among the open items' : 'Hide it until a day you choose'; if (!off) lb.setAttribute('aria-expanded', String(!!choosing && choosing.id === k));
+    lb.onclick = () => { if (off) { postpone(i, ''); return; } choosing = choosing && choosing.id === k ? null : { id: k, value: '' }; draw(true); };
+    const r = row('item' + (busy.has(k) ? ' gone' : ''), c, [txt], [when, i.project, i.session && i.session.name, 'added ' + ago(i.createdAt)].filter(Boolean).join(' · '),
       s && goButton('Open', 'Open that session', s.id, 'g' + k), removeButton(k, 'remove', i.id, i.text));
+    r.querySelector('.tfoot').append(lb);
+    if (choosing && choosing.id === k && !off) r.querySelector('.tt').append(laterRow(i));
+    return r;
   }
-  let showRecent = false;
+  let showRecent = false, showLater = false;
   function lines(d) {
     const out = [], group = (name, list, make) => { if (list.length) out.push(h('div', 'tgroup', `${name} · ${list.length}`), ...list.map(make)); };
     // the prompt's whole text: the question is its last line
@@ -117,6 +153,13 @@
     group('From the Team Lead', d.items, itemRow);
     group('Optional, no hurry', d.optional, itemRow);
     if (!out.length) out.push(h('div', 'tnone', 'Nothing for you right now.'), h('div', 'tmeta tnote', 'What only you can do shows here: items from the Team Lead, what sessions ask on their board cards, and sessions waiting at a prompt.'));
+    if (d.later.length) {
+      const f = h('button', 'tmore', `${showLater ? '▾' : '▸'} Later · ${d.later.length}${showLater ? '' : ', next ' + dayText(d.later[0].showOn)}`); f.dataset.k = 'later'; f.setAttribute('aria-expanded', String(showLater));
+      f.title = 'Postponed: each comes back by itself on its day';
+      f.onclick = () => { showLater = !showLater; draw(true); };
+      out.push(f);
+      if (showLater) out.push(...d.later.map(itemRow));
+    }
     if (d.recent.length) {
       const f = h('button', 'tmore', `${showRecent ? '▾' : '▸'} Recently finished`); f.dataset.k = 'recent'; f.setAttribute('aria-expanded', String(showRecent));
       f.onclick = () => { showRecent = !showRecent; draw(true); };
@@ -135,11 +178,13 @@
   function draw(force) {
     if (!S) return;
     const d = data();
-    const open = new Set([...d.items, ...d.optional].map((i) => i.id).concat(d.needs.map((n) => 'need:' + n.tab.id + n.text)));
+    const open = new Set([...d.items, ...d.optional, ...d.later].map((i) => i.id).concat(d.needs.map((n) => 'need:' + n.tab.id + n.text)));
     for (const k of busy.keys()) if (!open.has(k)) busy.delete(k);
     drawButton(d);
     if (!isOpen() || pressed) return;
-    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.items, d.optional, d.recent, [...busy], showRecent, S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
+    if (!force && document.activeElement && document.activeElement.type === 'date') return; // a date half typed in
+    if (choosing && !d.items.concat(d.optional).some((i) => i.id === choosing.id)) choosing = null;
+    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.items, d.optional, d.later, d.recent, [...busy], showRecent, showLater, choosing, inDays(0), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
     if (k === key && !force) return;
     key = k;
     const at = body.scrollTop, had = box.contains(document.activeElement) && document.activeElement !== box, was = had ? document.activeElement.dataset.k : null;
@@ -161,7 +206,7 @@
     if (window.Search) Search.close(true);
     giveBack = rememberFocus();
     clearTimeout(backTimer);
-    showRecent = false; pressed = false; down = false;
+    showRecent = false; showLater = false; choosing = null; pressed = false; down = false;
     size();
     box.inert = false; box.classList.add('on'); back.classList.remove('hidden');
     btn.setAttribute('aria-expanded', 'true');
@@ -195,6 +240,7 @@
   // a click on a control leaves the focus on the drawer, so a Space or Enter typed later presses nothing
   box.addEventListener('mousedown', (e) => {
     pressed = true;
+    if (e.target.type === 'date') return; // it takes the focus: one types in it
     if (e.target.closest('button, input, label')) { e.preventDefault(); box.focus({ preventScroll: true }); }
   });
   addEventListener('mouseup', () => { if (pressed) setTimeout(() => { pressed = false; draw(); }, 0); }, true);

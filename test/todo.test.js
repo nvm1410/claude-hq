@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createTodos, closedNote, reopenedNote, unskippedNote, isOptional } = require('../src/todos');
+const { createTodos, closedNote, reopenedNote, unskippedNote, isOptional, isLater, localDay } = require('../src/todos');
 const skipped = require('../src/skipped');
 const hold = require('../src/note-hold');
 const { readPrompt, waitingPrompt, answeredElsewhere, promptLine } = require('../src/prompt-watch');
@@ -187,4 +187,20 @@ test('prompts: nothing in the watcher or the drawer writes to a session', () => 
   const root = path.join(__dirname, '..', 'src');
   assert.ok(!/\.write\(|sendText|managerInput|pty/.test(fs.readFileSync(path.join(root, 'prompt-watch.js'), 'utf8')));
   assert.ok(!/hq\.(input|paste|ask|ensure)/.test(fs.readFileSync(path.join(root, 'renderer', 'todo.js'), 'utf8')));
+});
+
+test('to-do: "show again on" folds an item away until its day; without it nothing changes', () => {
+  const dir = tmp(), t = createTodos(dir), day = (n) => localDay(Date.now() + n * 864e5);
+  const plain = t.add({ text: 'Sign' }, 'L'), a = t.add({ text: 'Renew the domain', showOn: day(3) }, 'L');
+  assert.ok(!('showOn' in plain)); assert.deepStrictEqual([isLater(plain), isLater(a)], [false, true]);
+  // back by itself on the day, by the PC's own date: one minute before midnight not yet
+  const at = (h, m) => { const d = new Date(a.showOn + 'T00:00:00'); d.setHours(h, m); return d.getTime(); };
+  assert.deepStrictEqual([isLater(a, at(0, -1)), isLater(a, at(0, 0)), isLater(a, at(48, 0))], [true, false, false]);
+  assert.match(t.listText(), /2 open:\n- \[T\w+\] Sign[^\n]*\nPostponed[^\n]*:\n- \[T\w+\] Renew the domain[^\n]*shown again on \d{4}/);
+  assert.throws(() => t.add({ text: 'renew the domain' }, 'L'), /Already on the list.*postponed: shown again on/);
+  for (const bad of ['tomorrow', '2027-02-30', '2027-1-5', '27-01-05', day(0), day(-1), '2999-01-01']) assert.throws(() => t.update(plain.id, { showOn: bad }), /is not a date|is not after today|two years/, bad);
+  assert.ok(!('showOn' in t.byId(plain.id)), 'a refused date changes nothing');
+  t.update(a.id, { text: 'Renew the domain name' }); assert.strictEqual(createTodos(dir).byId(a.id).showOn, day(3), 'other changes keep it, also across a restart');
+  t.update(a.id, { showOn: '' }); assert.ok(!('showOn' in t.byId(a.id)));
+  t.update(a.id, { showOn: day(1) }); t.finish(a.id, 'manager'); t.reopen(a.id); assert.ok(isLater(t.byId(a.id)), 'ticked and taken back: still postponed');
 });

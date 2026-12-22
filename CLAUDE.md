@@ -133,6 +133,19 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - The strip is always there on a worker's tab and the bar lies over the terminal, so no terminal changes its size.
 - The page's boot can run before the scripts after app.js have loaded: what the first render needs is loaded before it.
 
+## Long tool calls, and what a session knows of the Playbook
+
+- Claude Code (2.1.355) gives up on an HTTP tool call after 60 s unless the server has a `timeout` in mcp.json (`CALL_LIMIT_MS`,
+  main.js), moves a call to the background after 2 minutes and brings the result when it ends. Tried live with 4, 6 and 9.5 minutes and
+  from a helper agent (22 Dec 2026). After a Claude Code update try one call of 3 minutes.
+- A command goes through `runs.begin` (src/key-runs.js) before anything is awaited, or two calls at one moment both start it.
+  Its output is kept only after the values are hidden, and only in memory: `key-runs.json` never holds output.
+- An answer counts as seen or told only through `call.onSent` (src/hq-call.js), never when it is returned: the call may be cut off.
+- Lines in main.js or app.js that only connect tested modules: run them in test/connections.test.js (`partOf`), and see the
+  test fail once with the line removed.
+- What is in a system prompt in full is on the tab (`lessonsHad`, src/lesson-memory.js) and `lessons_read` leaves it out. When it is
+  not sure what a conversation holds, everything is given: keep it that way.
+
 ## Session names
 
 - Never give a session others write to with SendMessage a spelling of `main`, `team-lead`, `user` or `system`: Claude Code
@@ -242,7 +255,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - The window's X only hides HQ (src/closing.js). To end HQ from a script, start `"Claude HQ.exe" --quit` (clean quit, no
   question, 0.13.0 and later), as install-hq.ps1 does; closing its window does not end it.
 - HQ ends a terminal only through `killPty` (main.js, src/tree-end.js): it ends Claude and every process that session started.
-  Never call a pty's `kill()` directly: Claude then can't end its plugin servers, and firebase-tools' stays and grows by a
+  Never call a pty's `kill()` directly: it kills Claude in the middle of its last save (`.claude.json.tmp.*` stays behind;
+  `closeTerminal` only closes the terminal), and Claude then can't end its plugin servers, and firebase-tools' stays and grows by a
   gigabyte a minute. Whether one stays depends on timing, so check with `test/tree-end.test.js` and several real quits.
 - A quit saves first, then waits for that. Without the wait Windows gives every program in a console 5 s, one after the
   other, and HQ's process hangs that long.

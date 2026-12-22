@@ -176,6 +176,10 @@ function drawTodo(snap, main) {
   group('From the Team Lead', t.items, item);
   group('Optional, no hurry', t.optional, item);
   if (!main.childNodes.length) main.append(el('div', 'empty', 'Nothing for you right now.'));
+  if ((t.later || []).length) {
+    const rows = t.later.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', 'shown again on ' + new Date(x.showOn + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))); return d; });
+    const c = el('div', 'card'); c.append(expander('later', el('summary', null, `Later (${t.later.length})`), rows)); main.append(c);
+  }
   if ((t.recent || []).length) {
     const rows = t.recent.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', `${x.how} · ${ago(since(x.doneAt))}`)); return d; });
     const c = el('div', 'card'); c.append(expander('recent', el('summary', null, 'Recently finished'), rows)); main.append(c);
@@ -372,7 +376,7 @@ function counts(snap) {
   const b = snap ? snap.board || [] : [], r = snap ? snap.running || [] : [], l = snap ? snap.lessons || [] : [];
   const needs = b.filter((c) => c.status === 'needs_input' || c.status === 'blocked' || c.live === 'needs_approval').length;
   const set = (id, n, hot) => { const e = document.getElementById(id); e.textContent = n; e.className = 'n' + (hot ? ' hot' : ''); };
-  const t = (snap && snap.todo) || {}, open = ['prompts', 'needs', 'items', 'optional'].reduce((n, k) => n + (t[k] || []).length, 0);
+  const t = (snap && snap.todo) || {}, open = ['prompts', 'needs', 'items'].reduce((n, k) => n + (t[k] || []).length, 0);
   set('n-todo', open, (t.prompts || []).length + (t.needs || []).length > 0);
   set('n-board', needs || b.length, needs > 0);
   set('n-running', r.filter((p) => p.status === 'running').length, false);
@@ -409,11 +413,14 @@ function drawAge() {
   } else stale.style.display = 'none';
 }
 
+// a refresh that gets no answer is given up after POLL_MAX_MS, or it would hold up every later one
+const POLL_MAX_MS = 15000;
 let fetchedAt = Date.now(), busy = false;
 async function poll() {
   if (busy) return; busy = true;
+  const c = new AbortController(), late = setTimeout(() => c.abort(), POLL_MAX_MS);
   try {
-    const r = await fetch('data.json', { cache: 'no-store' });
+    const r = await fetch('data.json', { cache: 'no-store', signal: c.signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     data = await r.json(); fetchedAt = Date.now(); skew = pcSkew(data);
     forget(); disarm(data.snapshot || {});
@@ -422,8 +429,8 @@ async function poll() {
     drawAge();
     if (tab === 'notes' && data.paired && data.pc && !notes.error && !(notes.open ? notes.text : notes.list)) loadNotes();
   } catch (e) {
-    document.getElementById('age').textContent = 'cannot reach the server (' + e.message + ')';
-  } finally { busy = false; }
+    document.getElementById('age').textContent = 'cannot reach the server (' + (e.name === 'AbortError' ? 'no answer' : e.message) + ')';
+  } finally { clearTimeout(late); busy = false; }
 }
 
 // "done" marks go with their line: once the list no longer has it, or it is open again later

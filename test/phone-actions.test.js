@@ -211,6 +211,9 @@ test('the to-do list is the drawer\'s, and never what a prompt says', () => {
   assert.deepStrictEqual(d.needs, [{ name: 'Bakery', role: 'worker', text: 'Choose a photo', at: 5 }]);
   assert.deepStrictEqual([d.items.map((x) => x.id), d.optional.map((x) => x.id)], [['T1'], ['T2']]);
   assert.ok(!JSON.stringify(d).includes('curl'));
+  // a postponed one only among "later", to look at
+  const p = todoPart({ tabs: [], card: () => null, prompts: new Map(), items: [...items, { id: 'T3', text: 'Renew', createdAt: 3, optional: false, showOn: '2999-01-02' }, { id: 'T4', text: 'Back', createdAt: 3, optional: false, showOn: '2020-01-02' }], recent: [], inApp: () => false });
+  assert.deepStrictEqual([p.items.map((x) => x.id), p.optional.map((x) => x.id), p.later], [['T1', 'T4'], ['T2'], [{ text: 'Renew', showOn: '2999-01-02' }]]);
   // the text on the phone's screen is what is ticked or decided
   assert.notStrictEqual(todoRev(items[0]), todoRev({ ...items[0], text: 'Sign and pay' }));
   const l = { id: 'L1', status: 'proposed', text: 'a', scope: 'all' };

@@ -13,7 +13,10 @@ const { cleanCtl } = require('./safe-text');
 const STATUSES = ['proposed', 'approved']; // what lessons.json keeps
 const DELETES = ['rejected', 'retired'];   // what setStatus accepts on top: both delete the lesson
 const COMPACT_EVERY = 10;                  // approvals between two automatic compaction requests to the Team Lead
-const PROMPT_CAP = 24000; // characters of lessons put into a system prompt (written to a file since 0.11.0); only a safety cap
+const PROMPT_CAP = 24000; // characters of lessons put into a system prompt (compose, below)
+const TEXT_MAX = 600;     // a lesson's length
+// what a system prompt gives in full before any other category: a mistake there costs money, leaks a secret or loses work
+const FULL_FIRST = ['Secrets & keys', 'On-chain & money', 'Deploy', 'Git'];
 
 function norm(p) { return path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase(); }
 
@@ -55,16 +58,10 @@ function autoTitle(text) {
   return w.length > 8 ? s + '…' : s;
 }
 function cleanTitle(t) { return cleanCtl(String(t || '')).replace(/\s+/g, ' ').trim().replace(/[.]+$/, '').slice(0, TITLE_MAX); }
-// an "all sessions" lesson approved by anyone but the manager waits for the manager's look ("check" badge in the
-// Playbook). It applies at once all the same; the badge only asks the manager to read it. A project lesson for a
-// folder of projects (isWide, src/wide-folder.js: a code root, a folder holding other projects) reaches many
-// projects the same way, so it gets the badge too.
-function needsCheck(l, isWide = () => false) {
-  if (l.status !== 'approved' || !l.decidedBy || l.decidedBy === 'manager') return false;
-  return l.scope === 'all' || (l.scope === 'project' && !!l.folder && !!isWide(l.folder));
-}
+// what a session was given of a lesson: another text means it was edited since
+const mark = (l) => crypto.createHash('sha1').update(l.text).digest('hex').slice(0, 8);
 
-function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
+function createLessons(dataDir, log = () => {}) {
   const FILE = path.join(dataDir, 'lessons.json');
   const MD = path.join(dataDir, 'playbook.md');
   let data = { lessons: [], approvedSinceCompact: 0 };
@@ -76,13 +73,8 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   if (loaded.status === 'ok') data = Object.assign(data, loaded.data);
   if (!Array.isArray(data.lessons)) data.lessons = [];
   if (!Number.isFinite(data.approvedSinceCompact)) data.approvedSinceCompact = 0;
-  // since 0.11.0 an "all sessions" lesson the Team Lead approved shows a "check" badge until the manager clears it;
-  // the ones approved before that get it once too
-  let marked = 0;
-  if (!data.checkSince) {
-    for (const l of data.lessons) if (needsCheck(l, isWide)) { l.check = true; marked++; }
-    data.checkSince = Date.now();
-  }
+  // The "check" badge of 0.11.0 to 0.22.0 is gone (nobody used it): its fields (check, checkSince) stay in the file as
+  // they are, so an older version still finds them.
   // One-time purge: rejected, retired and merged lessons used to be kept; now they are deleted. The file as it
   // was is copied to lessons.before-purge.json first (only if that copy does not exist yet), and nothing is purged
   // unless the copy is there.
@@ -167,7 +159,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     writable();
     const text = cleanCtl(String(p.text || '')).trim().replace(/\s+/g, ' ');
     if (!text) throw new Error('The lesson is empty.');
-    if (text.length > 600) throw new Error('Keep a lesson to one or two sentences (under 600 characters).');
+    if (text.length > TEXT_MAX) throw new Error(`The lesson is too long: ${text.length} characters, ${text.length - TEXT_MAX} more than the ${TEXT_MAX} allowed. Keep it to one or two sentences.`);
     const scope = p.scope === 'project' ? 'project' : 'all';
     if (scope === 'project' && !p.folder) throw new Error('A project lesson needs a folder.');
     const folder = scope === 'project' ? path.resolve(p.folder) : null;
@@ -205,7 +197,6 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     if (patch.category != null && patch.category !== '') { l.category = pickCategory(patch.category); l.categoryGuessed = false; }
     noteChange(l, was, 'manager');
     l.editedAt = Date.now();
-    l.check = false; // the manager edited it: they have read it
     save(); return l;
   }
   // an approved merge deletes the lessons it replaces (checkMerge has run) and keeps only their titles, for the Playbook
@@ -216,8 +207,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     l.replaces = [];
   }
   // the Team Lead's lessons_update: change an approved lesson's category and/or scope; id, text, title, why and who
-  // approved it stay. A change to "all sessions" (or to a folder of projects) puts the "check" badge back, so the
-  // manager sees that it now reaches more sessions. Returns { lesson, change } (change '' when nothing changed).
+  // approved it stay. Returns { lesson, change } (change '' when nothing changed).
   function relabel(id, p, by) {
     writable();
     const l = byId(String(id || '').trim());
@@ -240,9 +230,6 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     if (scope) { l.scope = scope; l.folder = folder; }
     const change = noteChange(l, was, by);
     if (!change) { save(); return { lesson: l, change: '' }; }
-    if (scope && (was.scope !== l.scope || norm(was.folder || '') !== norm(l.folder || ''))) {
-      l.check = l.scope === 'all' || !!isWide(l.folder) || needsCheck(l, isWide); // wider now: the manager takes a look
-    }
     l.changedAt = Date.now();
     save(); return { lesson: l, change };
   }
@@ -268,25 +255,9 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     l.decisionNote = status === 'proposed' ? '' : note;
     if (via && status !== 'proposed') l.decidedVia = via; else delete l.decidedVia;
     l.flagged = false; // any decision (or bringing it back) clears a flag; flagNote stays for the record
-    l.check = needsCheck(l, isWide);
     if (merge) applyMerge(l);
     else if (newlyApproved) data.approvedSinceCompact++;
     save(); return l;
-  }
-  // the manager's one click on a lesson's "check" badge: read, fine as it is
-  function checked(id) {
-    writable();
-    const l = byId(id); if (!l || !l.check) return null;
-    l.check = false; l.checkedAt = Date.now();
-    save(); return l;
-  }
-  // "Mark all as read": every badge at once; returns how many were cleared
-  function checkedAll() {
-    writable();
-    const now = Date.now(); let n = 0;
-    for (const l of data.lessons) if (l.check) { l.check = false; l.checkedAt = now; n++; }
-    if (n) save();
-    return n;
   }
 
   // the Team Lead's decision on a proposed lesson. flag = leave it pending, marked for the manager.
@@ -347,7 +318,7 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
     return tab.role === 'lead' ? ap : ap.filter(l => appliesTo(l, tab.cwd) || (!!tab.lessonCwd && appliesTo(l, tab.lessonCwd)));
   }
   // Grouped for prompts and lessons_read: project lessons first (one heading per folder), then the ones for all
-  // sessions; inside each, one list per category (CATEGORIES order), newest first, so a cap drops the oldest.
+  // sessions; inside each, one list per category (CATEGORIES order), newest first.
   function grouped(list) {
     const at = (l) => l.decidedAt || l.createdAt || 0;
     const byNew = (x, y) => at(y) - at(x);
@@ -357,50 +328,81 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
       if (!folders.has(k)) folders.set(k, { folder: l.folder || '?', items: [] });
       folders.get(k).items.push(l);
     }
-    const byCat = (items) => CATEGORIES.map(c => ({ head: c + ':', items: items.filter(l => catOf(l) === c).sort(byNew) })).filter(c => c.items.length);
+    const byCat = (items) => CATEGORIES.map(c => ({ cat: c, head: c + ':', items: items.filter(l => catOf(l) === c).sort(byNew) })).filter(c => c.items.length);
     const groups = [...folders.values()].map(g => ({ head: `For project ${g.folder}:`, cats: byCat(g.items) }));
     const all = list.filter(l => l.scope === 'all');
-    if (all.length) groups.push({ head: 'For all sessions:', cats: byCat(all) });
+    if (all.length) groups.push({ all: true, head: 'For all sessions:', cats: byCat(all) });
     return groups;
   }
   function catOf(l) { return CATEGORIES.includes(l.category) ? l.category : 'Other'; }
   // a heading per scope ("For project <folder>:", "For all sessions:"), then a short list per category
   // ("Testing:" and its "- lesson" lines); no reasons
-  function groupedText(list, withIds, cap = Infinity) {
-    const out = []; let n = 0, left = 0;
-    for (const g of grouped(list)) {
-      const block = [];
-      for (const c of g.cats) {
-        const lines = [];
-        for (const l of c.items) {
-          const s = `- ${withIds ? `[${l.id}] ` : ''}${l.text}`;
-          if (n + s.length > cap) { left++; continue; }
-          lines.push(s); n += s.length + 1;
-        }
-        if (lines.length) { block.push(c.head, ...lines); n += c.head.length + 1; }
+  const groupedText = (list) => grouped(list).map(g => [g.head, ...g.cats.map(c => [c.head, ...c.items.map(l => `- [${l.id}] ${l.text}`)].join('\n'))].join('\n')).join('\n');
+
+  // The lessons in a system prompt (since 0.23.0). Before, the space was filled category by category, so Git and Testing
+  // used it up and everything on money, keys and deploys was left out. Now: the session's own project in full, always;
+  // then FULL_FIRST in full, newest first, as far as the space goes; then any other category that fits whole. A lesson
+  // that does not fit is there by its short title, under its category, so nothing is invisible. The Team Lead gets every
+  // project's lessons: those come after FULL_FIRST for it.
+  const fullLine = (l) => '- ' + l.text;
+  const titleLine = (l) => `- [${l.id}] ${l.title || autoTitle(l.text)}`;
+  function compose(tab, cap = PROMPT_CAP) {
+    const list = forSession(tab), full = new Set(), lead = tab.role === 'lead';
+    const groups = grouped(list);
+    let n = groups.reduce((s, g) => s + g.head.length + 1 + g.cats.reduce((x, c) => x + c.head.length + 40, 0), 0) + list.reduce((s, l) => s + titleLine(l).length + 1, 0);
+    const cost = (l) => fullLine(l).length - titleLine(l).length;
+    const take = (l) => { full.add(l); n += cost(l); };
+    const ofAll = groups.find(g => g.all), cats = (ofAll ? ofAll.cats : []), projects = groups.filter(g => !g.all).flatMap(g => g.cats.flatMap(c => c.items));
+    const fit = (items) => { for (const l of items) if (n + cost(l) <= cap) take(l); };
+    if (!lead) projects.forEach(take);
+    for (const name of FULL_FIRST) fit(cats.filter(c => c.cat === name).flatMap(c => c.items));
+    if (lead) fit(projects);
+    for (const c of cats) if (!FULL_FIRST.includes(c.cat) && n + c.items.reduce((s, l) => s + cost(l), 0) <= cap) c.items.forEach(take);
+    const out = [], short = {};
+    for (const g of groups) {
+      out.push(g.head);
+      const order = (c) => (g.all && FULL_FIRST.includes(c.cat) ? FULL_FIRST.indexOf(c.cat) : 99);
+      for (const c of g.cats.slice().sort((a, b) => order(a) - order(b))) {
+        const F = c.items.filter(l => full.has(l)), T = c.items.filter(l => !full.has(l));
+        if (F.length) out.push(c.head, ...F.map(fullLine));
+        if (T.length) { out.push(`${c.cat} (${F.length ? `${T.length} more, by title only` : 'by title only'}):`, ...T.map(titleLine)); short[c.cat] = (short[c.cat] || 0) + T.length; }
       }
-      if (block.length) { out.push(g.head, ...block); n += g.head.length + 1; }
     }
-    return out.join('\n') + (left > 0 ? `\n- …and ${left} older ones: call hq lessons_read to see them all.` : '');
+    const left = list.length - full.size;
+    if (left) out.push(`${full.size} of these ${list.length} lessons stand above in full. The other ${left} (${Object.entries(short).map(([c, k]) => `${k} on ${c}`).join(', ')}) are there by their short title only: they apply too. Before you do what a title is about, read the full text with hq lessons_read (ids for some of them, category for one heading, nothing for all that is not above in full).`);
+    return { text: list.length ? out.join('\n') : '', held: Object.fromEntries([...full].map(l => [l.id, mark(l)])), full: full.size, left };
   }
-  function promptText(tab, cwdOverride) {
-    const list = cwdOverride ? data.lessons.filter(l => appliesTo(l, cwdOverride)) : forSession(tab);
-    if (!list.length) return '';
-    return groupedText(list, false, PROMPT_CAP);
-  }
-  function readText(tab) {
-    const list = forSession(tab);
+  const promptText = (tab) => compose(tab).text;
+
+  // lessons_read. had: what this conversation holds already, by lesson id (src/lesson-memory.js): { prompt: in full in its
+  // instructions, read: read with this tool }. By default only the rest is given. Returns { text, given: [lessons] }.
+  function read(tab, { all = false, category = '', ids = [] } = {}, had = null) {
+    const list = forSession(tab), inPrompt = (l) => !!had && had.prompt[l.id] === mark(l), wasRead = (l) => !!had && had.read[l.id] === mark(l);
+    const wanted = (Array.isArray(ids) ? ids : [ids]).map(x => String(x).replace(/[[\]\s]/g, '').toLowerCase()).filter(Boolean);
+    let given, note = '';
+    if (wanted.length) {
+      given = list.filter(l => wanted.includes(l.id.toLowerCase()));
+      const no = wanted.filter(x => !given.some(l => l.id.toLowerCase() === x));
+      note = no.length ? `No approved lesson for you has the id ${no.join(', ')} (retired, merged into another one, or for another project).` : '';
+    } else {
+      const cat = String(category || '').trim() ? pickCategory(category) : null, some = cat ? list.filter(l => catOf(l) === cat) : list;
+      given = all ? some : some.filter(l => !inPrompt(l) && (cat || !wasRead(l)));
+      const p = some.filter(l => !given.includes(l) && inPrompt(l)).length, r = some.length - given.length - p;
+      note = [p ? `${p} more stand in full in your instructions` : '', r ? `${r} more you have read with this tool in this conversation` : ''].filter(Boolean).join(', and ');
+      if (note) note = `Not repeated here: ${note}. They apply as well${cat ? '' : `; all: true gives every lesson`}.`;
+    }
     const pending = data.lessons.filter(l => l.status === 'proposed').length;
     const head = tab.role === 'lead'
-      ? `Approved Playbook lessons (${list.length}, all projects). Apply them yourself; Claude HQ puts the ones for a worker's folder in that worker's system prompt.`
-      : `Approved Playbook lessons that apply to you (${list.length}). Follow them.`;
-    let s = head + '\n' + (groupedText(list, true) || '(none yet)');
+      ? `Approved Playbook lessons, all projects: ${list.length}${given.length === list.length ? '' : `, ${given.length} of them below`}. Apply them yourself; Claude HQ puts the ones for a worker's folder in that worker's system prompt.`
+      : `Approved Playbook lessons that apply to you: ${list.length}${given.length === list.length ? '' : `, ${given.length} of them below`}. Follow them.`;
+    let s = [head, note, groupedText(given) || (list.length ? 'Nothing new.' : '(none yet)')].filter(Boolean).join('\n');
     s += tab.role === 'lead'
       ? `\n\nProposed and waiting for a decision: ${pending} (they do not apply until approved). List them with lessons_pending and decide with lessons_decide.`
       : `\n\nProposed and waiting for approval: ${pending} (they do not apply until the Team Lead or the manager approves them).`;
     if (tab.role === 'lead') s += `\n\n${MERGE_RULE}`;
-    return s;
+    return { text: s, given };
   }
+  const readText = (tab, a) => read(tab, a).text;
 
   function promote(id, file) {
     writable();
@@ -418,9 +420,8 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   }
 
   if (loaded.status === 'damaged' && !locked) { try { save(); } catch {} } // a fresh file at once, so the bad one is set aside only once
-  if (marked || purged || cleared || uncategorized.length) { try { save(); } catch {} }
+  if (purged || cleared || uncategorized.length) { try { save(); } catch {} }
   if (uncategorized.length) log('lessons: guessed a category for', uncategorized.length, 'lessons (copy kept in lessons.before-categories.json)');
-  if (marked) log('lessons: marked', marked, 'all-sessions lessons approved by the Team Lead for the manager to check');
   if (purged) log('lessons: deleted', purged, 'rejected, retired or merged lessons (copy kept in lessons.before-purge.json)');
 
   function snapshot() { return data.lessons; }
@@ -430,12 +431,12 @@ function createLessons(dataDir, log = () => {}, { isWide = () => false } = {}) {
   function compactDue() { return data.approvedSinceCompact >= COMPACT_EVERY; }
   function compactSent() { if (locked) return; data.approvedSinceCompact = 0; data.compactAskedAt = Date.now(); save(); }
   function approvedCount() { return data.lessons.filter(l => l.status === 'approved').length; }
-  return { propose, update, relabel, setStatus, checked, checkedAll, decide, pendingText, promptText, readText, promote, snapshot, pendingCount, scopeLabel,
+  return { propose, update, relabel, setStatus, decide, pendingText, compose, promptText, read, readText, promote, snapshot, pendingCount, scopeLabel,
     sinceCompact, compactDue, compactSent, approvedCount, file: FILE, md: MD };
 }
 
 // How the Team Lead merges lessons (lessons_read, the compaction request, its system prompt). Self-contained, so a lead
 // resumed from an older conversation (whose prompt said to flag merges) still gets the current rule.
-const MERGE_RULE = 'Merging lessons: you compact the Playbook yourself (Claude HQ asks you after every ' + COMPACT_EVERY + ' approvals, or the manager asks). Group lessons that overlap AND have the same scope and folder (never mix scopes or folders in one merge). For each group, propose ONE merged lesson with propose_lesson (same scope and folder, replaces = the ids of the group), then approve it yourself with lessons_decide; approving deletes the lessons it replaces. A merge must keep every instruction from the lessons it replaces: shorter wording is fine, dropping a rule is not. Leave lessons that do not overlap alone.';
+const MERGE_RULE = 'Merging lessons: you compact the Playbook yourself (Claude HQ asks you after every ' + COMPACT_EVERY + ' approvals, or the manager asks). Read them all with lessons_read (all: true). Group lessons that overlap AND have the same scope and folder (never mix scopes or folders in one merge). For each group, propose ONE merged lesson with propose_lesson (same scope and folder, replaces = the ids of the group), then approve it yourself with lessons_decide; approving deletes the lessons it replaces. A merge must keep every instruction from the lessons it replaces: shorter wording is fine, dropping a rule is not. Leave lessons that do not overlap alone.';
 
-module.exports = { createLessons, COMPACT_EVERY, MERGE_RULE, CATEGORIES, categoryOf, guessCategory };
+module.exports = { createLessons, mark, TEXT_MAX, PROMPT_CAP, FULL_FIRST, COMPACT_EVERY, MERGE_RULE, CATEGORIES, categoryOf, guessCategory };

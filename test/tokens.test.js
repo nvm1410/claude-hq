@@ -46,7 +46,7 @@ test('the brief is the task only; the worker system prompt has the lessons, rule
   assert.match(sys, /Keep tool output small/);
   assert.match(sys, /Keys section/);
   assert.match(sys, /as of when this conversation began/);
-  assert.match(sys, /call hq lessons_read at the start of each new task/);
+  assert.match(sys, /call hq lessons_read at the start of each later task/);
   assert.doesNotMatch(sys, /no need to call lessons_read/);
   const lead = prompts.system({ role: 'lead', name: 'Team Lead', cwd: os.tmpdir() }, { roots: [os.tmpdir()] }, '');
   assert.match(lead, /Sonnet at medium effort/);

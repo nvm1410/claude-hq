@@ -14,7 +14,8 @@ const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const worktree = require('./worktree');
 const { createNotes } = require('./notes');
-const { createLessons, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
+const { createLessons, mark: lessonMark, TEXT_MAX: LESSON_MAX, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
+const lessonMemory = require('./lesson-memory');
 const { createRunning } = require('./running');
 const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
@@ -23,10 +24,13 @@ const stepGate = require('./step-gate');
 const { createPhoneActions } = require('./phone-actions');
 const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
-const { endTrees } = require('./tree-end');
+const { endTrees, closeTerminal } = require('./tree-end');
 const idleNote = require('./idle-note');
-const { createTodos, closedNote, reopenedNote, unskippedNote } = require('./todos');
+const { createTodos, closedNote, reopenedNote, unskippedNote, isLater } = require('./todos');
+const closeWhenDone = require('./close-when-done');
+const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
+const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
 const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
@@ -72,7 +76,8 @@ if (!GOT_LOCK) { app.exit(0); process.exit(0); }
 if (process.argv.includes('--quit')) { app.exit(0); process.exit(0); }
 fs.mkdirSync(SESS_DIR, { recursive: true });
 const LOG = path.join(DATA, 'hq.log');
-function log(...a) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1_000_000) fs.renameSync(LOG, LOG + '.old'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + a.join(' ') + '\n'); } catch {} }
+const { createLog, worthLogging } = require('./log');
+const log = createLog(LOG);
 // What a Claude Code shell sets for the commands it runs (checked in Claude Code 2.1.x). An HQ started from one (e.g.
 // relaunched by an install script) would pass it all on to every tab and keys_run command.
 // - CLAUDE_SESSION_ENV: the markers that say "running inside Claude Code" and the parent session's ids, socket and
@@ -101,10 +106,7 @@ const TAB_ENV_DROP = ['NO_COLOR', ...(FROM_CLAUDE_SHELL ? CLAUDE_SHELL_ENV : [])
   if (gone.length || kept.length) log('started from a Claude Code shell?', FROM_CLAUDE_SHELL ? 'yes' : 'no', '- removed:', gone.join(' ') || 'none', '- not passed to tabs:', kept.join(' ') || 'none');
 }
 const notes = createNotes(DATA, log);
-// a project lesson for a folder of projects counts like an all-sessions one for the "check" badge (src/wide-folder.js)
-let stateLoaded = false;
-const lessonRoots = () => (stateLoaded ? state.roots : [defaultRoot()]);
-const lessons = createLessons(DATA, log, { isWide: (f) => wideFolder(f, lessonRoots(), os.homedir()) });
+const lessons = createLessons(DATA, log);
 // the Running register; the bundled seed is imported only on the very first start (no running.json yet)
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
 // the manager's to-do list, kept by the Team Lead (the To do drawer)
@@ -173,7 +175,6 @@ function checkState(st) {
   return st;
 }
 let state = loadState();
-stateLoaded = true;
 // The secret behind every tab's token (src/hq-auth.js): new at every start and only in memory, so a token read from
 // a session's files stops working when HQ restarts. The session files are rewritten at every start anyway.
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -217,7 +218,7 @@ function publicState() {
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
     closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
-    tabs: state.tabs.map(t => ({ ...t, live: R(t.id).live, ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
+    tabs: state.tabs.map(({ lessonsHad, ...t }) => ({ ...t, live: R(t.id).live, ...(keys.running(t.id).length ? { keysRunning: keys.running(t.id).length } : {}), ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
@@ -243,7 +244,7 @@ function phoneSnapshot() {
   const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
-    live: R(t.id).live, app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
+    live: liveNow(t), app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
     const c = card(x.card || {});
@@ -469,10 +470,11 @@ function updateContext(tab, force) {
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
 // the last few closed workers, so the lead can see which model did which task
-function recentlyClosed() {
-  const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, 5);
+function recentlyClosed(all = false) {
+  const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, all ? 100 : 5);
   if (!list.length) return '';
-  return '\n\nRecently closed workers:\n' + list.map(c => `- ${c.tab.name} (${path.basename(c.tab.cwd)}): ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}${c.summary ? ' — ' + c.summary.slice(0, 120) : ''}`).join('\n');
+  const n = state.closedWorkers.length - list.length;
+  return `\n\n${all ? 'Closed' : 'Recently closed'} workers (not running; read_session can read them, nothing can be sent to them):\n` + list.map(c => closedLine(c, `, ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}`)).join('\n') + (n ? `\n…and ${n} older ones: closed: true lists them all.` : '');
 }
 // a worktree's main repo, for its lessons (worktree.js): looked up in the background, once per folder; spawn_session
 // waits for it, other starts use it as soon as it is known
@@ -518,7 +520,7 @@ function writeSessionFiles(tab) {
   // this tab's own token: the server accepts it only on this tab's own URL (src/hq-auth.js)
   const token = tabToken(SECRET, tab.id);
   const auth = { Authorization: `Bearer ${token}` };
-  const mcp = { mcpServers: { hq: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${tab.id}`, headers: auth } } };
+  const mcp = { mcpServers: { hq: serverEntry({ port, tabId: tab.id, headers: auth }) } };
   const hook = (ev) => [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${tab.id}`, headers: auth, timeout: 5 }] }];
   const settings = {
     ...advisorSetting(tab), // advisor on / off for this tab (0.11.0)
@@ -568,7 +570,9 @@ function startPty(tab, cols, rows) {
   const spPath = path.join(SESS_DIR, tab.id, 'system-prompt.md');
   // a git worktree gets its main repo's project lessons too (system prompt, lessons_read); worked out once per tab
   if (tab.role !== 'lead' && tab.lessonCwd === undefined) { const k = worktree.known(tab.cwd); if (k !== undefined) { tab.lessonCwd = k; save(); } else resolveLessonFolder(tab); }
-  fs.writeFileSync(spPath, prompts.system(tab, state, lessons.promptText(tab)));
+  const book = lessons.compose(tab);
+  if (!hasTranscript) { lessonMemory.begins(tab, book.held); save(); }
+  fs.writeFileSync(spPath, prompts.system(tab, state, book.text));
   args.push('--append-system-prompt-file', spPath);
   args.push('--allowedTools', 'mcp__hq__*');
   args.push('--mcp-config', mcpPath); // variadic: keep last before `--`
@@ -678,7 +682,7 @@ const ending = new Map(); // tabId -> resolves once its Claude is gone
 const treesEnding = new Set(); // what a quit waits for
 function killPty(...tabIds) {
   const list = [];
-  for (const id of tabIds) { const r = rt.get(id); if (r && r.proc) { const p = r.proc; r.proc = null; list.push({ id, pid: () => p.pid, kill: () => p.kill() }); } }
+  for (const id of tabIds) { const r = rt.get(id); if (r && r.proc) { const p = r.proc; r.proc = null; list.push({ id, pid: () => p.pid, kill: () => closeTerminal(p) }); } }
   if (!list.length) return Promise.resolve();
   const { dead, all } = endTrees(list, { log });
   for (const { id } of list) { const d = dead.then(() => { if (ending.get(id) === d) ending.delete(id); }); ending.set(id, d); }
@@ -777,6 +781,28 @@ async function idleInFact(r) {
   const snap = r.screen.snap();
   return inputText(snap) !== null && !working(snap);
 }
+// close_session with when_done (src/close-when-done.js); true when it closed the tab
+async function closeIfDone(t, r) {
+  if (r.live !== 'waiting' || !r.screen) return false;
+  await r.screen.settle();
+  if (rt.get(t.id) !== r || !r.screen || !state.tabs.includes(t)) return false;
+  const what = closeWhenDone.look(t, r, { card: state.board[t.id], prompt: prompting.has(t.id) || devPrompts.has(t.id), pending: pending(r).length, empty: atEmptyPrompt(r.screen.snap()),
+    typing: (typeLock.isWorker(t) && !typeLock.locked(t)) || typeLock.holds(t.id), front: state.activeTabId === t.id, keysRunning: keys.running(t.id).length });
+  if (!what) return false;
+  if (what !== 'close') { log('close when done:', t.name, '- still an old card'); save(); toItsLead(t, what.tell); return false; }
+  const m = t.closeWhenDone;
+  updateContext(t, true);
+  closeWorker(t, 'Team Lead', m.summary, { keepCard: m.keepCard });
+  log('close when done:', t.name);
+  return true;
+}
+// at HQ's start, once the kept messages are loaded: the note goes behind them and is typed in when the Team Lead runs
+function dropCloseRequests() {
+  const note = closeWhenDone.dropAll(state.tabs), l = leadTab();
+  if (!note || !l) return;
+  log('close when done: requests dropped at the restart');
+  R(l.id).queue.push(cleanCtl(note)); queueChanged(l);
+}
 let quietBusy = false;
 setInterval(async () => {
   if (quietBusy) return;
@@ -792,6 +818,7 @@ setInterval(async () => {
       const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
       if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
+      if (t.closeWhenDone && await closeIfDone(t, r)) break; // the list of tabs changed: go on in 2 s
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
       if (!quiet && !r.leftToManager) continue;
@@ -858,6 +885,10 @@ function tellTicks() {
   if (tabs.length) save();
   tellLead(note);
 }
+// the manager postpones an item to a day, or ('') brings it back now
+ipcMain.handle('todo:later', (_e, id, day) => {
+  try { const x = todos.update(String(id), { showOn: String(day || '') }); log('todo:', x.id, x.showOn ? 'postponed to ' + x.showOn : 'shown again now', 'by the manager'); push(); return { ok: true }; } catch (e) { log('todo:', e.message); return { error: e.message }; }
+});
 ipcMain.handle('todo:do', (_e, what, id, on, text) => (['tick', 'remove', 'skip'].includes(what) ? todoDo(what, String(id), !!on, String(text || '')) : { error: 'unknown' }));
 
 // Sessions waiting at a prompt only the manager can answer (src/prompt-watch.js): looked at every 2 s, shown in the
@@ -896,8 +927,10 @@ async function lookForPrompts() {
 setInterval(() => { lookForPrompts().catch((e) => log('prompt:', e.message)); }, 2000).unref();
 
 // ---------------------------------------------------------------- auto-resume after a restart HQ started (src/restart-note.js)
+// a session at rest whose keys_run command still runs (its call was cut off or moved to the background) is at work
+const liveNow = (t) => (R(t.id).live === 'waiting' && keys.running(t.id).length ? 'working' : R(t.id).live);
 function busyNow() {
-  return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+  return restartNote.busyNames(state.tabs.map(t => ({ name: t.name, role: t.role, live: liveNow(t), boardStatus: (state.board[t.id] || {}).status })));
 }
 // after announce_restart: keep the marker's busy list current until HQ stops (an install script kills HQ ~30 s later)
 let pendingRestart = null;
@@ -1006,7 +1039,7 @@ function capClosed(list) {
 }
 function closeWorker(tab, by, summary, { keepCard = false } = {}) {
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
-  const entry = { tab: { ...tab, initialTask: null, held: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  const entry = { tab: { ...tab, initialTask: null, held: undefined, closeWhenDone: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
   if (!keepCard) { entry.cleared = true; entry.clearedAt = entry.closedAt; }
   state.closedWorkers = capClosed([entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)]);
   closeTab(tab.id, 'lead');
@@ -1045,13 +1078,11 @@ function reopenWorker(id) {
   return tab;
 }
 // close_session takes an id or a name; a partial name only when it matches exactly one session
-function findSessionStrict(ref) {
-  const r = String(ref || '').trim().toLowerCase(); if (!r) return null;
-  const exact = state.tabs.find(t => t.id === r) || state.tabs.find(t => t.name.toLowerCase() === r);
-  if (exact) return exact;
-  const some = state.tabs.filter(t => t.id.startsWith(r) || t.name.toLowerCase().includes(r));
-  if (some.length > 1) throw new Error(`"${ref}" matches ${some.length} sessions (${some.map(t => `${t.name} [id ${t.id}]`).join(', ')}). Use the exact name or id.`);
-  return some[0] || null;
+const findSessionStrict = (ref) => findOpen(state.tabs, ref);
+// what to say when no open session matches: a closed one is not written to
+function noSession(ref) {
+  let c = null; try { c = findClosed(state.closedWorkers || [], ref); } catch { c = true; }
+  return new Error(c ? `"${ref}" is a closed session: read_session can read it, but nothing can be sent to it. Only the manager can reopen it (folder tree, right-click its folder).` : `No session matches "${ref}". See list_sessions.`);
 }
 
 function ensureLead() {
@@ -1195,13 +1226,13 @@ const T = {
     }, required: ['reason'] },
   },
   list_sessions: {
-    description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'List every Claude session (tab) in Claude HQ: name, folder, live state, and its board headline; then the workers closed last.',
+    inputSchema: { type: 'object', properties: { closed: { type: 'boolean', description: 'true: every closed worker HQ still knows (up to 100), not only the last 5. Default false.' } } },
   },
   read_session: {
-    description: 'Read another session\'s recent conversation (requests and replies, tool use summarised, long messages clipped) plus its board card. Use it to pick up context or check on another session\'s work.',
+    description: 'Read another session\'s recent conversation (requests and replies, tool use summarised, long messages clipped) plus its board card. Use it to pick up context or check on another session\'s work. Also reads a closed worker HQ still knows (marked CLOSED in the answer); that never reopens it.',
     inputSchema: { type: 'object', properties: {
-      session: { type: 'string', description: 'Session name or id from list_sessions.' },
+      session: { type: 'string', description: 'Session name or id from list_sessions, open or closed.' },
       last_messages: { type: 'number', description: 'How many recent messages (default 10, max 200).' },
       include_brief: { type: 'boolean', description: 'Also return the Team Lead\'s brief (its first message). Default false.' },
     }, required: ['session'] },
@@ -1215,8 +1246,12 @@ const T = {
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Note title (case-insensitive; part of the title works too).' } }, required: ['name'] },
   },
   lessons_read: {
-    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). Your system prompt has the ones approved when this conversation began; call this at the start of each new task to see lessons approved since.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'Read the Playbook: approved lessons that apply to you (your project folder, or all sessions). It gives in full what you do not have in full yet: the lessons your system prompt lists by title only, and the ones approved or changed since this conversation began. Call it at the start of each later task, and with ids or category before you do what a title is about.',
+    inputSchema: { type: 'object', properties: {
+      ids: { type: 'array', items: { type: 'string' }, description: 'Only these lessons, by the ids beside their titles.' },
+      category: { type: 'string', enum: CATEGORIES, description: 'Only this heading, e.g. "Testing" before you test something.' },
+      all: { type: 'boolean', description: 'true: every lesson that applies to you, also those you already have in full (long). Default false.' },
+    } },
   },
   running_list: {
     description: 'List the Running register: everything that keeps running on its own outside a chat (cloud routines / scheduled agents, scheduled functions, cron jobs, Windows scheduled tasks, VPS machines, bots, services, funded wallets), one line per piece with its status. Pass id (or detail: true) for where it runs, schedule, cost, how to check and stop it. Check it before setting up or changing such a piece.',
@@ -1258,7 +1293,7 @@ const T = {
     inputSchema: { type: 'object', properties: {} },
   },
   keys_run: {
-    description: 'Run a shell command with chosen keys from the Keys section as environment variables, never seeing their values. Claude HQ runs it (not your shell) in your folder or a cwd inside it, stdin closed, and returns the exit code and output with every injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Use %NAME% in cmd (default), $env:NAME in powershell, $NAME in bash (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other folders. Every use is logged for the manager; output that had to be hidden is flagged.',
+    description: 'Run a shell command with chosen keys from the Keys section as environment variables, never seeing their values. Claude HQ runs it (not your shell) in your folder or a cwd inside it, stdin closed, and returns the exit code and output with every injected value (also URL-encoded, base64, hex, JSON-escaped or wrapped over a line) replaced by [KEY:NAME]. Use %NAME% in cmd (default), $env:NAME in powershell, $NAME in bash (Git Bash); best is a program that reads the variable itself (node: process.env.NAME). A command that only prints a key (echo, printenv, set, env) is refused, and so is a key limited to other folders. Every use is logged for the manager; output that had to be hidden is flagged. A long command: give timeout_seconds; after about 2 minutes Claude Code may move the call to the background and tell you when it ends. If a call is cut off, the command goes on: read its result with keys_result, don\'t send it again (the same command never runs twice at a time).',
     inputSchema: { type: 'object', properties: {
       command: { type: 'string', description: 'The command line, e.g. "node scripts/check.mjs".' },
       keys: { type: 'array', items: { type: 'string' }, description: 'Key names, e.g. ["BASE_RPC_URL"].' },
@@ -1267,11 +1302,18 @@ const T = {
       timeout_seconds: { type: 'number', description: 'Default 120, max 600.' },
     }, required: ['command', 'keys'] },
   },
+  keys_result: {
+    description: 'The result of a command started with keys_run whose call was cut off, or that is still running: hidden values stay hidden. Without id: the commands running now and the last ones, with their ids. Never send a keys_run command a second time because its call failed or timed out: look here first.',
+    inputSchema: { type: 'object', properties: {
+      id: { type: 'string', description: 'The id from keys_run\'s answer or from the list, e.g. "R1a2b3c".' },
+      wait_seconds: { type: 'number', description: 'If it still runs, wait up to this long for it to end (max 300). Default 0.' },
+    } },
+  },
   propose_lesson: {
-    description: 'Propose a Playbook lesson: what the team should do differently next time, learned from a mistake or a gap. It does nothing until the Team Lead or the manager approves it.',
+    description: 'Propose a Playbook lesson: what the team should do differently next time, learned from a mistake or a gap. It does nothing until the Team Lead or the manager approves it. The lesson may have 600 characters at most.',
     inputSchema: { type: 'object', properties: {
       title: { type: 'string', description: 'Max ~8 words, for the manager\'s Playbook list (e.g. "Clean git status after every commit"); sessions read the full lesson.' },
-      lesson: { type: 'string', description: 'One short sentence, an instruction for next time (e.g. "Run the tests before reporting done").' },
+      lesson: { type: 'string', description: `One short sentence, an instruction for next time (e.g. "Run the tests before reporting done"). At most ${LESSON_MAX} characters; a longer one is refused.` },
       scope: { type: 'string', enum: ['all', 'project'], description: '"all": every session should follow it; "project": only one project folder.' },
       folder: { type: 'string', description: 'For "project": the folder (default: yours).' },
       why: { type: 'string', description: 'One sentence: what happened that taught this.' },
@@ -1290,6 +1332,7 @@ const LEAD_T = {
       project: { type: 'string', description: 'Optional: the project it belongs to, e.g. "signal-desk".' },
       session: TODO_SESSION,
       optional: TODO_OPTIONAL,
+      show_on: { type: 'string', description: 'Optional: the day the manager should see it (year-month-day, their local date), when it makes no sense before. Until then it is folded away under Later and not counted; it comes back by itself.' },
     }, required: ['text'] },
   },
   todo_update: {
@@ -1297,6 +1340,7 @@ const LEAD_T = {
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Id from todo_list.' },
       text: { type: 'string' }, project: { type: 'string' }, session: TODO_SESSION, optional: TODO_OPTIONAL,
+      show_on: { type: 'string', description: 'Postpone it to this day (year-month-day); empty text shows it now. The manager can postpone items too: don\'t undo that without a reason.' },
     }, required: ['id'] },
   },
   todo_list: {
@@ -1338,6 +1382,7 @@ const LEAD_T = {
       summary: { type: 'string', description: 'One line: what it delivered. Kept with the closed session and shown on its card if you keep it.' },
       keep_card: { type: 'boolean', description: 'Keep its card on the board under Closed instead of clearing it. Default false. Rarely needed.' },
       force: { type: 'boolean', description: 'Close even while it is working or at a permission prompt (stops that work). Only when the manager asked for it.' },
+      when_done: { type: 'boolean', description: 'true: if it is still busy, close it by itself once it has finished: card on done, idle, nothing of its own running, no question or request for the manager open. false: take such a request back.' },
     }, required: ['session', 'summary'] },
   },
   clear_card: {
@@ -1360,7 +1405,7 @@ const LEAD_T = {
     }, required: ['id', 'decision'] },
   },
   lessons_update: {
-    description: 'Change an approved Playbook lesson\'s category and/or scope (all sessions <-> one project folder). Its id, text, title, why and who approved it stay; the change is recorded on the lesson with "Team Lead" as who made it, and shown in the manager\'s Playbook. Widening a lesson (to all sessions, or to a folder of projects) puts the "check" badge on it for the manager. Use it to fix a guessed category or a lesson filed under the wrong scope; it never edits the text (propose a merge for that) and cannot retire a lesson (only the manager can).',
+    description: 'Change an approved Playbook lesson\'s category and/or scope (all sessions <-> one project folder). Its id, text, title, why and who approved it stay; the change is recorded on the lesson with "Team Lead" as who made it, and shown in the manager\'s Playbook. Use it to fix a guessed category or a lesson filed under the wrong scope; it never edits the text (propose a merge for that) and cannot retire a lesson (only the manager can).',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string', description: 'Lesson id from lessons_read.' },
       category: { type: 'string', enum: CATEGORIES, description: 'The new category.' },
@@ -1443,7 +1488,8 @@ function askRenderer(channel, payload, ms = 5000) {
 }
 ipcMain.on('renderer:answer', (_e, id, r) => { const f = rendererAsks.get(id); if (f) f(r); });
 
-async function callTool(tab, name, a = {}) {
+// call.onSent(fn): fn runs once the answer has gone out (not when the session's call was cut off meanwhile)
+async function callTool(tab, name, a = {}, call = null) {
   const lead = tab.role === 'lead';
   switch (name) {
     case 'board_update':
@@ -1464,15 +1510,21 @@ async function callTool(tab, name, a = {}) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(R(t.id).live)} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
-      }).join('\n') + recentlyClosed() || 'No sessions.';
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
+      }).join('\n') + recentlyClosed(a.closed === true) || 'No sessions.';
     case 'read_session': {
-      const t = findSessionStrict(a.session);
-      if (!t) throw new Error('No session matches "' + a.session + '". Use list_sessions.');
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
+      const found = findToRead(state.tabs, state.closedWorkers || [], a.session);
+      if (!found) throw new Error('No session matches "' + a.session + '", open or closed. Use list_sessions (closed: true lists every closed one).');
+      if (found.closed) {
+        const x = found.closed, k = x.card || {}, conv = transcripts.read(x.tab.sessionId, x.tab.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
+        return `CLOSED session ${x.tab.name} (folder ${x.tab.cwd}), closed ${new Date(x.closedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC by ${x.closedBy === 'manager' ? 'the manager' : 'the ' + (x.closedBy || 'Team Lead')}. It is not running and nothing can be sent to it; reading does not reopen it.\n` +
+          `${x.summary ? 'Closed with: ' + x.summary + '\n' : ''}Its last card: ${k.status || '-'} — ${k.headline || ''}\n${k.summary ? 'Summary: ' + k.summary + '\n' : ''}--- last ${n} messages ---\n${conv}`;
+      }
+      const t = found.tab;
       const c = state.board[t.id] || {};
       const conv = transcripts.read(t.sessionId, t.transcriptPath, n, { clip: 1500, brief: a.include_brief === true });
-      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(R(t.id).live)}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + skippedMark(t, c) + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
+      return `Session ${t.name} (folder ${t.cwd}), live: ${liveLabel(liveNow(t))}\nBoard: ${c.status || '-'} — ${c.headline || ''}\n${c.summary ? 'Summary: ' + c.summary + '\n' : ''}${c.needs ? 'Needs: ' + c.needs + skippedMark(t, c) + '\n' : ''}${waitingLine(t)}\n--- last ${n} messages ---\n${conv}`;
     }
     case 'notes_list':
       return notes.listText();
@@ -1481,8 +1533,11 @@ async function callTool(tab, name, a = {}) {
       if (!n) throw new Error('No note matches "' + a.name + '". Notes: \n' + notes.listText());
       return `Note "${n.title}"${n.archived ? ' (archived)' : ''}:\n\n${n.text.replace(/\s*\[→ ([^\]]*)\]\(hq:tab\/[0-9a-f]+\/\d+\)/g, ' (sent to $1)') || '(empty)'}`;
     }
-    case 'lessons_read':
-      return lessons.readText(tab);
+    case 'lessons_read': {
+      const agent = !!R(tab.id).lessonsAgent, got = lessons.read(tab, a, agent ? null : lessonMemory.had(tab));
+      if (!agent && call) call.onSent(() => { lessonMemory.wasRead(tab, got.given, lessonMark); save(); });
+      return got.text;
+    }
     case 'propose_lesson': {
       const title = String(a.title || '').replace(/\s+/g, ' ').trim();
       if (!title) throw new Error('Give a short title (at most about 8 words) for the manager\'s Playbook list, e.g. "Clean git status after every commit".');
@@ -1505,10 +1560,11 @@ async function callTool(tab, name, a = {}) {
     case 'keys_list':
       return keys.listText(tab);
     case 'keys_run': {
-      const out = await keys.run(tab, a);
-      push(); // last used / usage log in the Keys section
-      return out;
+      push();
+      try { return await keys.run(tab, a, call); } finally { push(); } // last used / usage log in the Keys section
     }
+    case 'keys_result':
+      return keys.result(tab, a, call);
     case 'running_list':
       return running.listText(a);
     case 'running_upsert': {
@@ -1533,10 +1589,11 @@ async function callTool(tab, name, a = {}) {
         if (!t && String(a.session).trim()) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
         session = t ? { id: t.id, name: t.name } : null;
       }
-      const x = name === 'todo_add' ? todos.add({ text: a.text, project: a.project, session, optional: a.optional }, tab.name) : todos.update(a.id, { text: a.text, project: a.project, session, optional: a.optional });
+      const p = { text: a.text, project: a.project, session, optional: a.optional, showOn: a.show_on };
+      const x = name === 'todo_add' ? todos.add(p, tab.name) : todos.update(a.id, p);
       log('todo:', x.id, name === 'todo_add' ? 'added' : 'changed', 'by the Team Lead');
       push();
-      return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}`;
+      return `${name === 'todo_add' ? 'Added' : 'Changed'} [${x.id}] ${x.text}${isLater(x) ? ` (shown again on ${x.showOn})` : ''}`;
     }
     case 'todo_finish': {
       if (!lead) break;
@@ -1560,11 +1617,19 @@ async function callTool(tab, name, a = {}) {
       if (!t) throw new Error('No open session matches "' + a.session + '". See list_sessions.');
       if (t.role === 'lead' || t.id === tab.id) throw new Error('The Team Lead cannot be closed with close_session.');
       if (t.role === 'assistant') throw new Error(`"${t.name}" is the manager's Assistant: it works for the manager directly, so only the manager closes it.`);
+      if (a.when_done === false) { const had = closeWhenDone.cancel(t); if (had) changed(); return had ? `"${t.name}" stays open: the request to close it when done is taken back.` : `"${t.name}" was not going to be closed by itself. Nothing changed.`; }
       const summary = String(a.summary || '').trim();
       if (!summary) throw new Error('Give a one-line summary of what it delivered.');
       const live = R(t.id).live;
-      if (!a.force && ['working', 'starting', 'needs_approval'].includes(live)) throw new Error(`"${t.name}" is ${liveLabel(live)}, so it was not closed. Wait until it finishes, or pass force: true only if the manager asked for it.`);
       const keepCard = a.keep_card === true;
+      const busy = ['working', 'starting', 'needs_approval'].includes(live), card = state.board[t.id] || {}, keysOn = keys.running(t.id).length;
+      if (!a.force && a.when_done === true && !(live === 'paused' || live === 'exited')) {
+        closeWhenDone.ask(t, { summary, keepCard, busy: busy || !!keysOn || card.status !== 'done' });
+        changed();
+        log('close when done: asked for', t.name);
+        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager. You need not look again; when_done: false takes this back.`;
+      }
+      if (!a.force && (busy || keysOn)) throw new Error(`"${t.name}" is ${busy ? liveLabel(live) : 'still running a keys_run command'}, so it was not closed. Pass when_done: true to have it closed by itself once it has finished, or force: true only if the manager asked for it.`);
       updateContext(t, true);
       closeWorker(t, 'Team Lead', summary, { keepCard });
       return `It ran on ${runTag(t)} (context ${ctxLabel(t.ctx)}). ` + (keepCard
@@ -1630,7 +1695,7 @@ async function callTool(tab, name, a = {}) {
       const r = lessons.relabel(a.id, { category: a.category, scope: a.scope, folder: folder || (a.scope ? null : a.folder) }, 'Team Lead');
       changed();
       if (!r.change) return `Lesson ${r.lesson.id} already has that (${r.lesson.category}; ${lessons.scopeLabel(r.lesson)}). Nothing changed.`;
-      return `Changed lesson ${r.lesson.id}: ${r.change}. Recorded as changed by Team Lead; the manager sees it in the Playbook.${r.lesson.check ? ' It now reaches more sessions, so it has the "check" badge for the manager.' : ''}`;
+      return `Changed lesson ${r.lesson.id}: ${r.change}. Recorded as changed by Team Lead; the manager sees it in the Playbook.`;
     }
     case 'list_projects':
       if (!lead) break;
@@ -1648,7 +1713,7 @@ async function callTool(tab, name, a = {}) {
     case 'send_to_session': {
       if (!lead) break;
       const t = findSessionStrict(a.session);
-      if (!t) throw new Error('No session matches "' + a.session + '". See list_sessions.');
+      if (!t) throw noSession(a.session);
       if (t.id === tab.id) throw new Error('That is you.');
       const tr = R(t.id);
       const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
@@ -1665,7 +1730,7 @@ async function callTool(tab, name, a = {}) {
   throw new Error('Unknown tool: ' + name);
 }
 
-async function handleRpc(tab, msg) {
+async function handleRpc(tab, msg, call) {
   const { id, method, params } = msg;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   log('mcp', tab.name, method, method === 'tools/call' ? params.name : '');
@@ -1687,7 +1752,7 @@ async function handleRpc(tab, msg) {
       }
       case 'tools/call': {
         try {
-          const text = await callTool(tab, params.name, params.arguments || {});
+          const text = await callTool(tab, params.name, params.arguments || {}, call);
           return ok({ content: [{ type: 'text', text }] });
         } catch (e) {
           return ok({ content: [{ type: 'text', text: 'Error: ' + e.message }], isError: true });
@@ -1711,7 +1776,8 @@ function onHook(tab, ev) {
   if (TRACE) trace(tab, { hook: ev.hook_event_name, agent: ev.agent_id, tool: ev.tool_name, kind: ev.notification_type, prompt: ev.prompt && String(ev.prompt).slice(0, 160) });
   const r = R(tab.id);
   stepGate.hook(r, ev);
-  if (!/^(PreToolUse|SubagentStop)$/.test(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
+  lessonMemory.hook(tab, r, ev);
+  if (worthLogging(ev.hook_event_name)) log('hook', tab.name, ev.hook_event_name, ev.notification_type || ev.tool_name || ev.source || ev.reason || '', ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'SessionEnd' ? String(ev.session_id || '').slice(0, 8) : '');
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
@@ -1800,12 +1866,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
     const body = JSON.parse(await readBody(req) || 'null');
     const headers = { 'Content-Type': 'application/json', 'Mcp-Session-Id': tab.id };
+    const claude = R(tab.id).proc; // the one that asks
+    const call = callOf(res, () => !!claude && (rt.get(tab.id) || {}).proc === claude);
     if (Array.isArray(body)) {
-      const out = (await Promise.all(body.map(x => handleRpc(tab, x)))).filter(Boolean);
+      const out = (await Promise.all(body.map(x => handleRpc(tab, x, call)))).filter(Boolean);
       if (!out.length) { res.writeHead(202, headers); return res.end(); }
       res.writeHead(200, headers); return res.end(JSON.stringify(out));
     }
-    const out = await handleRpc(tab, body);
+    const out = await handleRpc(tab, body, call);
     if (!out) { res.writeHead(202, headers); return res.end(); }
     res.writeHead(200, headers); res.end(JSON.stringify(out));
   } catch (e) {
@@ -2143,16 +2211,6 @@ function notSaved(e) {
   dialog.showMessageBox(win, { type: 'warning', title: 'Claude HQ', message: 'This change was not saved', detail: e.message }).catch(() => {});
 }
 ipcMain.handle('lessons:update', (_e, id, patch) => { try { lessons.update(id, patch || {}); changed(); } catch (e) { notSaved(e); } return true; });
-// the manager's click on a lesson's "check" badge (an all-sessions lesson the Team Lead approved): read, fine as it is
-ipcMain.handle('lessons:checked', (_e, id) => {
-  try { const l = lessons.checked(String(id || '')); if (l) { log('lesson checked by manager', l.id); changed(); } return !!l; }
-  catch (e) { notSaved(e); return true; }
-});
-// "Mark all as read" on the Playbook's check badges
-ipcMain.handle('lessons:checkedAll', () => {
-  try { const n = lessons.checkedAll(); if (n) { log('lessons checked by manager (all)', n); changed(); } return n; }
-  catch (e) { notSaved(e); return 0; }
-});
 // Keep / Reject / Retire. Reject and Retire delete the lesson; keeping a merge whose lessons are gone is refused.
 // the manager's decision, with the Playbook's buttons or on the phone (via)
 function decideLesson(id, status, via = '') {
@@ -2192,7 +2250,7 @@ function compactRequest(auto) {
   const why = auto
     ? `[Claude HQ, automatic] ${COMPACT_EVERY} lessons have been approved since the Playbook was last compacted (${n} approved in all).`
     : `The Playbook has ${n} approved lessons.`;
-  return `${why} Please compact it now: call lessons_read, then follow this rule. ${MERGE_RULE} If nothing overlaps, change nothing. Then tell the manager in one or two plain lines what you merged.`;
+  return `${why} Please compact it now: call lessons_read with all: true, then follow this rule. ${MERGE_RULE} If nothing overlaps, change nothing. Then tell the manager in one or two plain lines what you merged.`;
 }
 function askCompact(auto) {
   ensureLead();
@@ -2355,7 +2413,7 @@ function createTray() {
 // or waiting on something. The question is HQ's own dialog; if the page does not show it within 2.5 s (hung), Windows' own.
 let quitAsk = null;
 function requestQuit(from) {
-  const b = closing.quitBusy(state.tabs.map(t => ({ name: t.name, live: R(t.id).live, boardStatus: (state.board[t.id] || {}).status })));
+  const b = closing.quitBusy(state.tabs.map(t => ({ name: t.name, live: liveNow(t), boardStatus: (state.board[t.id] || {}).status })));
   log('quit asked from the', from + ':', b.active.length, 'working,', b.waiting.length, 'waiting on something');
   if (!b.active.length && !b.waiting.length) return app.quit();
   bringUp();
@@ -2475,12 +2533,13 @@ function devControl() {
         await pause(40);
       }
     }
-    if (c.type === 'click' && wc) {
+    if (c.type === 'click' && wc) { // again: a second press of its own that many ms later (a new command comes seconds later on a busy PC)
       const ev = { x: c.x, y: c.y, button: c.button || 'left', clickCount: 1, modifiers: c.mods || [] };
       wc.sendInputEvent({ ...ev, type: 'mouseMove' }); await pause(30);
       wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30);
       wc.sendInputEvent({ ...ev, type: 'mouseUp' });
       if (c.double) { await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseDown', clickCount: 2 }); wc.sendInputEvent({ ...ev, type: 'mouseUp', clickCount: 2 }); }
+      if (c.again) { await pause(c.again); wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseUp' }); }
     }
     if (c.type === 'move' && wc) wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
     if (c.type === 'new') { const t = newTab({ cwd: c.cwd, name: c.name }); activate(t.id); }
@@ -2514,6 +2573,7 @@ app.whenReady().then(() => {
     ensureLead();
     for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); loadQueue(t); } // context size; worktree lessons; messages not typed before the restart
     pruneQueues();
+    dropCloseRequests();
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();

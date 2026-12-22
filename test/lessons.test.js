@@ -4,7 +4,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createLessons, COMPACT_EVERY } = require('../src/lessons');
+const { createLessons, mark, COMPACT_EVERY, PROMPT_CAP, TEXT_MAX } = require('../src/lessons');
+const memory = require('../src/lesson-memory');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hq-lessons-'));
 const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'lessons.json'), 'utf8'));
@@ -196,7 +197,7 @@ test('system prompts group lessons by category: project first, then all sessions
   ].join('\n'));
   assert.doesNotMatch(p, /WHY-|Other project/);
   const s = system({ role: 'worker' }, { roots: [] }, p);
-  assert.match(s, /Playbook: the approved lessons from past work as of when this conversation began\. Follow them\. A resumed conversation keeps this list as it was when the conversation began, so call hq lessons_read/);
+  assert.match(s, /Playbook: the approved lessons from past work as of when this conversation began\. Follow them\. The list is current for the task you begin with\. .*so call hq lessons_read at the start of each later task/);
   assert.ok(s.endsWith('- All other one.'));
   // lessons_read: the same headings, with ids
   assert.match(L.readText({ role: 'worker', cwd: PROJ_A }), /For project .*:\nGit:\n- \[L[0-9a-f]{6}\] Proj git one\.\nClaude HQ:/);
@@ -215,10 +216,8 @@ test('lessons_update (relabel): category and scope change, id/text/approver kept
   assert.strictEqual(r.lesson.categoryGuessed, false);
   r = L.relabel(l.id, { scope: 'project', folder: PROJ_A }, 'Team Lead');
   assert.match(r.change, /^scope all sessions → only project /);
-  assert.strictEqual(r.lesson.check, false); // narrower: nothing for the manager to look at
   r = L.relabel(l.id, { scope: 'all', category: 'testing' }, 'Team Lead');
   assert.match(r.change, /category Git → Testing; scope only project .* → all sessions/);
-  assert.strictEqual(r.lesson.check, true); // wider again: badge for the manager
   const now = L.snapshot().find(x => x.id === l.id);
   for (const k of ['id', 'text', 'title', 'why', 'source', 'from', 'decidedBy', 'decidedAt', 'createdAt']) assert.deepStrictEqual(now[k], before[k], k);
   assert.deepStrictEqual(now.history.map(h => h.by), ['Team Lead', 'Team Lead', 'Team Lead']);
@@ -292,13 +291,96 @@ test('migration on a copy of the real lessons.json', { skip: !process.env.HQ_REA
     const b = before.lessons.find(x => x.id === l.id);
     assert.strictEqual(l.text, b.text); assert.strictEqual(l.status, b.status); assert.strictEqual(l.scope, b.scope);
   }
-  // every approved lesson that applies to a session is in its prompt, exactly once, under a category heading
+  // every approved lesson that applies to a session is in its prompt, in full or by its title, under a category heading
   const cwd = 'D:\\Code\\claude-hq';
-  const p = L.promptText({ cwd });
+  const c = L.compose({ cwd }), p = c.text;
   const want = now.lessons.filter(l => l.status === 'approved' && (l.scope === 'all' || (l.folder && path.resolve(l.folder).toLowerCase() === cwd.toLowerCase())));
   // (the same text can be both a project and an all-sessions lesson: then it is listed once per scope)
-  for (const l of want) assert.strictEqual(p.split('\n').filter(s => s === '- ' + l.text).length, want.filter(x => x.text === l.text).length, l.id);
-  const heads = p.split('\n').filter(s => !s.startsWith('- '));
+  for (const l of want) {
+    if (c.held[l.id]) assert.strictEqual(p.split('\n').filter(s => s === '- ' + l.text).length, want.filter(x => x.text === l.text && c.held[x.id]).length, l.id);
+    else assert.ok(p.includes(`- [${l.id}] `), l.id);
+  }
+  for (const l of want) if (l.scope !== 'all' || ['Secrets & keys', 'On-chain & money', 'Deploy', 'Git'].includes(l.category)) assert.ok(c.held[l.id], 'in full: ' + l.category + ' ' + l.id);
+  if (process.env.HQ_SHOW) console.log('prompt', p.length, 'in full', c.full, 'by title', c.left);
+  const heads = p.split('\n').filter(s => !s.startsWith('- ')).map(h => h.replace(/ \((?:\d+ more, )?by title only\):$/, ':')).filter(h => !/^\d+ of these \d+ lessons/.test(h));
   for (const h of heads) assert.ok(/^For (project .*|all sessions):$/.test(h) || CATEGORIES.includes(h.slice(0, -1)), h);
   if (process.env.HQ_SHOW) console.log(now.lessons.map(l => `${l.category.padEnd(17)} ${l.status === 'approved' ? '' : '(' + l.status + ') '}${l.scope === 'all' ? 'all' : path.basename(l.folder)} ${l.id} ${l.title || ''}`).join('\n'));
+});
+
+// ---------------------------------------------------------------- what a system prompt holds, and lessons_read (0.23.0)
+// a Playbook as big as a real one: far more on testing than fits
+function big() {
+  const L = createLessons(tmp());
+  const mk = (category, k, len, scope = 'all', folder) => L.propose({ title: `${category} title ${k}`, text: `${category} rule ${k} ${'x'.repeat(len)}.`, scope, folder, category, approved: true }).lesson;
+  for (let k = 0; k < 75; k++) mk('Testing', k, 350);
+  for (let k = 0; k < 7; k++) { mk('Git', k, 380); mk('Windows & shell', k, 420); }
+  for (let k = 0; k < 24; k++) mk('On-chain & money', k, 320);
+  for (let k = 0; k < 5; k++) { mk('Deploy', k, 390); mk('Secrets & keys', k, 420); }
+  mk('Browser', 0, 200);
+  for (let k = 0; k < 6; k++) mk('Testing', 'own ' + k, 400, 'project', PROJ_A);
+  mk('Testing', 'other', 50, 'project', PROJ_B);
+  return L;
+}
+const W = () => ({ role: 'worker', cwd: PROJ_A, sessionId: 's1' });
+
+test('a system prompt: own project, money, keys, deploys and git in full; every other lesson by its title', () => {
+  const L = big(), c = L.compose(W()), mine = L.snapshot().filter((l) => l.scope === 'all' || l.folder === PROJ_A);
+  for (const l of mine) {
+    const full = c.text.includes('\n- ' + l.text), title = c.text.includes(`\n- [${l.id}] ${l.title}`);
+    assert.ok(full !== title, `${l.title}: in full ${full}, by title ${title}`);
+    assert.strictEqual(c.held[l.id], full ? mark(l) : undefined);
+    if (l.scope === 'project' || /^(Secrets|On-chain|Deploy|Git)/.test(l.category)) assert.ok(full, l.title);
+  }
+  assert.ok(c.text.length <= PROMPT_CAP, String(c.text.length));
+  assert.doesNotMatch(c.text, /older ones|Testing rule other/);
+  // what it says is missing is what is missing
+  const m = /(\d+) of these (\d+) lessons stand above in full\. The other (\d+) \((.*?)\)/.exec(c.text);
+  assert.deepStrictEqual(m.slice(1, 4).map(Number), [Object.keys(c.held).length, mine.length, mine.length - Object.keys(c.held).length]);
+  assert.match(m[4], /75 on Testing/);
+  // with little room even the money lessons do not all fit: then they are there by title, never left out
+  const small = L.compose(W(), 9000);
+  for (const l of mine) assert.ok(small.text.includes('- ' + l.text) || small.text.includes(`- [${l.id}] `), l.title);
+  assert.match(small.text, /On-chain & money \((\d+ more, )?by title only\):/);
+});
+
+test('the Team Lead has every project in its prompt, in full or by title', () => {
+  const L = big(), c = L.compose({ role: 'lead', cwd: 'D:\\x' });
+  for (const l of L.snapshot()) assert.ok(c.text.includes('- ' + l.text) || c.text.includes(`- [${l.id}] ${l.title}`), l.title);
+  assert.ok(c.text.length <= PROMPT_CAP);
+});
+
+test('lessons_read gives only what the instructions do not hold in full, and nothing is lost', () => {
+  const L = big(), tab = W();
+  assert.strictEqual(memory.had(tab), null);
+  assert.ok(L.read(tab, {}, memory.had(tab)).given.length === L.snapshot().length - 1, 'nothing known: every lesson');
+  const c = L.compose(tab); memory.begins(tab, c.held);
+  const mine = () => L.snapshot().filter((l) => l.scope === 'all' || l.folder === PROJ_A);
+  const go = (a = {}) => { const r = L.read(tab, a, memory.had(tab)); memory.wasRead(tab, r.given, mark); return r; };
+  let r = go();
+  assert.deepStrictEqual(new Set([...r.given.map((l) => l.id), ...Object.keys(c.held)]), new Set(mine().map((l) => l.id)), 'both together: all of them');
+  assert.ok(r.given.every((l) => !c.held[l.id]), 'none twice');
+  assert.match(r.text, new RegExp(`Not repeated here: ${c.full} more stand in full in your instructions`));
+  assert.match(go().text, /Nothing new\./);
+  // approved since, and edited since: both come in full
+  const fresh = L.propose({ title: 'New', text: 'A new rule.', category: 'Other', scope: 'all', approved: true }).lesson;
+  const edited = mine().find((l) => l.category === 'Deploy'); L.update(edited.id, { text: 'Deploy rule, changed.' });
+  assert.deepStrictEqual(new Set(go().given.map((l) => l.id)), new Set([fresh.id, edited.id]));
+  // the ids and the heading that the prompt's own words name; all of them on request
+  const id = /- \[(L[0-9a-f]{6})\] Testing title 3$/m.exec(c.text)[1];
+  assert.ok(go({ ids: [`[${id}]`] }).text.includes('Testing rule 3 '));
+  assert.match(go({ ids: ['L000000'] }).text, /No approved lesson for you has the id l000000/);
+  assert.strictEqual(go({ category: 'testing' }).given.filter((l) => l.scope === 'all').length, 75);
+  assert.strictEqual(go({ all: true }).given.length, mine().length);
+  // a compacted conversation has lost what the tool gave, not its instructions
+  memory.hook(tab, {}, { hook_event_name: 'SessionStart', source: 'compact' });
+  assert.ok(go().given.length >= 75);
+  // another conversation in the same tab (/clear): nothing is taken for known
+  tab.sessionId = 's2';
+  assert.strictEqual(L.read(tab, {}, memory.had(tab)).given.length, mine().length);
+});
+
+test('a lesson that is too long: the refusal says how long it is', () => {
+  const L = createLessons(tmp());
+  assert.throws(() => L.propose({ text: 'y'.repeat(TEXT_MAX + 25), scope: 'all' }), /too long: 625 characters, 25 more than the 600 allowed/);
+  assert.ok(L.propose({ text: 'y'.repeat(TEXT_MAX), scope: 'all' }).lesson);
 });

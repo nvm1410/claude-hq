@@ -233,7 +233,7 @@ const Notes = (() => {
     items.push(['★ Team Lead — as a new task', () => send(lead ? lead.id : 'lead', text, n)]);
     const others = S.tabs.filter((t) => t.role !== 'lead');
     if (others.length) items.push(null);
-    for (const t of others) items.push([`${t.name}   ·   ${liveText(t.live)}`, () => send(t.id, text, n)]);
+    for (const t of others) items.push([`${t.name}   ·   ${keysOn(t) ? stateText(t) : liveText(t.live)}`, () => send(t.id, text, n)]);
     const x = rect ? rect.left : innerWidth / 2, y = rect ? rect.bottom + 2 : 120;
     showMenu(x, y, items);
   }
