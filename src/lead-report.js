@@ -36,7 +36,7 @@ function stopNote(tab, card, run) {
   if (tab.lastReported === key) return null;
   tab.lastReported = key;
   told(tab, card.needs); // a later "working" card that keeps the text says nothing new
-  return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) ${STOPPED[card.status]}: ${card.headline}${card.needs ? ' | Needs: ' + card.needs : ''}.${card.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''} If this finishes the manager's request, report briefly.`;
+  return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) ${STOPPED[card.status]}: ${card.headline}${card.needs ? ' | Needs: ' + card.needs : ''}.${card.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''}${card.status === 'done' && tab.closeWhenDone ? ' Claude HQ closes it by itself in a moment, as you asked: don\'t close it yourself (read_session reads it afterwards too).' : ''} If this finishes the manager's request, report briefly.`;
 }
 
 module.exports = { reports, needsNote, stopNote, asksManager, wasTold, STOPPED };

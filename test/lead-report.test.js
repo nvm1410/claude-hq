@@ -33,7 +33,7 @@ test('never two notes for one card: needs_input, blocked and done are told when 
   for (const s of ['needs_input', 'blocked', 'done']) {
     const t = worker(), c = card(s, 'Pick a server');
     assert.strictEqual(needsNote(t, c, 'x'), null, s);
-    assert.match(stopNote(t, c, 'x'), /\| Needs: Pick a server\./);
+    const note = stopNote(t, c, 'x'); assert.match(note, /\| Needs: Pick a server\./); assert.doesNotMatch(note, /closes it by itself/);
     assert.strictEqual(stopNote(t, c, 'x'), null);
     assert.strictEqual(needsNote(t, card('working', 'Pick a server', { updatedAt: 2 }), 'x'), null, 'the same text afterwards');
   }
@@ -45,4 +45,10 @@ test('main.js asks for a note at every card update and at the end of a turn (src
   const fn = src.slice(src.indexOf('function boardUpdate('), src.indexOf('\n}\n', src.indexOf('function boardUpdate(')));
   assert.match(fn, /delivery\.ask\(tab, 'card'\)/);
   assert.match(src.slice(src.indexOf("case 'Stop':")), /^[\s\S]{0,500}delivery\.turnEnded\(tab\)/);
+});
+
+test('the note on a finished worker says when HQ closes it by itself', () => {
+  const t = { ...worker(), closeWhenDone: { at: 1 } };
+  assert.match(stopNote(t, card('done', ''), 'x'), /closes it by itself in a moment.*don't close it yourself/);
+  assert.doesNotMatch(stopNote({ ...worker(), closeWhenDone: { at: 1 } }, card('needs_input', 'x y'), 'x'), /closes it by itself/);
 });
