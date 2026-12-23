@@ -128,6 +128,10 @@ async function main() {
     ok('its conversation file is gone: nothing is started, no empty conversation', starts('Team Lead').length === n0 && /stopped/.test(await live('Team Lead')), { starts: starts('Team Lead').slice(n0), live: await live('Team Lead') });
     fs.renameSync(file + '.away', file); await cmd({ type: 'input', tab: id(0), text: '\r' });
     ok('the file is back: Enter starts it with its conversation', await until(() => starts('Team Lead').length === n0 + 1, 8000) && starts('Team Lead').at(-1).includes('resume ' + sid(0)), starts('Team Lead').slice(n0));
+    // Windows notifications (a test copy only writes them into hq.log)
+    const told = log().filter((l) => / notification: /.test(l)).map((l) => l.split(' notification: ')[1].trim());
+    ok('no notification for a worker that finished', got('Wake 1').length > 0 && !told.some((l) => /finished$|needs you$|blocked$/.test(l) && !/^Team Lead/.test(l)), told);
+    ok('one for each session that waits at a question', ['Asks', 'Theme', 'Text'].every((n) => told.filter((l) => l === n + ' needs your approval').length === 1), told);
     ok('nothing went in twice anywhere', NAMES.every((n) => new Set(got(n)).size === got(n).length));
   } finally {
     try { console.log(run('dev-cmd.js', ['stop']).trim().split('\n').pop()); } catch (e) { console.log('stop: ' + String(e.message).slice(0, 200)); }

@@ -32,6 +32,7 @@ const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
 const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
 const { readPrompt, waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
+const notices = require('./notices');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -333,7 +334,7 @@ function push() {
 }
 function changed() { save(); push(); }
 
-function setLive(tab, live) {
+function setLive(tab, live, ask = '') {
   const r = R(tab.id);
   if (r.live === live) return;
   const prev = r.live;
@@ -343,11 +344,12 @@ function setLive(tab, live) {
   push();
   if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
   if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
-  if (live === 'needs_approval') notify(`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id);
-  else if (live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
+  if (live === 'needs_approval') { if (notices.due(r, ask)) notify(...askNotice(tab)); } else if (notices.forManager(tab) && live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
+const askNotice = (tab) => [`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id];
 function notify(title, body, tabId) {
-  if (!Notification.isSupported() || DEV) return; // a test instance never pops notifications at the manager
+  if (DEV) log('notification:', title); // a test instance never pops notifications at the manager
+  if (!Notification.isSupported() || DEV) return;
   const n = new Notification({ title, body, silent: false });
   // only the manager's own click on the notification brings the window up
   n.on('click', () => { if (win) { bringUp(); activate(tabId); } });
@@ -611,7 +613,7 @@ function startPty(tab, cols, rows) {
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
   if (TRACE) { const w = proc.write.bind(proc); proc.write = (d) => { trace(tab, { in: d }); w(d); }; }
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
-  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r); stepGate.started(r);
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; r.asked = null; idleNote.started(r); stepGate.started(r);
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
@@ -803,7 +805,7 @@ const delivery = createDelivery({
   R, log, changed: () => changed(), queueChanged, waitReason: (t) => waitReason(t, true), flush: flushQueue,
   card: (t) => state.board[t.id], alive: (t) => tabById(t.id) === t,
   report: (t, why) => reportToLead(t, why),
-  notify: (t, c) => skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
+  notify: (t, c) => !notices.forManager(t) || skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
 });
 // why its messages wait, for the hint on the tab and the note to the Team Lead
 function waitReason(tab, forLead = false) {
@@ -974,6 +976,7 @@ async function lookForPrompts() {
     for (const t of state.tabs.slice()) {
       const r = rt.get(t.id), was = prompting.get(t.id);
       let p = null, snap = null;
+      if (r && r.proc && r.screen && r.asked) { await r.screen.settle(); if (r.screen) notices.look(r, r.screen.snap()); }
       if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
         await r.screen.settle();
         if (r.screen) { snap = r.screen.snap(); p = waitingPrompt(r, snap); }
@@ -982,6 +985,7 @@ async function lookForPrompts() {
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
+      if (!was && notices.seen(r)) notify(...askNotice(t));
       const now = prompting.get(t.id);
       if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
         now.told = true; r.promptToldAt = Date.now();
@@ -1894,7 +1898,7 @@ function onHook(tab, ev) {
       if (r.live === 'waiting' && !ev.agent_id) setLive(tab, 'working');
       break;
     case 'PermissionRequest':
-      setLive(tab, 'needs_approval'); break;
+      setLive(tab, 'needs_approval', notices.askKey(ev)); break;
     case 'Notification':
       if (ev.notification_type === 'permission_prompt') setLive(tab, 'needs_approval');
       else if (ev.notification_type === 'idle_prompt') setLive(tab, 'waiting');

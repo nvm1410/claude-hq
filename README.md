@@ -152,7 +152,9 @@ Notifications never take the focus either; only your click on one brings the win
   screen changed: every stored field and every tool's output (`lessons_read`, `running_list`, `read_session`,
   `keys_list`) is exactly as before.
   A long description is cut to 2 lines: hover it to read it all, or click it (or *more ▾*) to expand it in place.
-  You get a Windows notification when a session needs approval or input, or finishes while the app is in the background.
+  You get a Windows notification when a session waits at a question only you can answer (a permission, *trust this folder*): one
+  per question. The Team Lead and the Assistant also cause one when they finish while the app is in the background, the Assistant
+  when it needs you. A worker that finishes, needs input or is blocked causes none (since 0.23.2): the board and your to-do list show it.
 - **Pasting screenshots into a text box**: paste an image (e.g. a Win+Shift+S snip) into *Ask the Team Lead*, a 👍/👎
   feedback box or a Playbook box, and HQ types the path of a PNG in `<data folder>\temp` (kept 30 days) in at the cursor
   at once, then writes the image there in the background, exactly as pasted (no re-encoding), so the Team Lead or a
@@ -584,7 +586,7 @@ The button is **orange** while a session waits for your answer. In this order:
 **Done and Remove are two things.** Tick an item when it is done. Press **✕** when you don't want to do it: the Team Lead is
 told so, must not add it again (the same text is refused) and says so once if something depends on it. A card's request
 has a ✕ too: it is then hidden everywhere HQ says *needs you* for it (the card, the counts, the badge, the phone view,
-Windows notifications) until that card asks for something different. The Team Lead is told 7 s after a tick or a ✕, so
+the Assistant's Windows notification) until that card asks for something different. The Team Lead is told 7 s after a tick or a ✕, so
 *Undo* in the message at the bottom tells it nothing; what you take back later is told too. **Recently finished** at the
 end of the list has the last ones, with **Bring back**.
 
@@ -740,9 +742,11 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
-- **0.23.2** Three small corrections for sessions that do not come up: the Team Lead is told the way out when one hangs with something
-  on its screen, also when it sends again; Enter in such a tab no longer makes it look at work; the Team Lead is not started
-  with an empty conversation when its file is gone from the disk.
+- **0.23.2** No more Windows notifications about workers that finish, need input or are blocked. A session that waits at a
+  question only you can answer still causes one, once per question; the Team Lead and the Assistant as before. Also three
+  small corrections for sessions that do not come up: the Team Lead is told the way out when one hangs with something on its
+  screen, also when it sends again; Enter in such a tab no longer makes it look at work; the Team Lead is not started with an
+  empty conversation when its file is gone from the disk.
 - **0.23.1** Sessions woken while Claude Code updated itself no longer stay stopped until you click them: HQ waits for the update,
   tries once more, and tells the Team Lead when a session does not come up or waits for you at a question. A new worker keeps
   its task when a start fails. The Team Lead keeps its conversation: only you start a new one.

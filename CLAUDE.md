@@ -107,6 +107,8 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   `notStartable` (src/claude-bin.js) first. A process with number 0 at its exit never began: that says nothing about the
   conversation. A session is up only after `startWatch.up` (SessionStart or its first hq call); give up nothing (its task) before.
 - HQ ends a session that does not come up only while its screen is empty: any text may be a question, in words HQ does not know.
+- Windows notifications: the manager wants few. Which session causes one is decided in src/notices.js only; a worker's news never does,
+  a question only the manager can answer does once. A dev instance writes them into hq.log (`notification:`).
 - A key in a tab that is not up yet is no answer to a permission prompt: never set `r.ready` there (managerKeys).
 - HQ shows waiting prompts (src/prompt-watch.js) and never answers one: no code may send a key to a permission, trust or
   question prompt, pre-accept it, or change permission settings. `test/fixtures/prompt-screens.json` has real prompt
