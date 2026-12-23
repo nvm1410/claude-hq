@@ -7,11 +7,13 @@
 // - before a start HQ looks whether claude.exe is a program (startable, src/claude-bin.js) and waits until it is
 //   (WAIT_MS at most);
 // - a start that ends before Claude reported (its SessionStart hook or first hq call), or does not report within UP_MS,
-//   is made once more. One that still prints is never ended (after SLOW_MS the Team Lead is told), nor is one with a
-//   question on its screen: only the manager answers it;
+//   is made once more. Only one with an EMPTY screen is ended for that: whatever stands there may be a
+//   question (first run, a damaged settings file, a login), in words HQ does not know. It is left alone and counts as
+//   waiting for the manager. One that ended at such a question, or after the manager's keys, is not started again;
 // - when that fails too, the Team Lead gets one note. What the session was to get stays in its queue: nothing is typed
 //   before a session is up, so nothing is lost or typed twice.
-// A session without a message or a task waiting (the manager opened its tab) is started again only when no process
+// - the Team Lead is always tried twice. It keeps its conversation; only the manager starts a new one.
+// Any other session without a message or a task waiting (the manager opened its tab) is started again only when no process
 // began at all; the rest they see on the tab.
 const DEV_S = process.env.HQ_DEV === '1' && /^\d+$/.test(process.env.HQ_DEV_CLAUDE_WAIT || '') ? Number(process.env.HQ_DEV_CLAUDE_WAIT) : null;
 const WAIT_MS = DEV_S === null ? 120_000 : DEV_S * 1000; // for claude.exe to be a program again
@@ -28,9 +30,10 @@ const CODES = { 2: 'the program was not found', 5: 'Windows refused access', 32:
 const endWhy = (code, began) => (began ? `Claude ended right after its start (exit code ${code})` : `Windows could not start Claude Code (error ${code}${CODES[code] ? ': ' + CODES[code] : ''})`);
 
 // o: R(id) -> runtime record; alive(tab): still open and HQ is not quitting; notStartable(): why claude.exe can't be started now, or ''; lookAgain(cb): the same in the background
-// start(tab, cols, rows), end(tab): ends its terminal; owes(tab): how many messages (and its task) wait for it; asking(r): a question is on its screen
+// start(tab, cols, rows), end(tab): ends its terminal; owes(tab): how many messages (and its task) wait for it; asking(r): a question is on its screen; shows(r): anything is; mayAsk(tab): it counts as waiting for the manager from
+// now on (false: it does not ask, its input box is there)
 // waiting(tab, why), failed(tab, why, tell), cameUp(tab, told): what the tab and the Team Lead are told
-function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, owes, asking, waiting, failed, cameUp, timers = globalThis, now = Date.now }) {
+function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, owes, asking, shows, mayAsk, waiting, failed, cameUp, timers = globalThis, now = Date.now }) {
   const held = new Set(); // the waits going on: a second session needs no look of its own
   const drop = (r, w) => { held.delete(w); if (r.startWait === w) r.startWait = null; };
   // true: claude.exe can't be started now; the start is made as soon as it can
@@ -68,18 +71,23 @@ function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, 
     log('start:', tab.name, 'did not come up:', why + '; given up');
     failed(tab, why, tell);
   }
-  function spawned(tab) { const r = R(tab.id); r.startTries = (r.startTries || 0) + 1; r.startUp = r.startTold = false; r.startAge = 0; r.startSeen = now(); }
+  function spawned(tab) { const r = R(tab.id); r.startTries = (r.startTries || 0) + 1; r.startUp = r.startTold = r.startAsked = false; r.startAge = 0; r.startSeen = now(); }
   function again(tab, r, why) {
     if (r.startTries >= 2) { giveUp(tab, r, why); return false; }
     log('start:', tab.name, 'did not come up:', why + '; starting it once more');
     return true;
   }
+  const typed = (r) => (r.lastManagerInput || 0) > (r.startedAt || 0);
   // its process ended. true: it is started again, so the tab does not say "exited"
   function exited(tab, code, began) {
     const r = R(tab.id);
     if (r.startUp) return false;
     const why = endWhy(code, began);
-    if (r.ready || r.startTold || (began && !owes(tab))) { r.startTries = 0; log('start:', tab.name + ':', why); return false; }
+    if (began && (r.startAsked || typed(r))) {
+      if (owes(tab)) giveUp(tab, r, `it was ended at what it asked or showed at its start (exit code ${code})`); else r.startTries = 0;
+      return false;
+    }
+    if (r.ready || r.startTold || (began && !owes(tab) && tab.role !== 'lead')) { r.startTries = 0; log('start:', tab.name + ':', why); return false; }
     if (!again(tab, r, why)) return false;
     timers.setTimeout(() => { if (alive(tab) && R(tab.id) === r && !r.proc) start(tab); }, AGAIN_MS);
     return true;
@@ -89,12 +97,19 @@ function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, 
     const r = R(tab.id), t = now(), gap = t - (r.startSeen || t);
     r.startSeen = t;
     if (!r.proc || r.ready || r.startUp || r.startTold) return;
+    if (!r.startAsked && asking(r)) r.startAsked = true;
     r.startAge = (r.startAge || 0) + Math.min(gap, 2 * TICK_MS); // a PC that slept did not give it time to start
-    if (r.startAge < UP_MS || !owes(tab) || asking(r) || (r.lastManagerInput || 0) > (r.startedAt || 0)) return;
+    if (r.startAge < UP_MS || !owes(tab) || r.startAsked || typed(r)) return;
     const prints = t - (r.lastOut || 0) < PRINTS_MS;
     if (prints && r.startAge < SLOW_MS) return;
     const why = `Claude has not reported ${Math.round(r.startAge / 1000)} seconds after its start`;
-    if (prints) giveUp(tab, r, why); // slow, but at work: never ended
+    if (shows(r)) { // maybe a question: never ended
+      r.startTold = r.startAsked = true;
+      log('start:', tab.name + ':', why, 'and shows something: left alone');
+      if (!mayAsk(tab)) giveUp(tab, r, why);
+      return;
+    }
+    if (prints) giveUp(tab, r, why); // at work, though nothing is to be seen: never ended
     else if (again(tab, r, why)) { end(tab); start(tab); return; }
     r.startTold = true; // left running: it may still come up
   }

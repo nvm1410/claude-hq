@@ -32,8 +32,8 @@ function ok(name, good, seen) { if (good) { passed++; console.log('  ok    ' + n
 const STUB = 'echo "Error: claude native binary not installed." >&2\nexit 1\n';
 const put = (what) => { fs.rmSync(exe, { force: true }); if (what === 'stub') fs.writeFileSync(exe, STUB); else if (what === 'real') fs.linkSync(real, exe); };
 
-const NAMES = ['Wake 1', 'Wake 2', 'Wake 3', 'Wake 4', 'Wake 5', 'Hang once', 'Hang always', 'Ends once', 'Ends always', 'Slow', 'Asks', 'Never clicked'];
-const MODES = { 'Hang once': 'hang', 'Hang always': 'hang\nhang\nhang', 'Ends once': 'exit 3', 'Ends always': 'exit 3\nexit 3\nexit 3', Slow: 'slow 27', Asks: 'ask\nask' };
+const NAMES = ['Wake 1', 'Wake 2', 'Wake 3', 'Wake 4', 'Wake 5', 'Hang once', 'Hang always', 'Ends once', 'Ends always', 'Slow', 'Asks', 'Theme', 'Text', 'Never clicked'];
+const MODES = { 'Hang once': 'hang', 'Hang always': 'hang\nhang\nhang', 'Ends once': 'exit 3', 'Ends always': 'exit 3\nexit 3\nexit 3', Slow: 'slow 27', Asks: 'ask\nask', Theme: 'theme\ntheme', Text: 'text\ntext', 'Team Lead': 'exit 1' };
 const id = (i) => 'b' + String(i).padStart(7, '0'), sid = (i) => '00000000-0000-4000-8000-' + String(i).padStart(12, '0');
 const home = (name) => path.join(dir, 'work', name.replace(/ /g, '-'));
 const lines = (name, file) => { try { return fs.readFileSync(path.join(home(name), file), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
@@ -66,11 +66,11 @@ async function main() {
     run('dev-hidden.js', ['--no-ci', '--cheap-lead', ...env]);
     await sleep(3000); put('real');
     ok('the Team Lead comes up', await until(() => starts('Team Lead').length, 15000), starts('Team Lead'));
-    ok('in its own conversation, not a fresh one', starts('Team Lead').length === 1 && starts('Team Lead')[0].includes('resume ' + sid(0)), starts('Team Lead'));
+    ok('its Claude ends at once with an error: tried once more, in its own conversation', await until(() => starts('Team Lead').length === 2, 8000) && starts('Team Lead').every((l) => l.includes('resume ' + sid(0))), starts('Team Lead'));
     await sleep(3000);
 
     // these take up to 45 s, so they are woken first; what became of them comes further down
-    const some = Object.keys(MODES); for (const n of some) await send(n, 'message for ' + n);
+    const some = Object.keys(MODES).filter((n) => n !== 'Team Lead'); for (const n of some) await send(n, 'message for ' + n);
     const t1 = Date.now();
 
     console.log('sessions are woken one after the other, and Claude Code updates itself in the middle');
@@ -101,9 +101,20 @@ async function main() {
     ok('two starts each, no more', starts('Hang always').length === 2 && starts('Ends always').length === 2, [starts('Hang always'), starts('Ends always')]);
     ok('list_sessions says so too', /not start|did not come up/i.test(await live('Ends always')), await live('Ends always'));
     ok('one that asks a question is never started again', starts('Asks').length === 1 && !got('Asks').length, starts('Asks'));
-    ok('nothing else was reported as not delivered', !NAMES.filter((n) => !/always|Never/.test(n)).some((n) => note(n).length), got('Team Lead'));
+    const asks = (n) => got('Team Lead').filter((l) => l.includes(`"${n}"`));
+    for (const n of ['Theme', 'Text']) ok(`${n}: a question HQ does not know is left alone; the Team Lead hears that it waits for the manager, once`, await until(() => asks(n).length, 30000) && starts(n).length === 1 && asks(n).length === 1 && /manager/.test(asks(n)[0]) && /not (been )?delivered/.test(asks(n)[0]) && !/did not come up/.test(asks(n)[0]), { starts: starts(n), notes: asks(n), live: await live(n) });
+    const tabOf = (n) => id(['Team Lead', ...NAMES].indexOf(n));
+    await cmd({ type: 'activate', tab: tabOf('Theme') }); await cmd({ type: 'input', tab: tabOf('Theme'), text: '\r' }); await sleep(6000);
+    ok('when the manager ends it at its question, it stays ended', starts('Theme').length === 1 && /stopped/.test(await live('Theme')), { starts: starts('Theme'), live: await live('Theme') });
+    ok('nothing else was reported as not delivered', !NAMES.filter((n) => !/always|Never|Theme|Text|Asks/.test(n)).some((n) => note(n).length), got('Team Lead'));
     ok('hq.log names each failed start', ['Hang once', 'Hang always', 'Ends once', 'Ends always'].every((n) => log().some((l) => / start: /.test(l) && l.includes(n))));
 
+    console.log('the Team Lead\'s Claude ends at once every time');
+    fs.writeFileSync(path.join(home('Team Lead'), 'mode.txt'), 'exit 1\nexit 1'); const was = starts('Team Lead').length;
+    await cmd({ type: 'activate', tab: id(0) }); await cmd({ type: 'js', code: `hq.restart('${id(0)}')` }, 'js-out.txt'); await until(() => starts('Team Lead').length === was + 2, 12000); await sleep(4500);
+    ok('it stops after the second try, with its conversation', starts('Team Lead').length === was + 2 && /stopped/.test(await live('Team Lead')), { starts: starts('Team Lead'), live: await live('Team Lead') });
+    await cmd({ type: 'input', tab: id(0), text: '\r' });
+    ok('Enter starts it again, in the same conversation', await until(() => starts('Team Lead').length === was + 3, 8000) && starts('Team Lead').every((l) => l.includes('resume ' + sid(0))), starts('Team Lead'));
     ok('nothing went in twice anywhere', NAMES.every((n) => new Set(got(n)).size === got(n).length));
   } finally {
     try { console.log(run('dev-cmd.js', ['stop']).trim().split('\n').pop()); } catch (e) { console.log('stop: ' + String(e.message).slice(0, 200)); }

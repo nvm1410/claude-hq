@@ -11,11 +11,11 @@ const W = require('../src/start-watch');
 
 // One session. begin(): somebody starts it; each start makes a process that does nothing until the test says so
 function bench({ owes = 1, why = '' } = {}) {
-  const tab = { id: 't', name: 'One' }, r = {}, jobs = [], b = { r, tab, owes, why, open: true, asks: false, starts: 0, ended: 0, notes: [], ups: [], logs: [], now: 1e6 };
+  const tab = { id: 't', name: 'One' }, r = {}, jobs = [], b = { r, tab, owes, why, open: true, asks: false, shown: false, box: false, waits: 0, starts: 0, ended: 0, notes: [], ups: [], logs: [], now: 1e6 };
   const timers = { setTimeout: (f, ms) => { jobs.push({ at: b.now + ms, f }); } };
   b.begin = () => { if (r.proc) return; if (w.hold(tab, 80, 24)) return; r.proc = {}; r.ready = false; r.startedAt = b.now; r.lastOut = 0; b.starts++; w.spawned(tab); };
   const w = b.w = W.createStartWatch({ log: (...a) => b.logs.push(a.join(' ')), R: () => r, alive: () => b.open, notStartable: () => { b.looks = (b.looks || 0) + 1; return b.why; }, lookAgain: (cb) => cb(b.why), timers, now: () => b.now,
-    start: () => b.begin(), end: () => { r.proc = null; b.ended++; }, owes: () => b.owes, asking: () => b.asks,
+    start: () => b.begin(), end: () => { r.proc = null; b.ended++; }, owes: () => b.owes, asking: () => b.asks, shows: () => b.shown, mayAsk: () => { if (b.box) return false; b.waits++; return true; },
     waiting: (_t, x) => b.logs.push('waiting ' + x), failed: (_t, x, tell) => { b.failed = x; if (tell) b.notes.push(x); }, cameUp: (_t, told) => b.ups.push(told) });
   b.exit = (code = 1, began = true) => { r.proc = null; return w.exited(tab, code, began); };
   b.up = () => { w.up(tab); r.ready = true; };
@@ -40,7 +40,7 @@ test('an update that never ends: the Team Lead is told, and the next message sta
 });
 test('while one session waits, a second one does not look at the file itself (that blocks HQ while the virus scanner reads it)', () => {
   const b = bench({ why: 'updating' }), two = { proc: null }, started = [];
-  const w = W.createStartWatch({ log: () => {}, R: (id) => (id === 't' ? b.r : two), alive: () => true, notStartable: () => { b.looks = (b.looks || 0) + 1; return b.why; }, lookAgain: (cb) => cb(b.why), start: (t) => { if (!w.hold(t)) started.push(t.id); }, end: () => {}, owes: () => 1, asking: () => false,
+  const w = W.createStartWatch({ log: () => {}, R: (id) => (id === 't' ? b.r : two), alive: () => true, notStartable: () => { b.looks = (b.looks || 0) + 1; return b.why; }, lookAgain: (cb) => cb(b.why), start: (t) => { if (!w.hold(t)) started.push(t.id); }, end: () => {}, owes: () => 1, asking: () => false, shows: () => false, mayAsk: () => true,
     waiting: () => {}, failed: () => {}, cameUp: () => {}, timers: { setTimeout: (f) => { (b.later = b.later || []).push(f); } }, now: () => 1 });
   w.hold({ id: 't', name: 'One' }); b.why = ''; assert.strictEqual(w.hold({ id: 'u', name: 'Two' }), true); assert.strictEqual(b.looks, 1);
   for (let i = 0; i < 6; i++) { const l = b.later; b.later = []; l.forEach((f) => f()); }
@@ -72,6 +72,27 @@ test('no report after 20 seconds: ended and started once more, then told and lef
   b.pass(18); assert.deepStrictEqual(b.notes, []);
   b.pass(60); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [2, 1, 1]);
   assert.strictEqual(b.exit(1), false, 'no third start when it ends later');
+});
+test('anything on its screen may be a question: never ended, it waits for the manager', () => {
+  const b = bench(); b.shown = true;
+  b.begin(); b.pass(19); assert.strictEqual(b.waits, 0);
+  b.pass(100); assert.deepStrictEqual([b.starts, b.ended, b.waits, b.notes], [1, 0, 1, []]);
+  assert.strictEqual(b.exit(0), false, 'ended there: not started again'); b.pass(60); assert.strictEqual(b.starts, 1);
+  assert.strictEqual(b.notes.length, 1); assert.match(b.notes[0], /ended at what it asked or showed at its start/);
+  const c = bench(); c.shown = c.prints = true; c.begin(); c.pass(58); assert.strictEqual(c.waits, 0); c.pass(5); assert.deepStrictEqual([c.ended, c.waits], [0, 1]);
+  const d = bench(); d.shown = d.box = true; d.begin(); d.pass(30); assert.deepStrictEqual([d.starts, d.ended, d.waits, d.notes.length], [1, 0, 0, 1], 'its input box is there: no question, but told');
+});
+test('a session the manager ended at its question, or after typing in it, is not started again', () => {
+  for (const set of [(b) => { b.asks = true; b.pass(2); b.asks = false; }, (b) => { b.r.lastManagerInput = b.now + 1; }]) {
+    const b = bench(); b.begin(); set(b); assert.strictEqual(b.exit(0), false); b.pass(60);
+    assert.deepStrictEqual([b.starts, b.notes.length], [1, 1]);
+  }
+  const b = bench(); b.begin(); b.asks = true; b.pass(2); b.exit(0); b.asks = false; b.begin(); assert.strictEqual(b.exit(3), true, 'the next start counts anew');
+});
+test('the Team Lead is always tried twice, also when nothing waits for it', () => {
+  const b = bench({ owes: 0 }); b.tab.role = 'lead';
+  b.begin(); assert.strictEqual(b.exit(1), true); b.pass(4); assert.strictEqual(b.exit(1), false); b.pass(60);
+  assert.strictEqual(b.starts, 2); assert.match(b.failed, /exit code 1/);
 });
 test('one that still prints is never ended; after a minute the Team Lead is told', () => {
   const b = bench(); b.prints = true;
@@ -134,6 +155,30 @@ test('main: when Windows made no process, the conversation is kept and the start
   const b = start({ pid: 0, retry: false }); b.seen.exit({ exitCode: 216 });
   assert.strictEqual(b.seen.live.at(-1), 'exited'); assert.doesNotMatch(b.seen.said || '', /Claude exited/);
 });
+test('main: the Team Lead never gets a new conversation by itself; a worker only when the old one is gone', () => {
+  const go = (role, said) => { const a = start({ role }); if (said) a.r.startOut = said; a.seen.exit({ exitCode: 1 }); return [a.tab.sessionId, a.seen.ended]; };
+  assert.deepStrictEqual(go('lead'), ['old', [1, true]]);
+  assert.deepStrictEqual(go('lead', 'No conversation found'), ['old', [1, true]]);
+  assert.deepStrictEqual(go('worker'), ['old', [1, true]]);
+  assert.deepStrictEqual(go('worker', 'No conversation found'), ['new', undefined]);
+});
+// the real watch settings of main.js on a real headless screen
+test('main: what counts as a question, and what the Team Lead is told', async () => {
+  const { createScreen, inputText } = require('../src/screen'), { readPrompt } = require('../src/prompt-watch');
+  const r = { live: 'starting', startOut: '' }, set = [];
+  const o = partOf('main.js', 'const startWatch = createStartWatch(', { createStartWatch: (x) => x, log: () => {}, R: () => r, startOwes: () => 1, startFailed: () => {}, startedUp: () => {}, readPrompt, inputText, termText: String, START_PROMPT_RX: /trust this folder/, setLive: (_t, l) => set.push(l) }, { end: '\n});', wrap: (s) => s.replace('const startWatch = ', '').replace(/;$/, '') });
+  const see = async (text) => { r.screen = createScreen(100, 20); r.screen.write(text); await r.screen.settle(); return [o.asking(r), o.shows(r)]; };
+  assert.deepStrictEqual(await see(''), [false, false]);
+  assert.deepStrictEqual(await see('\x1b[2J\x1b[H\x1b[?25l'), [false, false], 'only escape codes: nothing is to be seen');
+  assert.deepStrictEqual(await see(' Choose the text style\r\n\r\n ❯ 1. Dark mode\r\n   2. Light mode\r\n'), [true, true]);
+  assert.deepStrictEqual(await see('Paste code here >'), [false, true]);
+  assert.strictEqual(o.mayAsk({ id: 't' }), true); assert.deepStrictEqual([set.at(-1), r.startMayAsk], ['needs_approval', true]);
+  const rule = '─'.repeat(80); await see(`● Done.\r\n\r\n${rule}\r\n❯ \r\n${rule}\r\n\x1b[4;3H`); assert.strictEqual(o.mayAsk({ id: 't' }), false);
+  const why = partOf('main.js', 'function waitReason(', { R: () => r, prompting: new Map([['t', {}]]) }); r.proc = {}; r.live = 'starting';
+  assert.match(why({ id: 't' }, true), /only the manager can answer/); assert.strictEqual(why({ id: 'u' }, true), 'the session is starting');
+  const waits = partOf('main.js', 'function startWaits(', { R: () => r, startOwes: () => 1 });
+  assert.match(waits({ id: 't' }), /a message\) is not delivered yet/); r.startUp = true; assert.strictEqual(waits({ id: 't' }), '');
+});
 test('main: SessionStart and the first hq call both say that it is up', () => {
   const s = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(s, /case 'SessionStart':\n\s+if \(r\.proc\) startWatch\.up\(tab\);/);
@@ -146,7 +191,7 @@ test('main: the note names the session and says that nothing was delivered; send
   const fail = partOf('main.js', 'function startFailed(', base);
   fail(t, 'it hung', true); assert.match(notes[0], /"One" did not come up: it hung\. The message for it was not delivered/); assert.strictEqual(r.live, 'exited');
   fail(t, 'it hung', false); assert.strictEqual(notes.length, 1);
-  fail(lead, 'it hung', true); assert.match(notes[1], /^to the manager: The Team Lead did not start/);
+  fail(lead, 'it hung', false); assert.match(notes[1], /^to the manager: The Team Lead did not start/);
   let after = () => {};
   const call = partOf('main.js', 'async function callTool(', { ...base, isLead: () => true, findSessionStrict: () => t, canType: () => false, liveLabel: (l) => l, sendText: () => after(), steps: { way: () => '' }, log: () => {}, keys: {}, state: { tabs: [] } });
   const say = (f) => { r.live = 'paused'; r.startFailed = ''; r.startWait = null; r.proc = null; after = f; return call(lead, 'send_to_session', { session: 'One', message: 'x' }); };

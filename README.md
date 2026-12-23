@@ -723,7 +723,10 @@ the day. For some seconds its program file is then only a placeholder that Windo
 started just then never came up until somebody clicked its tab. HQ now looks at the file first and waits until the program is back. A start that ends at
 once, or that Claude does not report within 20 seconds, is made once more. If that fails too, the Team Lead gets a note with the
 session's name, the reason and that the message was not delivered. The message (or a new worker's task) is kept and goes in
-when the session starts. A session that still prints, or that asks a question, is never ended for this. `send_to_session` says *Not
+when the session starts. Only a session with an empty screen is ended for this. Whatever stands on it may be a question (the first
+run, a damaged settings file, a login), so HQ leaves it alone, puts it on your to-do list and tells the Team Lead that it waits for
+you. End it there and it stays ended. The Team Lead itself never gets a new conversation because a start failed: HQ tries it once
+more, then its tab shows the reason; press Enter to try again, or start a new conversation in the tab's menu. `send_to_session` says *Not
 delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: `src/start-watch.js`.
 
 ## Known limits
@@ -736,8 +739,8 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 ## Changes
 
 - **0.23.1** Sessions woken while Claude Code updated itself no longer stay stopped until you click them: HQ waits for the update,
-  tries once more, and tells the Team Lead when a session does not come up. A new worker keeps its task, and the Team Lead its
-  conversation, when a start fails.
+  tries once more, and tells the Team Lead when a session does not come up or waits for you at a question. A new worker keeps
+  its task when a start fails. The Team Lead keeps its conversation: only you start a new one.
 - **0.23.0** Commands with keys may take 10 minutes and are never started twice at a time; a cut-off result can be read later. New
   sessions get the lessons on keys, money, deploys and git in full and all others by title, and read less twice; no more
   *check* badges. The Team Lead can read closed sessions and have a busy worker closed once it has finished. Tabs and cards

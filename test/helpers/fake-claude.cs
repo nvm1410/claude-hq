@@ -1,7 +1,8 @@
 // A stand-in for claude.exe, for scripts/start-check.js (compiled there with the csc.exe that comes with Windows): it
 // tells HQ that it started, draws an input box, takes pasted text and says when it was sent. No model, no network.
 // In the session's folder: starts.txt (each start), got.txt (each message), mode.txt (read, one line per start: what this
-// start does): ok | hang | exit <code> | slow <seconds> | ask
+// start does): ok | hang | exit <code> | slow <seconds> | ask (the trust question) |
+// theme, text (other questions; Enter ends it, as "Exit" would)
 using System; using System.IO; using System.Net; using System.Text; using System.Text.RegularExpressions; using System.Threading; using System.Runtime.InteropServices;
 static class FakeClaude {
   [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
@@ -37,6 +38,9 @@ static class FakeClaude {
     if (mode.StartsWith("exit")) { Out("something went wrong\r\n"); return int.Parse(mode.Substring(5)); }
     if (mode == "hang") Thread.Sleep(Timeout.Infinite);
     if (mode == "ask") { Out("Quick safety check: Is this a project you created or one you trust?\r\n\r\n \u276f 1. Yes, I trust this folder\r\n   2. No, exit\r\n\r\n Enter to confirm\r\n"); Thread.Sleep(Timeout.Infinite); }
+    if (mode == "theme") Out("Let's get started.\r\n\r\n Choose the text style that looks best\r\n\r\n \u276f 1. Dark mode\r\n   2. Light mode\r\n\r\n Enter to confirm\r\n");
+    if (mode == "text") Out("Paste the code from the browser here to go on >\r\n");
+    if (mode == "theme" || mode == "text") { var k = new byte[64]; var si = Console.OpenStandardInput(); for (int n; (n = si.Read(k, 0, 64)) > 0;) if (Array.IndexOf(k, (byte)13, 0, n) >= 0) return 0; return 0; }
     if (mode.StartsWith("slow")) for (int i = int.Parse(mode.Substring(5)); i > 0; i--) { Out("loading " + i + "\r\n"); Thread.Sleep(1000); }
     Hook("SessionStart", ",\"source\":\"resume\""); Draw();
     var input = Console.OpenStandardInput(); var buf = new byte[65536]; bool paste = false; string rest = "";
