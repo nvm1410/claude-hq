@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { partOf } = require('./helpers/part-of');
-const { notStartable } = require('../src/claude-bin');
+const bin = require('../src/claude-bin');
 const W = require('../src/start-watch');
 
 // One session. begin(): somebody starts it; each start makes a process that does nothing until the test says so
@@ -14,7 +14,7 @@ function bench({ owes = 1, why = '' } = {}) {
   const tab = { id: 't', name: 'One' }, r = {}, jobs = [], b = { r, tab, owes, why, open: true, asks: false, starts: 0, ended: 0, notes: [], ups: [], logs: [], now: 1e6 };
   const timers = { setTimeout: (f, ms) => { jobs.push({ at: b.now + ms, f }); } };
   b.begin = () => { if (r.proc) return; if (w.hold(tab, 80, 24)) return; r.proc = {}; r.ready = false; r.startedAt = b.now; r.lastOut = 0; b.starts++; w.spawned(tab); };
-  const w = b.w = W.createStartWatch({ log: (...a) => b.logs.push(a.join(' ')), R: () => r, alive: () => b.open, notStartable: () => b.why, timers, now: () => b.now,
+  const w = b.w = W.createStartWatch({ log: (...a) => b.logs.push(a.join(' ')), R: () => r, alive: () => b.open, notStartable: () => { b.looks = (b.looks || 0) + 1; return b.why; }, lookAgain: (cb) => cb(b.why), timers, now: () => b.now,
     start: () => b.begin(), end: () => { r.proc = null; b.ended++; }, owes: () => b.owes, asking: () => b.asks,
     waiting: (_t, x) => b.logs.push('waiting ' + x), failed: (_t, x, tell) => { b.failed = x; if (tell) b.notes.push(x); }, cameUp: (_t, told) => b.ups.push(told) });
   b.exit = (code = 1, began = true) => { r.proc = null; return w.exited(tab, code, began); };
@@ -38,10 +38,20 @@ test('an update that never ends: the Team Lead is told, and the next message sta
   b.why = ''; b.owes = 2; b.begin(); assert.strictEqual(b.starts, 1);
   b.up(); assert.deepStrictEqual(b.ups, [true], 'told that it came up after all');
 });
+test('while one session waits, a second one does not look at the file itself (that blocks HQ while the virus scanner reads it)', () => {
+  const b = bench({ why: 'updating' }), two = { proc: null }, started = [];
+  const w = W.createStartWatch({ log: () => {}, R: (id) => (id === 't' ? b.r : two), alive: () => true, notStartable: () => { b.looks = (b.looks || 0) + 1; return b.why; }, lookAgain: (cb) => cb(b.why), start: (t) => { if (!w.hold(t)) started.push(t.id); }, end: () => {}, owes: () => 1, asking: () => false,
+    waiting: () => {}, failed: () => {}, cameUp: () => {}, timers: { setTimeout: (f) => { (b.later = b.later || []).push(f); } }, now: () => 1 });
+  w.hold({ id: 't', name: 'One' }); b.why = ''; assert.strictEqual(w.hold({ id: 'u', name: 'Two' }), true); assert.strictEqual(b.looks, 1);
+  for (let i = 0; i < 6; i++) { const l = b.later; b.later = []; l.forEach((f) => f()); }
+  assert.deepStrictEqual(started, ['t', 'u'], 'they do not hold each other up');
+  assert.strictEqual(w.hold({ id: 't', name: 'One' }), false, 'nobody waits any more: looked at again'); assert.strictEqual(b.looks, 2);
+});
 test('a waiting start is dropped when the tab is closed or HQ quits', () => {
   const b = bench({ why: 'updating' });
   b.begin(); b.open = false; b.why = ''; b.pass(5);
   assert.strictEqual(b.starts, 0);
+  b.open = true; b.begin(); assert.strictEqual(b.starts, 1, 'reopened: starts at once');
 });
 test('no process began: started once more, also without a message; then the Team Lead is told once', () => {
   const b = bench({ owes: 0 });
@@ -84,14 +94,16 @@ test('a session that was up and is started again later has two tries again', () 
   assert.strictEqual(b.exit(216, false), true);
 });
 
-test('what npm leaves at claude.exe during an update is not a program', () => {
+test('what npm leaves at claude.exe during an update is not a program', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-bin-')), file = path.join(dir, 'claude.exe');
-  assert.match(notStartable({ file }), /gone for a moment/);
-  fs.writeFileSync(file, 'echo "Error: claude native binary not installed." >&2\n'); assert.match(notStartable({ file }), /not there yet/);
-  fs.writeFileSync(file, ''); assert.match(notStartable({ file }), /not there yet/);
-  assert.strictEqual(notStartable({ file: process.execPath, pre: [] }), '');
-  assert.match(notStartable({ file: process.execPath, pre: [path.join(dir, 'cli.js')] }), /gone for a moment/);
-  assert.match(notStartable({ file: null }), /not found/);
+  for (const why of [bin.notStartable, bin.notStartableSoon]) {
+    fs.rmSync(file, { force: true }); assert.match(await why({ file }), /gone for a moment/);
+    fs.writeFileSync(file, 'echo "Error: claude native binary not installed." >&2\n'); assert.match(await why({ file }), /not there yet/);
+    fs.writeFileSync(file, ''); assert.match(await why({ file }), /not there yet/);
+    assert.strictEqual(await why({ file: process.execPath, pre: [] }), '');
+    assert.match(await why({ file: process.execPath, pre: [path.join(dir, 'cli.js')] }), /gone for a moment/);
+    assert.match(await why({ file: null }), /not found/);
+  }
 });
 
 // ------------------------------------------------------------ main.js

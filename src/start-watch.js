@@ -16,6 +16,7 @@
 const DEV_S = process.env.HQ_DEV === '1' && /^\d+$/.test(process.env.HQ_DEV_CLAUDE_WAIT || '') ? Number(process.env.HQ_DEV_CLAUDE_WAIT) : null;
 const WAIT_MS = DEV_S === null ? 120_000 : DEV_S * 1000; // for claude.exe to be a program again
 const LOOK_MS = 500;
+const UPDATING = 'Claude Code is being updated';
 const UP_MS = 20_000;     // no report after this long...
 const SLOW_MS = 60_000;   // ...or this long while it still prints
 const PRINTS_MS = 5000;
@@ -26,33 +27,36 @@ const TICK_MS = 1000;
 const CODES = { 2: 'the program was not found', 5: 'Windows refused access', 32: 'the program file was in use', 193: 'the file is not a program', 216: 'the file is not a program', 1455: 'Windows has too little memory left' };
 const endWhy = (code, began) => (began ? `Claude ended right after its start (exit code ${code})` : `Windows could not start Claude Code (error ${code}${CODES[code] ? ': ' + CODES[code] : ''})`);
 
-// o: R(id) -> runtime record; alive(tab): still open and HQ is not quitting; notStartable(): why claude.exe can't be started now, or ''
+// o: R(id) -> runtime record; alive(tab): still open and HQ is not quitting; notStartable(): why claude.exe can't be started now, or ''; lookAgain(cb): the same in the background
 // start(tab, cols, rows), end(tab): ends its terminal; owes(tab): how many messages (and its task) wait for it; asking(r): a question is on its screen
 // waiting(tab, why), failed(tab, why, tell), cameUp(tab, told): what the tab and the Team Lead are told
-function createStartWatch({ log, R, alive, notStartable, start, end, owes, asking, waiting, failed, cameUp, timers = globalThis, now = Date.now }) {
+function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, owes, asking, waiting, failed, cameUp, timers = globalThis, now = Date.now }) {
+  const held = new Set(); // the waits going on: a second session needs no look of its own
+  const drop = (r, w) => { held.delete(w); if (r.startWait === w) r.startWait = null; };
   // true: claude.exe can't be started now; the start is made as soon as it can
   function hold(tab, cols, rows) {
     const r = R(tab.id);
     if (r.startWait) return true;
-    const why = notStartable();
-    if (!why) return false;
-    const w = r.startWait = { why, at: now() };
-    log('start:', tab.name, 'waits:', why);
-    waiting(tab, why);
+    if (r.startGo) return (r.startGo = false); // its own wait is over, also when another session still looks
+    const [other] = held, why = other ? other.why : notStartable();
+    if (!why && !other) return false;
+    const w = r.startWait = { why: why || UPDATING, at: now() };
+    held.add(w);
+    log('start:', tab.name, 'waits:', w.why);
+    waiting(tab, w.why);
     let good = 0;
-    const look = () => {
-      if (r.startWait !== w) return;
-      if (!alive(tab) || R(tab.id) !== r || r.proc) { r.startWait = null; return; }
-      w.why = notStartable();
-      good = w.why ? 0 : good + 1;
+    const look = () => lookAgain((no) => {
+      if (!alive(tab) || R(tab.id) !== r || r.proc) return drop(r, w);
+      if (no) w.why = no;
+      good = no ? 0 : good + 1;
       if (good === 2) { // twice in a row: the file is not still being written
-        r.startWait = null;
+        drop(r, w); r.startGo = true;
         log('start:', tab.name, 'goes on after', now() - w.at, 'ms');
         return start(tab, cols, rows);
       }
-      if (w.why && now() - w.at >= WAIT_MS) { r.startWait = null; return giveUp(tab, r, w.why); }
+      if (no && now() - w.at >= WAIT_MS) { drop(r, w); return giveUp(tab, r, no); }
       timers.setTimeout(look, LOOK_MS);
-    };
+    });
     timers.setTimeout(look, LOOK_MS);
     return true;
   }

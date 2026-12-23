@@ -54,14 +54,21 @@ function findClaude(env = process.env, home = os.homedir()) {
 
 // Why this program can't be started right now, or '' when it can. While Claude Code updates itself with npm, claude.exe is
 // gone for a moment and then a small text file, until the new program is put there (src/start-watch.js waits for that).
+const GONE = 'Claude Code is being updated (its program is gone for a moment)';
+const verdict = (e, b, pre) => (e ? (e.code === 'ENOENT' ? GONE : 'Claude Code\'s program can\'t be read (' + e.code + ')')
+  : b.toString('latin1') !== 'MZ' ? 'Claude Code is being updated (its program is not there yet)' : pre.every(isFile) ? '' : GONE);
 function notStartable({ file, pre = [] } = {}) {
   if (!file) return 'Claude Code was not found';
-  try {
-    const fd = fs.openSync(file, 'r'), b = Buffer.alloc(2);
-    try { fs.readSync(fd, b, 0, 2, 0); } finally { fs.closeSync(fd); }
-    if (b.toString('latin1') !== 'MZ') return 'Claude Code is being updated (its program is not there yet)';
-  } catch (e) { return e.code === 'ENOENT' ? 'Claude Code is being updated (its program is gone for a moment)' : 'Claude Code\'s program can\'t be read (' + e.code + ')'; }
-  return pre.every(isFile) ? '' : 'Claude Code is being updated (its program is gone for a moment)';
+  const b = Buffer.alloc(2);
+  try { const fd = fs.openSync(file, 'r'); try { fs.readSync(fd, b, 0, 2, 0); } finally { fs.closeSync(fd); } } catch (e) { return verdict(e); }
+  return verdict(null, b, pre);
+}
+// the same in the background: the first opening of a new program waits for the virus scanner (4 s measured for its 330 MB)
+async function notStartableSoon({ file, pre = [] } = {}) {
+  if (!file) return 'Claude Code was not found';
+  const b = Buffer.alloc(2);
+  try { const h = await fs.promises.open(file, 'r'); try { await h.read(b, 0, 2, 0); } finally { await h.close(); } } catch (e) { return verdict(e); }
+  return verdict(null, b, pre);
 }
 
-module.exports = { findClaude, fromShim, notStartable };
+module.exports = { findClaude, fromShim, notStartable, notStartableSoon };

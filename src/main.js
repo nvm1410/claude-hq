@@ -48,7 +48,7 @@ const closing = require('./closing');
 const roles = require('./roles');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
-const { findClaude, notStartable } = require('./claude-bin');
+const { findClaude, notStartable, notStartableSoon } = require('./claude-bin');
 const { createStartWatch, TICK_MS: START_TICK_MS } = require('./start-watch');
 const Usage = require('./usage');
 const { readUsage } = require('./usage-read');
@@ -364,9 +364,9 @@ function activate(tabId) {
 const CLAUDE = DEV && process.env.HQ_DEV_CLAUDE ? { file: process.env.HQ_DEV_CLAUDE, pre: [], how: 'dev' } : findClaude();
 log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
 // not found at HQ's start (Claude Code was updating itself just then): looked for again at each start of a session
-function claudeWhyNot() {
+function claudeFind() {
   if (!CLAUDE.file) { const c = findClaude(); if (c.file) { Object.assign(CLAUDE, c, { error: '' }); log('claude:', c.how, c.file); } }
-  return notStartable(CLAUDE);
+  return CLAUDE;
 }
 
 // ---------------------------------------------------------------- plan usage meter (0.12.x)
@@ -662,7 +662,8 @@ function startPty(tab, cols, rows) {
 // what a start still has to give the session: messages, and a new worker's task (kept on the tab until Claude is up)
 const startOwes = (tab) => (rt.has(tab.id) ? pending(R(tab.id)).length : 0) + (tab.initialTask ? 1 : 0);
 const startWatch = createStartWatch({
-  log, R, start: (t, cols, rows) => startPty(t, cols, rows), end: (t) => { killPty(t.id); }, owes: startOwes, notStartable: claudeWhyNot,
+  log, R, start: (t, cols, rows) => startPty(t, cols, rows), end: (t) => { killPty(t.id); }, owes: startOwes, notStartable: () => notStartable(claudeFind()),
+  lookAgain: (cb) => { notStartableSoon(claudeFind()).then(cb); },
   alive: (t) => !endingSessions && tabById(t.id) === t,
   asking: (r) => r.live === 'needs_approval' || START_PROMPT_RX.test(termText(r.startOut || '')),
   waiting: (t, why) => { emit(t.id, `\r\n\x1b[90m[${why}. This session starts by itself as soon as that is over.]\x1b[0m\r\n`); setLive(t, 'starting'); },
