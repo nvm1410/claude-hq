@@ -32,6 +32,7 @@ const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
 const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
 const { readPrompt, waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
+const notices = require('./notices');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -333,7 +334,7 @@ function push() {
 }
 function changed() { save(); push(); }
 
-function setLive(tab, live) {
+function setLive(tab, live, ask = '') {
   const r = R(tab.id);
   if (r.live === live) return;
   const prev = r.live;
@@ -343,11 +344,12 @@ function setLive(tab, live) {
   push();
   if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
   if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
-  if (live === 'needs_approval') notify(`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id);
-  else if (live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
+  if (live === 'needs_approval') { if (notices.due(r, ask)) notify(...askNotice(tab)); } else if (notices.forManager(tab) && live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
+const askNotice = (tab) => [`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id];
 function notify(title, body, tabId) {
-  if (!Notification.isSupported() || DEV) return; // a test instance never pops notifications at the manager
+  if (DEV) log('notification:', title); // a test instance never pops notifications at the manager
+  if (!Notification.isSupported() || DEV) return;
   const n = new Notification({ title, body, silent: false });
   // only the manager's own click on the notification brings the window up
   n.on('click', () => { if (win) { bringUp(); activate(tabId); } });
@@ -473,8 +475,11 @@ function updateContext(tab, force) {
   if (!force && r.ctxAt && now - r.ctxAt < 20000) return;
   r.ctxAt = now;
   const n = transcripts.lastContext(tab.sessionId, tab.transcriptPath);
+  if (n !== null && tab.role === 'lead') hasTalked(tab);
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
+// the Team Lead's conversation has a file on the disk (a new one gets it with its first message): leadFileGone
+function hasTalked(tab) { if (tab.talked !== tab.sessionId) { tab.talked = tab.sessionId; save(); } }
 // the last few closed workers, so the lead can see which model did which task
 function recentlyClosed(all = false) {
   const list = (state.closedWorkers || []).slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, all ? 100 : 5);
@@ -560,6 +565,10 @@ function startPty(tab, cols, rows) {
   if (startWatch.hold(tab, cols, rows)) return; // Claude Code is updating itself: started as soon as that is done
   const { mcpPath, setPath } = writeSessionFiles(tab);
   const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
+  if (tab.role === 'lead') {
+    if (hasTranscript) hasTalked(tab);
+    else if (tab.talked === tab.sessionId) return leadFileGone(tab); // Claude would begin an empty conversation under its number
+  }
   r.freshStart = false;
   const args = [...CLAUDE.pre];
   args.push(...roles.sessionArgs(tab, hasTranscript));
@@ -604,7 +613,7 @@ function startPty(tab, cols, rows) {
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
   if (TRACE) { const w = proc.write.bind(proc); proc.write = (d) => { trace(tab, { in: d }); w(d); }; }
   r.proc = proc; r.ready = false; r.startedAt = Date.now(); r.resumed = hasTranscript; r.startOut = '';
-  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; idleNote.started(r); stepGate.started(r);
+  r.approvalAnswered = false; r.leftToManager = false; r.quietIdle = false; r.asked = null; idleNote.started(r); stepGate.started(r);
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
@@ -664,7 +673,7 @@ const startWatch = createStartWatch({
   log, R, start: (t, cols, rows) => startPty(t, cols, rows), end: (t) => { killPty(t.id); }, owes: startOwes, notStartable: () => notStartable(claudeFind()),
   lookAgain: (cb) => { notStartableSoon(claudeFind()).then(cb); },
   alive: (t) => !endingSessions && tabById(t.id) === t,
-  asking: (r) => r.live === 'needs_approval' || START_PROMPT_RX.test(termText(r.startOut || '')) || !!(r.screen && readPrompt(r.screen.rows())),
+  asking: (r) => START_PROMPT_RX.test(termText(r.startOut || '')) || !!(r.screen && readPrompt(r.screen.rows())),
   shows: (r) => !!r.screen && (r.screen.busyParsing() || r.screen.rows().some((l) => l.trim())),
   mayAsk: (t) => { // on the to-do list, and told to the Team Lead by lookForPrompts; not when Claude's own input box is there
     if (inputText(R(t.id).screen.snap()) !== null) return false;
@@ -674,9 +683,22 @@ const startWatch = createStartWatch({
   failed: startFailed, cameUp: startedUp,
 });
 setInterval(() => { for (const t of state.tabs.slice()) if (rt.has(t.id)) startWatch.tick(t); }, START_TICK_MS).unref();
+// the Team Lead had a conversation and its file is no longer on the disk (Claude Code deletes old ones, 30 days by default)
+function leadFileGone(tab) {
+  const why = 'the file of its conversation is gone from the disk';
+  log('start:', tab.name, 'not started:', why, tab.sessionId);
+  const r = R(tab.id), first = r.startFailed !== why;
+  r.startFailed = why;
+  setLive(tab, 'exited');
+  if (!first && Date.now() - (r.enterAt || 0) > 1000) return; // HQ itself may try again and again
+  emit(tab.id, `\r\n\x1b[31m[The Team Lead was not started: ${why} (${tab.sessionId}.jsonl).]\r\n\x1b[33m[Put the file back and press Enter, or right-click the tab, "Start a new Team Lead conversation…".]\x1b[0m\r\n`);
+  if (first) notify('The Team Lead did not start', why, tab.id);
+}
+// a start that hangs with a process: only the manager can tell whether it asks something
+const START_WAY_OUT = 'If it asks nothing there, the manager starts it again: right-click its tab, "Restart Claude (resume)".';
 function startFailed(tab, why, tell) {
   const r = R(tab.id), n = startOwes(tab);
-  emit(tab.id, `\r\n\x1b[31m[This session did not come up: ${why}.${r.proc ? '' : ' Press Enter to try again.'}]\x1b[0m\r\n`);
+  emit(tab.id, `\r\n\x1b[31m[This session did not come up: ${why}.${r.proc ? ' To start it again: right-click the tab, "Restart Claude (resume)".' : ' Press Enter to try again.'}]\x1b[0m\r\n`);
   if (!r.proc) setLive(tab, 'exited');
   if (rt.has(tab.id)) waitingHint(tab);
   if (tab.role === 'lead') {
@@ -685,12 +707,12 @@ function startFailed(tab, why, tell) {
   }
   if (!tell) return;
   const what = tab.initialTask ? 'Its task was not delivered.' : `${n === 1 ? 'The message' : `The ${n} messages`} for it ${n === 1 ? 'was' : 'were'} not delivered.`;
-  tellLead(`[Claude HQ, automatic] Session "${tab.name}" did not come up: ${why}. ${what} Nothing is lost: Claude HQ keeps it and gives it to the session when it starts. Don't send it again: any short message to the session makes Claude HQ try once more. If that fails too, tell the manager.`);
+  tellLead(`[Claude HQ, automatic] Session "${tab.name}" did not come up: ${why}. ${what} Nothing is lost: Claude HQ keeps it and gives it to the session when it starts. ${r.proc ? `Don't send it again. Its Claude still runs. ${START_WAY_OUT}` : "Don't send it again: any short message to the session makes Claude HQ try once more. If that fails too, tell the manager."}`);
 }
 // for the note about a session that waits for the manager before it is up
 function startWaits(tab) {
   const n = R(tab.id).startUp ? 0 : startOwes(tab);
-  return n ? ` What waits for it (${tab.initialTask ? 'its task' : n === 1 ? 'a message' : n + ' messages'}) is not delivered yet: Claude HQ keeps it and gives it to the session once that is answered. Don't send it again.` : '';
+  return n ? ` What waits for it (${tab.initialTask ? 'its task' : n === 1 ? 'a message' : n + ' messages'}) is not delivered yet: Claude HQ keeps it and gives it to the session once ${R(tab.id).startMayAsk ? 'it is up' : 'that is answered'}. Don't send it again.${R(tab.id).startMayAsk ? ' ' + START_WAY_OUT : ''}` : '';
 }
 function startedUp(tab, told) {
   if (tab.initialTask) { delete tab.initialTask; save(); } // only now: a start that failed must not lose it
@@ -783,7 +805,7 @@ const delivery = createDelivery({
   R, log, changed: () => changed(), queueChanged, waitReason: (t) => waitReason(t, true), flush: flushQueue,
   card: (t) => state.board[t.id], alive: (t) => tabById(t.id) === t,
   report: (t, why) => reportToLead(t, why),
-  notify: (t, c) => skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
+  notify: (t, c) => !notices.forManager(t) || skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
 });
 // why its messages wait, for the hint on the tab and the note to the Team Lead
 function waitReason(tab, forLead = false) {
@@ -954,6 +976,7 @@ async function lookForPrompts() {
     for (const t of state.tabs.slice()) {
       const r = rt.get(t.id), was = prompting.get(t.id);
       let p = null, snap = null;
+      if (r && r.proc && r.screen && r.asked) { await r.screen.settle(); if (r.screen) notices.look(r, r.screen.snap()); }
       if (r && r.proc && r.screen && ['needs_approval', 'working', 'starting'].includes(r.live) && (r.live === 'needs_approval' || Date.now() - (r.lastOut || 0) > 4000)) {
         await r.screen.settle();
         if (r.screen) { snap = r.screen.snap(); p = waitingPrompt(r, snap); }
@@ -962,6 +985,7 @@ async function lookForPrompts() {
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
+      if (!was && notices.seen(r)) notify(...askNotice(t));
       const now = prompting.get(t.id);
       if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
         now.told = true; r.promptToldAt = Date.now();
@@ -1770,6 +1794,9 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!up) {
         const why = !tr.proc && tr.live === 'exited' ? (tr.startFailed ? tr.startFailed : `its folder was not found: ${t.cwd}`) : '';
         if (why) return `NOT DELIVERED: ${t.name} could not be started (${why}). Claude HQ keeps the message for when it starts.`;
+        const kept = "Claude HQ keeps your message and gives it to the session once it is up. Don't send it again.";
+        if (tr.proc && (tr.startTold || tr.startMayAsk)) return `Not delivered yet: ${t.name} was started and has not reported since. ${kept} Claude HQ does not start it again by itself. ${START_WAY_OUT}`;
+        if (tr.proc && prompting.has(t.id)) return `Not delivered yet: ${t.name} asks something at its start that only the manager can answer. ${kept}`;
         return `Not delivered yet: ${t.name} was ${was}. ${tr.startWait ? `${tr.startWait.why}; it starts right after.` : 'It is being started now.'} Your message goes in once it is up. If it does not come up, Claude HQ starts it once more and then tells you with a note. Don't send it again.`;
       }
       const way = steps.way(tr);
@@ -1871,7 +1898,7 @@ function onHook(tab, ev) {
       if (r.live === 'waiting' && !ev.agent_id) setLive(tab, 'working');
       break;
     case 'PermissionRequest':
-      setLive(tab, 'needs_approval'); break;
+      setLive(tab, 'needs_approval', notices.askKey(ev)); break;
     case 'Notification':
       if (ev.notification_type === 'permission_prompt') setLive(tab, 'needs_approval');
       else if (ev.notification_type === 'idle_prompt') setLive(tab, 'waiting');
@@ -1973,7 +2000,7 @@ const typeLock = createTypeLock({
 ipcMain.on('lock:press', (_e, id, which) => typeLock.pressed(String(id), which));
 function managerKeys(t, data) {
   const tabId = t.id, r = R(tabId);
-  if (!r.proc) { if (data.includes('\r')) startPty(t); return; }
+  if (!r.proc) { if (data.includes('\r')) { r.enterAt = Date.now(); startPty(t); } return; }
   if (!notTyping(data)) r.lastManagerInput = Date.now();
   if (typing.hold(r, data)) return; // HQ is pasting a message there (about 0.4 s): given back right after its Enter
   if (remotes.hold(tabId, data)) return; // HQ is typing /remote-control into the tab: given back right after
@@ -1981,7 +2008,9 @@ function managerKeys(t, data) {
   // the manager answering an approval prompt: leave the amber state right away
   // A dialog can stay open after that key (the next step of a question, a multi-select, a "tell Claude" field) and
   // send no hook: keep the tab out of the quiet rule until Claude really moves on (src/typing.js, quietIdle).
-  if (r.live === 'needs_approval' && /^(\r|\x1b|[1-9yn])$/i.test(data)) { r.ready = true; r.approvalAnswered = true; setLive(t, 'working'); }
+  if (r.live !== 'needs_approval' || !/^(\r|\x1b|[1-9yn])$/i.test(data)) return;
+  // not up yet: "starting" again after an answer, and a start that hangs keeps waiting for the manager (src/start-watch.js)
+  if (!r.startUp) { if (startWatch.answered(r)) setLive(t, 'starting'); } else { r.ready = true; r.approvalAnswered = true; setLive(t, 'working'); }
 }
 ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
   if (!(cols > 10 && rows > 3) || !tabById(tabId)) return; // a hidden or collapsed terminal reports nonsense: ignore it

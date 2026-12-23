@@ -1,0 +1,61 @@
+// Which Windows notifications a session causes (src/notices.js), through the real setLive, hooks and card notes of main.js
+const test = require('node:test'), assert = require('node:assert');
+const { partOf } = require('./helpers/part-of');
+const notices = require('../src/notices');
+
+// the real setLive with a pretend window; said = the notifications
+function bench(role = 'worker', o = {}) {
+  const r = { queue: [], live: 'starting' }, said = [], tab = { id: 't', name: 'One', role };
+  const set = partOf('main.js', 'function setLive(', { R: () => r, notices, push: () => {}, flushQueue: () => {}, setTimeout: () => {}, win: { isFocused: () => !!o.focused }, state: { board: { t: { headline: 'H' } } }, notify: (...a) => said.push(a[0]), askNotice: (t) => [t.name + ' needs your approval'] });
+  const hook = (e) => (e.hook_event_name === 'PermissionRequest' ? set(tab, 'needs_approval', notices.askKey(e)) : set(tab, 'needs_approval'));
+  return { r, said, tab, set: (l) => set(tab, l), ask: (cmd) => hook({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: cmd } }), remind: () => hook({ hook_event_name: 'Notification' }) };
+}
+const snap = (...rows) => ({ rows, x: 0, y: 0, cells: [] });
+const question = (q, w = 0) => snap('─'.repeat(40), ...(w ? [q.slice(0, w), q.slice(w)] : [q]), '❯ 1. Yes', '  2. No', '', 'Esc to cancel');
+const NONE = snap('* Working…', 'some text');
+
+test('a worker that finished makes no notification; the Team Lead and the Assistant do, in the background only', () => {
+  for (const [role, want] of [['worker', []], [undefined, []], ['lead', ['One finished']], ['assistant', ['One finished']]]) {
+    const b = bench(role); b.set('working'); b.set('waiting'); assert.deepStrictEqual(b.said, want, String(role));
+    const f = bench(role, { focused: true }); f.set('working'); f.set('waiting'); assert.deepStrictEqual(f.said, []);
+  }
+});
+test('a worker that needs input or is blocked makes no notification, the Assistant does, unless skipped', () => {
+  const said = [], opts = (skip) => partOf('main.js', 'const delivery = createDelivery(', { createDelivery: (x) => x, notices, skipped: { isSkipped: () => skip }, notify: (...a) => said.push(a[0]), R: 0, log: 0, queueChanged: 0, flushQueue: 0 }, { end: '\n});', wrap: (s) => s.replace('const delivery = ', '').replace(/;$/, '') });
+  for (const status of ['needs_input', 'blocked']) for (const role of ['worker', undefined]) opts(false).notify({ name: 'W', role }, { status, needs: 'x' });
+  assert.deepStrictEqual(said, []);
+  opts(false).notify({ name: 'A', role: 'assistant' }, { status: 'needs_input', needs: 'x' }); opts(false).notify({ name: 'A', role: 'assistant' }, { status: 'blocked', needs: 'x' });
+  opts(true).notify({ name: 'A', role: 'assistant' }, { status: 'blocked', needs: 'x' });
+  assert.deepStrictEqual(said, ['A: needs you', 'A: blocked']);
+});
+test('a question only the manager can answer makes one for any session', () => {
+  for (const role of ['worker', 'lead', 'assistant']) { const b = bench(role, { focused: true }); b.remind(); assert.deepStrictEqual(b.said, ['One needs your approval'], role); }
+});
+test('the same question still on the screen: once, whatever the hooks say', () => {
+  const b = bench(); b.ask('rm x'); assert.strictEqual(b.said.length, 1);
+  for (let i = 0; i < 4; i++) { notices.look(b.r, question('Run rm x?')); b.set('working'); notices.look(b.r, question('Run rm x?', i + 3)); b.remind(); }
+  b.set('working'); b.ask('rm x'); assert.strictEqual(b.said.length, 1);
+  notices.look(b.r, NONE); notices.look(b.r, NONE); b.set('working'); b.remind(); // needs_approval and no list of answers HQ can read: still there
+  assert.strictEqual(b.said.length, 1);
+});
+test('the next question makes one again', () => {
+  const a = bench(); a.ask('rm x'); a.set('working'); a.ask('rm y'); assert.strictEqual(a.said.length, 2, 'another command, at once');
+  const b = bench(); b.ask('rm x'); notices.look(b.r, question('Run rm x?')); b.set('working');
+  notices.look(b.r, NONE); b.remind(); assert.strictEqual(b.said.length, 1, 'one look can meet a redraw');
+  b.set('working'); notices.look(b.r, question('Run rm x?')); notices.look(b.r, NONE); b.remind(); assert.strictEqual(b.said.length, 1, 'two looks in a row');
+  b.set('working'); notices.look(b.r, NONE); notices.look(b.r, NONE); b.ask('rm x'); assert.strictEqual(b.said.length, 2, 'the same command later on');
+  const c = bench(); c.ask('rm x'); notices.look(c.r, question('Run rm x?')); c.set('working'); notices.look(c.r, question('Fetch y?')); c.remind(); assert.strictEqual(c.said.length, 2, 'another one in its place');
+});
+test('a question no hook told about: once, and not while the manager is typing in that tab', () => {
+  const r = {}; assert.strictEqual(notices.seen(r), true); assert.strictEqual(notices.seen(r), false);
+  const b = bench(); assert.strictEqual(notices.seen(b.r), true); b.remind(); assert.deepStrictEqual(b.said, [], 'the hook comes later: no second one');
+  const t = 1e9; assert.strictEqual(notices.seen({ lastManagerInput: t - 5000 }, t), false); assert.strictEqual(notices.seen({ lastManagerInput: t - 61000 }, t), true);
+});
+test('main.js: the hook says which question it is, the screen is looked at, a new start forgets', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../src/main.js'), 'utf8');
+  assert.match(src, /case 'PermissionRequest':\s+setLive\(tab, 'needs_approval', notices\.askKey\(ev\)\)/);
+  assert.match(src, /r\.screen && r\.asked\) \{ await r\.screen\.settle\(\); if \(r\.screen\) notices\.look\(r, r\.screen\.snap\(\)\)/);
+  assert.match(src, /if \(!was && notices\.seen\(r\)\) notify\(\.\.\.askNotice\(t\)\)/);
+  assert.match(src, /r\.quietIdle = false; r\.asked = null; idleNote\.started/);
+  assert.strictEqual(notices.askKey({}), ''); assert.notStrictEqual(notices.askKey({ tool_name: 'A', tool_input: 1 }), notices.askKey({ tool_name: 'A', tool_input: 2 }));
+});

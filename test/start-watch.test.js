@@ -100,11 +100,21 @@ test('one that still prints is never ended; after a minute the Team Lead is told
   b.pass(60); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [1, 0, 1]);
   b.up(); assert.deepStrictEqual(b.ups, [true]);
 });
-test('left alone: a question on its screen, nothing waiting for it, keys of the manager, a session that is up', () => {
-  for (const set of [(b) => { b.asks = true; }, (b) => { b.owes = 0; }, (b) => { b.r.lastManagerInput = b.now + 1; }, (b) => b.up()]) {
+test('left alone: a question on its screen, nothing waiting for it, a session that is up', () => {
+  for (const set of [(b) => { b.asks = true; }, (b) => { b.owes = 0; }, (b) => b.up()]) {
     const b = bench(); b.begin(); set(b); b.pass(100);
     assert.deepStrictEqual([b.starts, b.ended, b.notes], [1, 0, []]);
   }
+});
+test('after keys of the manager or an answered question it is never ended, but told when it does not report', () => {
+  const a = bench(); a.begin(); a.r.lastManagerInput = a.now + 1; a.pass(19); assert.strictEqual(a.notes.length, 0); a.pass(60);
+  assert.deepStrictEqual([a.starts, a.ended, a.notes.length], [1, 0, 1]);
+  const b = bench(); b.begin(); b.asks = true; b.pass(60); b.r.startOut = 'trust?'; assert.strictEqual(b.w.answered(b.r), true); b.asks = false;
+  assert.strictEqual(b.r.startOut, ''); b.pass(19); assert.strictEqual(b.notes.length, 0, 'the 20 seconds begin again');
+  b.pass(5); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [1, 0, 1]);
+  const d = bench(); d.begin(); assert.strictEqual(d.w.answered(d.r), false, 'nothing on its screen: no answer');
+  const c = bench(); c.shown = true; c.begin(); c.pass(30); assert.strictEqual(c.w.answered(c.r), false, 'nothing was asked: it still waits for the manager');
+  c.asks = true; assert.strictEqual(c.w.answered(c.r), false);
 });
 test('a PC that slept does not count as time without a report', () => {
   const b = bench(); b.begin(); b.pass(5); b.now += 3600e3; b.pass(10);
@@ -128,14 +138,14 @@ test('what npm leaves at claude.exe during an update is not a program', async ()
 });
 
 // ------------------------------------------------------------ main.js
-function start({ hold = false, retry = true, pid = 7, role = 'worker', resume = true } = {}) {
-  const tab = { id: 't', name: 'One', cwd: __dirname, role, sessionId: 'old', initialTask: 'the task' }, r = { queue: [] }, seen = { live: [], spawns: 0 };
+function start({ hold = false, retry = true, pid = 7, role = 'worker', resume = true, talked } = {}) {
+  const tab = { id: 't', name: 'One', cwd: __dirname, role, sessionId: 'old', initialTask: 'the task', talked }, r = { queue: [] }, seen = { live: [], spawns: 0 };
   const fake = { pid, onData() {}, onExit(f) { seen.exit = f; }, write() {} };
   const no = () => {};
   const base = { fs, path, crypto: { randomUUID: () => 'new' }, R: () => r, endingSessions: false, ending: new Map(), lastSize: { cols: 80, rows: 24 }, CLAUDE: { file: 'x', pre: [] }, SESS_DIR: os.tmpdir(), TAB_ENV_DROP: [], TRACE: null,
     writeSessionFiles: () => ({ mcpPath: 'm', setPath: 's' }), transcripts: { find: () => (resume ? 'f' : null) }, roles: { sessionArgs: () => [] }, remotes: { args: () => [], spawned: no, exited: no }, runConfig: () => ({}), runTag: () => '',
     lessons: { compose: () => ({ text: '', held: [] }) }, lessonMemory: { begins: no }, prompts: { system: () => '', brief: (t) => 'BRIEF ' + t.initialTask }, idleNote: { started: no }, stepGate: { started: no }, typeLock: { output: no }, state: {}, log: no, save: no,
-    emit: (_i, s) => { seen.said = (seen.said || '') + s; }, setLive: (_t, l) => seen.live.push(l), createScreen: () => ({}), pty: { spawn: (_f, a) => { seen.spawns++; seen.args = a; return fake; } }, tabById: () => tab, setTimeout: no, rememberLeadSession: () => { seen.fresh = true; },
+    emit: (_i, s) => { seen.said = (seen.said || '') + s; }, setLive: (_t, l) => seen.live.push(l), createScreen: () => ({}), pty: { spawn: (_f, a) => { seen.spawns++; seen.args = a; return fake; } }, tabById: () => tab, setTimeout: no, hasTalked: (t) => { t.talked = t.sessionId; }, leadFileGone: () => { seen.gone = true; },
     resolveLessonFolder: no, worktree: { known: () => __dirname }, START_PROMPT_RX: /x/, termText: String, colourCheck: no,
     startWatch: { hold: () => hold, spawned: () => { seen.watched = true; }, exited: (_t, code, began) => { seen.ended = [code, began]; return retry; } } };
   fs.mkdirSync(path.join(os.tmpdir(), 't'), { recursive: true });
@@ -151,7 +161,7 @@ test('main: a start is watched, and a new worker\'s task stays until Claude is u
 });
 test('main: when Windows made no process, the conversation is kept and the start goes to the watch', () => {
   const a = start({ role: 'lead', pid: 0 }); a.seen.exit({ exitCode: 216 });
-  assert.deepStrictEqual([a.tab.sessionId, a.seen.fresh, a.seen.ended, a.seen.live.at(-1)], ['old', undefined, [216, false], 'starting']);
+  assert.deepStrictEqual([a.tab.sessionId, a.seen.ended, a.seen.live.at(-1)], ['old', [216, false], 'starting']);
   const b = start({ pid: 0, retry: false }); b.seen.exit({ exitCode: 216 });
   assert.strictEqual(b.seen.live.at(-1), 'exited'); assert.doesNotMatch(b.seen.said || '', /Claude exited/);
 });
@@ -161,6 +171,29 @@ test('main: the Team Lead never gets a new conversation by itself; a worker only
   assert.deepStrictEqual(go('lead', 'No conversation found'), ['old', [1, true]]);
   assert.deepStrictEqual(go('worker'), ['old', [1, true]]);
   assert.deepStrictEqual(go('worker', 'No conversation found'), ['new', undefined]);
+});
+test('main: the Team Lead is not started when the file of its conversation is gone; a new one without a file is', () => {
+  const go = (o) => { const a = start(o); return [a.seen.spawns, !!a.seen.gone, a.tab.talked]; };
+  assert.deepStrictEqual(go({ role: 'lead' }), [1, false, 'old'], 'the file is there: remembered');
+  assert.deepStrictEqual(go({ role: 'lead', resume: false, talked: 'old' }), [0, true, 'old']);
+  assert.deepStrictEqual(go({ role: 'lead', resume: false, talked: 'another' }), [1, false, 'another']);
+  assert.deepStrictEqual(go({ role: 'lead', resume: false }), [1, false, undefined]);
+  assert.deepStrictEqual(go({ resume: false, talked: 'old' }), [1, false, 'old'], 'a worker as before');
+  const r = {}, out = [], base = { R: () => r, log: () => {}, setLive: (_t, l) => out.push(l), emit: (_i, s) => out.push(s), notify: () => out.push('note') };
+  const gone = partOf('main.js', 'function leadFileGone(', base), t = { id: 'l', name: 'Team Lead', sessionId: 'old' };
+  gone(t); assert.deepStrictEqual([out[0], out.length, out[2]], ['exited', 3, 'note']); assert.match(out[1], /old\.jsonl/);
+  gone(t); assert.strictEqual(out.length, 4, 'HQ trying again says nothing new');
+  r.enterAt = Date.now(); gone(t); assert.strictEqual(out.length, 6, 'Enter gets the answer again');
+  const tab = { role: 'lead', sessionId: 'x' }, saved = []; const talk = partOf('main.js', 'function hasTalked(', { save: () => saved.push(1) }, { end: '\n' }); talk(tab); talk(tab); assert.deepStrictEqual([tab.talked, saved.length], ['x', 1]);
+  const ctx = partOf('main.js', 'function updateContext(', { R: () => ({}), transcripts: { lastContext: (id) => (id === 'x' ? 5 : null) }, changed: () => {}, hasTalked: (y) => saved.push(y.sessionId) });
+  ctx({ role: 'lead', sessionId: 'x' }, true); ctx({ role: 'lead', sessionId: 'new' }, true); assert.deepStrictEqual(saved, [1, 'x']);
+});
+test('main: a key in a start that hangs does not make it look at work', () => {
+  const r = { proc: { write: () => {} }, live: 'needs_approval' }, set = []; let yes = false;
+  const key = partOf('main.js', 'function managerKeys(', { R: () => r, startPty: () => {}, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: (_t, l) => set.push(l), startWatch: { answered: () => yes } });
+  key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [[], undefined]);
+  yes = true; key({ id: 't' }, 'a'); assert.deepStrictEqual(set, []); key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting'], undefined]);
+  r.startUp = true; key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting', 'working'], true]);
 });
 // the real watch settings of main.js on a real headless screen
 test('main: what counts as a question, and what the Team Lead is told', async () => {
@@ -176,7 +209,8 @@ test('main: what counts as a question, and what the Team Lead is told', async ()
   const rule = '─'.repeat(80); await see(`● Done.\r\n\r\n${rule}\r\n❯ \r\n${rule}\r\n\x1b[4;3H`); assert.strictEqual(o.mayAsk({ id: 't' }), false);
   const why = partOf('main.js', 'function waitReason(', { R: () => r, prompting: new Map([['t', {}]]) }); r.proc = {}; r.live = 'starting';
   assert.match(why({ id: 't' }, true), /only the manager can answer/); assert.strictEqual(why({ id: 'u' }, true), 'the session is starting');
-  const waits = partOf('main.js', 'function startWaits(', { R: () => r, startOwes: () => 1 });
+  const waits = partOf('main.js', 'function startWaits(', { R: () => r, startOwes: () => 1, START_WAY_OUT: 'WAY OUT' });
+  assert.match(waits({ id: 't' }), /once it is up\. Don't send it again\. WAY OUT/); r.startMayAsk = false; assert.match(waits({ id: 't' }), /once that is answered\. Don't send it again\.$/);
   assert.match(waits({ id: 't' }), /a message\) is not delivered yet/); r.startUp = true; assert.strictEqual(waits({ id: 't' }), '');
 });
 test('main: SessionStart and the first hq call both say that it is up', () => {
@@ -187,15 +221,18 @@ test('main: SessionStart and the first hq call both say that it is up', () => {
 });
 test('main: the note names the session and says that nothing was delivered; send_to_session does not claim success', async () => {
   const lead = { id: 'l', name: 'Team Lead', role: 'lead' }, t = { id: 't', name: 'One', cwd: 'D:\\x' }, r = { live: 'paused', queue: [] }, notes = [];
-  const base = { R: () => r, rt: new Map([['t', r]]), emit: () => {}, setLive: (_t, l) => { r.live = l; }, waitingHint: () => {}, tellLead: (m) => notes.push(m), notify: (...a) => notes.push('to the manager: ' + a[0]), startOwes: () => 1 };
+  const base = { R: () => r, rt: new Map([['t', r]]), emit: () => {}, setLive: (_t, l) => { r.live = l; }, waitingHint: () => {}, tellLead: (m) => notes.push(m), notify: (...a) => notes.push('to the manager: ' + a[0]), startOwes: () => 1, START_WAY_OUT: 'WAY OUT', prompting: new Map() };
   const fail = partOf('main.js', 'function startFailed(', base);
   fail(t, 'it hung', true); assert.match(notes[0], /"One" did not come up: it hung\. The message for it was not delivered/); assert.strictEqual(r.live, 'exited');
-  fail(t, 'it hung', false); assert.strictEqual(notes.length, 1);
+  fail(t, 'it hung', false); assert.strictEqual(notes.length, 1); assert.match(notes[0], /any short message/);
+  r.proc = {}; fail(t, 'it hung', true); assert.match(notes.pop(), /Its Claude still runs\. WAY OUT/); r.proc = null;
   fail(lead, 'it hung', false); assert.match(notes[1], /^to the manager: The Team Lead did not start/);
   let after = () => {};
   const call = partOf('main.js', 'async function callTool(', { ...base, isLead: () => true, findSessionStrict: () => t, canType: () => false, liveLabel: (l) => l, sendText: () => after(), steps: { way: () => '' }, log: () => {}, keys: {}, state: { tabs: [] } });
   const say = (f) => { r.live = 'paused'; r.startFailed = ''; r.startWait = null; r.proc = null; after = f; return call(lead, 'send_to_session', { session: 'One', message: 'x' }); };
   assert.match(await say(() => { r.proc = {}; r.live = 'starting'; }), /^Not delivered yet: One was paused\. It is being started now/);
   assert.match(await say(() => { r.startWait = { why: 'updating' }; r.live = 'starting'; }), /^Not delivered yet: One was paused\. updating; it starts right after/);
+  for (const k of ['startTold', 'startMayAsk']) { assert.match(await say(() => { r.proc = {}; r[k] = true; }), /^Not delivered yet: One was started and has not reported since\. .*does not start it again by itself\. WAY OUT$/); r[k] = false; }
+  base.prompting.set('t', {}); assert.match(await say(() => { r.proc = {}; }), /asks something at its start that only the manager can answer/);
   assert.match(await say(() => { r.live = 'exited'; }), /^NOT DELIVERED: One could not be started \(its folder was not found: D:\\x\)/);
 });
