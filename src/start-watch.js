@@ -99,7 +99,7 @@ function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, 
     if (!r.proc || r.ready || r.startUp || r.startTold) return;
     if (!r.startAsked && asking(r)) r.startAsked = true;
     r.startAge = (r.startAge || 0) + Math.min(gap, 2 * TICK_MS); // a PC that slept did not give it time to start
-    if (r.startAge < UP_MS || !owes(tab) || r.startAsked || typed(r)) return;
+    if (r.startAge < UP_MS || !owes(tab) || asking(r)) return;
     const prints = t - (r.lastOut || 0) < PRINTS_MS;
     if (prints && r.startAge < SLOW_MS) return;
     const why = `Claude has not reported ${Math.round(r.startAge / 1000)} seconds after its start`;
@@ -109,9 +109,16 @@ function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, 
       if (!mayAsk(tab)) giveUp(tab, r, why);
       return;
     }
-    if (prints) giveUp(tab, r, why); // at work, though nothing is to be seen: never ended
+    if (prints || r.startAsked || typed(r)) giveUp(tab, r, why); // at work, or somebody was at work in it: never ended
     else if (again(tab, r, why)) { end(tab); start(tab); return; }
     r.startTold = true; // left running: it may still come up
+  }
+  // A key that may answer something (Enter, Esc, a number, y, n) while it is not up yet. An answered question: the 20 seconds
+  // begin again. Anything else on its screen stays what it was: it still waits for the manager. True: answered
+  function answered(r) {
+    if (!asking(r) || r.startTold) return false;
+    r.startAsked = true; r.startOut = ''; r.startAge = 0;
+    return true;
   }
   // Claude reported: it is up
   function up(tab) {
@@ -121,7 +128,7 @@ function createStartWatch({ log, R, alive, notStartable, lookAgain, start, end, 
     r.startUp = true; r.startTries = r.startNoted = 0; r.startFailed = '';
     cameUp(tab, told);
   }
-  return { hold, spawned, exited, tick, up };
+  return { hold, spawned, exited, tick, answered, up };
 }
 
 module.exports = { createStartWatch, endWhy, WAIT_MS, LOOK_MS, UP_MS, SLOW_MS, AGAIN_MS, TICK_MS };

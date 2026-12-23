@@ -725,8 +725,10 @@ once, or that Claude does not report within 20 seconds, is made once more. If th
 session's name, the reason and that the message was not delivered. The message (or a new worker's task) is kept and goes in
 when the session starts. Only a session with an empty screen is ended for this. Whatever stands on it may be a question (the first
 run, a damaged settings file, a login), so HQ leaves it alone, puts it on your to-do list and tells the Team Lead that it waits for
-you. End it there and it stays ended. The Team Lead itself never gets a new conversation because a start failed: HQ tries it once
-more, then its tab shows the reason; press Enter to try again, or start a new conversation in the tab's menu. `send_to_session` says *Not
+you. End it there and it stays ended. If it hangs there without a question, only you can start it again: right-click its tab, *Restart
+Claude (resume)*; what waited for it goes in then. The Team Lead itself never gets a new conversation because a start failed: HQ tries it once
+more, then its tab shows the reason; press Enter to try again, or start a new conversation in the tab's menu. The same when the file of
+its conversation is gone from the disk: nothing is started, instead of an empty conversation (since 0.23.2). `send_to_session` says *Not
 delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: `src/start-watch.js`.
 
 ## Known limits
@@ -738,6 +740,9 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
+- **0.23.2** Three small corrections for sessions that do not come up: the Team Lead is told the way out when one hangs with something
+  on its screen, also when it sends again; Enter in such a tab no longer makes it look at work; the Team Lead is not started
+  with an empty conversation when its file is gone from the disk.
 - **0.23.1** Sessions woken while Claude Code updated itself no longer stay stopped until you click them: HQ waits for the update,
   tries once more, and tells the Team Lead when a session does not come up or waits for you at a question. A new worker keeps
   its task when a start fails. The Team Lead keeps its conversation: only you start a new one.
