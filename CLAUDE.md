@@ -15,6 +15,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
 | A worker's tab: strip, bar, keyboard, narrow windows | `npm run test:lock` (`-- --shots <dir>`; `-- --no-lock` must fail), about 1 minute. What reaches a worker: `test/type-lock.test.js` (`HQ_TEST_NO_LOCK=1` must fail) |
+| Sessions that do not come up, and waking many during an update of Claude Code | `npm run test:start`, about 1 minute: hidden HQ, a stand-in for claude.exe (`test/helpers/fake-claude.cs`), no model |
 | Unit tests and repo rules | `npm test`: also checks CSS scoping, `overflow-wrap` on text boxes, secrets deleted from the environment, no stray control characters or mixed line endings |
 | Read a Claude terminal / drive its input box | `test/helpers/pty-screen.js` (`screenOf`, `createDriver`) |
 | Capture Claude's real cursor walk | `node scripts/capture-walk.js "<text>" --out test/fixtures/x.json`, then `test/helpers/fake-claude.js` |
@@ -102,6 +103,10 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - What a card asks and the note to the Team Lead are held while messages wait (src/note-hold.js). Show a card to the
   manager through `cardView` (main.js), never `state.board` directly. Test such timing with
   `test/helpers/fake-worker.js` (real modules, a clock the test moves).
+- Claude Code's npm update leaves claude.exe missing, then a text file, for some seconds. Whatever starts it must look with
+  `notStartable` (src/claude-bin.js) first. A process with number 0 at its exit never began: that says nothing about the
+  conversation. A session is up only after `startWatch.up` (SessionStart or its first hq call); give up nothing (its task) before.
+- HQ ends a session that does not come up only while its screen is empty: any text may be a question, in words HQ does not know.
 - HQ shows waiting prompts (src/prompt-watch.js) and never answers one: no code may send a key to a permission, trust or
   question prompt, pre-accept it, or change permission settings. `test/fixtures/prompt-screens.json` has real prompt
   screens; take new ones with `dev:cmd '{"type":"screen","tab":...}'` after a Claude Code update.

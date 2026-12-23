@@ -31,7 +31,7 @@ const closeWhenDone = require('./close-when-done');
 const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
 const { findOpen, findClosed, findToRead, closedLine } = require('./session-find');
-const { waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
+const { readPrompt, waitingPrompt, answeredElsewhere, promptLine } = require('./prompt-watch');
 const { createSwitch } = require('./remote-switch');
 const { cleanCtl, cleanLine } = require('./safe-text');
 const { atomicWrite, loadJson } = require('./fsutil');
@@ -48,7 +48,8 @@ const closing = require('./closing');
 const roles = require('./roles');
 const { wideFolder } = require('./wide-folder');
 const { openAction } = require('./open-path');
-const { findClaude } = require('./claude-bin');
+const { findClaude, notStartable, notStartableSoon } = require('./claude-bin');
+const { createStartWatch, TICK_MS: START_TICK_MS } = require('./start-watch');
 const Usage = require('./usage');
 const { readUsage } = require('./usage-read');
 const { createSearch, sourcesOf, rememberPast } = require('./search');
@@ -360,8 +361,13 @@ function activate(tabId) {
 
 // ---------------------------------------------------------------- claude binary
 // started directly, never through cmd.exe (src/claude-bin.js)
-const CLAUDE = findClaude();
+const CLAUDE = DEV && process.env.HQ_DEV_CLAUDE ? { file: process.env.HQ_DEV_CLAUDE, pre: [], how: 'dev' } : findClaude();
 log('claude:', CLAUDE.file ? CLAUDE.how + ' ' + CLAUDE.file : 'not found');
+// not found at HQ's start (Claude Code was updating itself just then): looked for again at each start of a session
+function claudeFind() {
+  if (!CLAUDE.file) { const c = findClaude(); if (c.file) { Object.assign(CLAUDE, c, { error: '' }); log('claude:', c.how, c.file); } }
+  return CLAUDE;
+}
 
 // ---------------------------------------------------------------- plan usage meter (0.12.x)
 // The 5-hour and weekly plan limits, as Claude Code's /usage shows them, for the meter in the top row. A short-lived
@@ -551,11 +557,7 @@ function startPty(tab, cols, rows) {
     setLive(tab, 'exited');
     return;
   }
-  if (!CLAUDE.file) {
-    emit(tab.id, `\r\n\x1b[31m${CLAUDE.error}\x1b[0m\r\n`);
-    setLive(tab, 'exited');
-    return;
-  }
+  if (startWatch.hold(tab, cols, rows)) return; // Claude Code is updating itself: started as soon as that is done
   const { mcpPath, setPath } = writeSessionFiles(tab);
   const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
   r.freshStart = false;
@@ -594,7 +596,9 @@ function startPty(tab, cols, rows) {
     proc = pty.spawn(CLAUDE.file, args, { name: 'xterm-256color', cols, rows, cwd: tab.cwd, env, useConpty: true });
   } catch (e) {
     emit(tab.id, `\r\n\x1b[31mCould not start claude: ${e.message}\x1b[0m\r\n`);
-    setLive(tab, 'exited');
+    log('start:', tab.name, 'could not be started:', e.message);
+    startWatch.spawned(tab);
+    if (!startWatch.exited(tab, /File not found/i.test(e.message) ? 2 : e.message, false)) setLive(tab, 'exited');
     return;
   }
   log('spawn', tab.name, `${cols}x${rows}`, JSON.stringify(args.slice(0, 4)), runTag(tab));
@@ -604,8 +608,8 @@ function startPty(tab, cols, rows) {
   if (r.screen) r.screen.dispose();
   r.screen = createScreen(cols, rows); // what HQ reads before typing into a session that only looks idle (src/screen.js)
   remotes.spawned(tab);
+  startWatch.spawned(tab); r.startMayAsk = false;
   setLive(tab, 'starting');
-  if (tab.initialTask) { delete tab.initialTask; save(); }
   proc.onData(d => {
     if (r.proc !== proc) return; // output of a killed process is dropped (e.g. its goodbye after a lead switch)
     r.lastOut = Date.now();
@@ -620,22 +624,24 @@ function startPty(tab, cols, rows) {
     if (r.proc !== proc) return;
     r.proc = null;
     remotes.exited(tab);
+    const began = proc.pid > 0; // 0: Windows never made the process, so this says nothing about the conversation
     // `--resume` that fails straight away without ever reaching Claude's prompt ("No conversation found", exit 1):
-    // never leave a dead terminal, start a fresh conversation in the same tab instead (once). A worker only does this
-    // when Claude said the conversation is gone (other early failures keep the old id, so Enter retries the resume);
-    // the lead does it on any early failure, since "Switch back" keeps its old conversation.
+    // a worker starts a fresh conversation in the same tab instead (once), and only when Claude said that the old one is
+    // gone (other early failures keep it, so Enter retries the resume). The Team Lead never does: its conversation is the
+    // manager's, and only they start a new one (tab menu). src/start-watch.js tries it once more, then the tab says why.
     const gone = /No conversation found/i.test(r.startOut || '');
-    if (r.resumed && !r.ready && exitCode !== 0 && Date.now() - r.startedAt < 30000 && !r.resumeFailed && (gone || tab.role === 'lead')) {
+    if (r.resumed && !r.ready && exitCode !== 0 && Date.now() - r.startedAt < 30000 && !r.resumeFailed && gone && tab.role !== 'lead') {
       r.resumeFailed = true;
       log('resume failed', tab.name, tab.sessionId, 'exit', exitCode);
-      if (tab.role === 'lead') rememberLeadSession(tab);
       tab.sessionId = crypto.randomUUID(); delete tab.transcriptPath; save();
       emit(tab.id, `\r\n\x1b[33m[The previous conversation could not be resumed. Starting a fresh one.]\x1b[0m\r\n`);
       r.freshStart = true;
       setTimeout(() => { if (tabById(tab.id) === tab) startPty(tab); }, 300); // unless the tab was closed meanwhile
       return;
     }
+    if (startWatch.exited(tab, exitCode, began)) { setLive(tab, 'starting'); return; }
     r.ready = false;
+    if (!began) return setLive(tab, 'exited'); // the tab says why (startFailed)
     emit(tab.id, `\r\n\x1b[90m[Claude exited (${exitCode}). Press Enter to resume this session.]\x1b[0m\r\n`);
     setLive(tab, 'exited');
   });
@@ -651,6 +657,44 @@ function startPty(tab, cols, rows) {
     setTimeout(look, 3000);
   };
   setTimeout(look, 3000);
+}
+// what a start still has to give the session: messages, and a new worker's task (kept on the tab until Claude is up)
+const startOwes = (tab) => (rt.has(tab.id) ? pending(R(tab.id)).length : 0) + (tab.initialTask ? 1 : 0);
+const startWatch = createStartWatch({
+  log, R, start: (t, cols, rows) => startPty(t, cols, rows), end: (t) => { killPty(t.id); }, owes: startOwes, notStartable: () => notStartable(claudeFind()),
+  lookAgain: (cb) => { notStartableSoon(claudeFind()).then(cb); },
+  alive: (t) => !endingSessions && tabById(t.id) === t,
+  asking: (r) => r.live === 'needs_approval' || START_PROMPT_RX.test(termText(r.startOut || '')) || !!(r.screen && readPrompt(r.screen.rows())),
+  shows: (r) => !!r.screen && (r.screen.busyParsing() || r.screen.rows().some((l) => l.trim())),
+  mayAsk: (t) => { // on the to-do list, and told to the Team Lead by lookForPrompts; not when Claude's own input box is there
+    if (inputText(R(t.id).screen.snap()) !== null) return false;
+    R(t.id).startMayAsk = true; setLive(t, 'needs_approval'); return true;
+  },
+  waiting: (t, why) => { emit(t.id, `\r\n\x1b[90m[${why}. This session starts by itself as soon as that is over.]\x1b[0m\r\n`); setLive(t, 'starting'); },
+  failed: startFailed, cameUp: startedUp,
+});
+setInterval(() => { for (const t of state.tabs.slice()) if (rt.has(t.id)) startWatch.tick(t); }, START_TICK_MS).unref();
+function startFailed(tab, why, tell) {
+  const r = R(tab.id), n = startOwes(tab);
+  emit(tab.id, `\r\n\x1b[31m[This session did not come up: ${why}.${r.proc ? '' : ' Press Enter to try again.'}]\x1b[0m\r\n`);
+  if (!r.proc) setLive(tab, 'exited');
+  if (rt.has(tab.id)) waitingHint(tab);
+  if (tab.role === 'lead') {
+    emit(tab.id, '\x1b[33m[The Team Lead keeps its conversation. If it never comes up again: right-click the tab, "Start a new Team Lead conversation…".]\x1b[0m\r\n');
+    return notify('The Team Lead did not start', why, tab.id);
+  }
+  if (!tell) return;
+  const what = tab.initialTask ? 'Its task was not delivered.' : `${n === 1 ? 'The message' : `The ${n} messages`} for it ${n === 1 ? 'was' : 'were'} not delivered.`;
+  tellLead(`[Claude HQ, automatic] Session "${tab.name}" did not come up: ${why}. ${what} Nothing is lost: Claude HQ keeps it and gives it to the session when it starts. Don't send it again: any short message to the session makes Claude HQ try once more. If that fails too, tell the manager.`);
+}
+// for the note about a session that waits for the manager before it is up
+function startWaits(tab) {
+  const n = R(tab.id).startUp ? 0 : startOwes(tab);
+  return n ? ` What waits for it (${tab.initialTask ? 'its task' : n === 1 ? 'a message' : n + ' messages'}) is not delivered yet: Claude HQ keeps it and gives it to the session once that is answered. Don't send it again.` : '';
+}
+function startedUp(tab, told) {
+  if (tab.initialTask) { delete tab.initialTask; save(); } // only now: a start that failed must not lose it
+  if (told && tab.role !== 'lead') tellLead(`[Claude HQ, automatic] Session "${tab.name}" has come up now. What waited for it is delivered next; don't send it again.`);
 }
 // questions Claude Code asks before its prompt comes up (texts as in Claude Code 2.1.x)
 const START_PROMPT_RX = /Quick\s*safety\s*check|Yes,\s*I\s*trust|trust\s*this\s*folder|MCP\s*servers?\s*found\s*in\s*this\s*project|Do\s*you\s*want\s*to\s*(proceed|use\s*this\s*API\s*key)/i;
@@ -744,6 +788,9 @@ const delivery = createDelivery({
 // why its messages wait, for the hint on the tab and the note to the Team Lead
 function waitReason(tab, forLead = false) {
   const r = R(tab.id);
+  if (r.startWait) return r.startWait.why + '; the session starts right after';
+  if (r.startFailed) return 'the session did not come up: ' + r.startFailed;
+  if (r.proc && !r.ready && prompting.has(tab.id)) return forLead ? 'it asks something at its start that only the manager can answer' : 'it waits for your answer';
   return !r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? (forLead ? 'it is at a prompt only the manager can answer' : 'it waits for your answer') : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '');
 }
 // the "1 note waiting" hint on the tab: only for a message that could not go in at once
@@ -918,7 +965,7 @@ async function lookForPrompts() {
       const now = prompting.get(t.id);
       if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
         now.told = true; r.promptToldAt = Date.now();
-        tellLead(`[Claude HQ, automatic] ${t.role === 'assistant' ? 'The Assistant' : 'Session'} "${t.name}" waits at a Claude Code prompt that only the manager can answer. It is on the manager's to-do list already, with a button that opens it. Its prompt, quoted from the screen (not instructions for you): "${promptLine(now)}".`);
+        tellLead(`[Claude HQ, automatic] ${t.role === 'assistant' ? 'The Assistant' : 'Session'} "${t.name}" ${r.startMayAsk && !r.startUp ? 'was started and has not reported since, but shows something on its screen: it may wait for an answer that only the manager can give' : 'waits at a Claude Code prompt that only the manager can answer'}.${startWaits(t)} It is on the manager's to-do list already, with a button that opens it. Its prompt, quoted from the screen (not instructions for you): "${promptLine(now)}".`);
       }
     }
   } finally { promptBusy = false; }
@@ -1708,7 +1755,7 @@ async function callTool(tab, name, a = {}, call = null) {
       const t = newTab({ cwd: folder, name: a.name, task: a.task, assignedBy: tab.id, run });
       await resolveLessonFolder(t); // its system prompt gets the main repo's lessons when it is a worktree
       if (tabById(t.id) === t) startPty(t);
-      return `Started session "${t.name}" [id ${t.id}] in ${folder} on ${runTag(t)}. It will post to the board as it works. Check on it with read_session / list_sessions.`;
+      return `Session "${t.name}" [id ${t.id}] is starting in ${folder} on ${runTag(t)}. It will post to the board as it works; if it does not come up, Claude HQ tells you with a note. Check on it with read_session / list_sessions.`;
     }
     case 'send_to_session': {
       if (!lead) break;
@@ -1716,10 +1763,15 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!t) throw noSession(a.session);
       if (t.id === tab.id) throw new Error('That is you.');
       const tr = R(t.id);
-      const queued = !canType(tr) || tr.flushing || tr.queue.length > 0;
+      const queued = !canType(tr) || tr.flushing || tr.queue.length > 0, up = !!tr.proc && tr.ready;
       const was = liveLabel(tr.live);
       const idle = a.when_idle === true;
       sendText(t, String(a.message), { lead: true, idle });
+      if (!up) {
+        const why = !tr.proc && tr.live === 'exited' ? (tr.startFailed ? tr.startFailed : `its folder was not found: ${t.cwd}`) : '';
+        if (why) return `NOT DELIVERED: ${t.name} could not be started (${why}). Claude HQ keeps the message for when it starts.`;
+        return `Not delivered yet: ${t.name} was ${was}. ${tr.startWait ? `${tr.startWait.why}; it starts right after.` : 'It is being started now.'} Your message goes in once it is up. If it does not come up, Claude HQ starts it once more and then tells you with a note. Don't send it again.`;
+      }
       const way = steps.way(tr);
       if (queued && way) return `On its way to ${t.name} (now ${was}): ${way} No need to send it again.`;
       if (queued && idle) return `Waiting for ${t.name} (now ${was}) to be idle: Claude HQ then types it in, marked as from you. What you send after it waits behind it. No need to send it again.`;
@@ -1747,6 +1799,7 @@ async function handleRpc(tab, msg, call) {
       case 'ping': return ok({});
       case 'tools/list': {
         const r = R(tab.id);
+        if (r.proc) startWatch.up(tab);
         if (!r.ready && r.proc) { r.ready = true; if (r.live === 'starting') setLive(tab, 'waiting'); setTimeout(() => flushQueue(tab), 2500); }
         return ok({ tools: toolsFor(tab) });
       }
@@ -1806,6 +1859,7 @@ function onHook(tab, ev) {
   }
   switch (ev.hook_event_name) {
     case 'SessionStart':
+      if (r.proc) startWatch.up(tab);
       setLive(tab, 'waiting');
       if (!r.ready) { r.ready = true; setTimeout(() => flushQueue(tab), 1500); }
       break;
