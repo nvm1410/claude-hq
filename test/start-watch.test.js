@@ -1,0 +1,144 @@
+// Sessions that do not come up (src/start-watch.js), with a clock the test moves; the lines in main.js that use it, as they
+// stand there; and what counts as a program (src/claude-bin.js). The whole way with a stand-in for Claude: npm run test:start
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { partOf } = require('./helpers/part-of');
+const { notStartable } = require('../src/claude-bin');
+const W = require('../src/start-watch');
+
+// One session. begin(): somebody starts it; each start makes a process that does nothing until the test says so
+function bench({ owes = 1, why = '' } = {}) {
+  const tab = { id: 't', name: 'One' }, r = {}, jobs = [], b = { r, tab, owes, why, open: true, asks: false, starts: 0, ended: 0, notes: [], ups: [], logs: [], now: 1e6 };
+  const timers = { setTimeout: (f, ms) => { jobs.push({ at: b.now + ms, f }); } };
+  b.begin = () => { if (r.proc) return; if (w.hold(tab, 80, 24)) return; r.proc = {}; r.ready = false; r.startedAt = b.now; r.lastOut = 0; b.starts++; w.spawned(tab); };
+  const w = b.w = W.createStartWatch({ log: (...a) => b.logs.push(a.join(' ')), R: () => r, alive: () => b.open, notStartable: () => b.why, timers, now: () => b.now,
+    start: () => b.begin(), end: () => { r.proc = null; b.ended++; }, owes: () => b.owes, asking: () => b.asks,
+    waiting: (_t, x) => b.logs.push('waiting ' + x), failed: (_t, x, tell) => { b.failed = x; if (tell) b.notes.push(x); }, cameUp: (_t, told) => b.ups.push(told) });
+  b.exit = (code = 1, began = true) => { r.proc = null; return w.exited(tab, code, began); };
+  b.up = () => { w.up(tab); r.ready = true; };
+  b.pass = (s) => { for (const end = b.now + s * 1000; b.now < end;) { b.now += 250; for (const j of jobs.filter((x) => x.at <= b.now)) { jobs.splice(jobs.indexOf(j), 1); j.f(); } if (b.prints) r.lastOut = b.now; if (b.now % 1000 === 0) w.tick(tab); } };
+  return b;
+}
+
+test('a start during an update of Claude Code waits, and is made once when the program is there', () => {
+  const b = bench({ why: 'updating' });
+  b.begin(); b.begin(); b.pass(6);
+  assert.strictEqual(b.starts, 0);
+  b.why = ''; b.pass(2); b.up(); b.pass(100);
+  assert.deepStrictEqual([b.starts, b.notes, b.ups], [1, [], [false]]);
+});
+test('an update that never ends: the Team Lead is told, and the next message starts it', () => {
+  const b = bench({ why: 'updating' });
+  b.begin(); b.pass(60); b.begin(); // another message or a click does not start the wait anew
+  b.pass(55); assert.deepStrictEqual(b.notes, []);
+  b.pass(10); assert.deepStrictEqual(b.notes, ['updating']);
+  b.why = ''; b.owes = 2; b.begin(); assert.strictEqual(b.starts, 1);
+  b.up(); assert.deepStrictEqual(b.ups, [true], 'told that it came up after all');
+});
+test('a waiting start is dropped when the tab is closed or HQ quits', () => {
+  const b = bench({ why: 'updating' });
+  b.begin(); b.open = false; b.why = ''; b.pass(5);
+  assert.strictEqual(b.starts, 0);
+});
+test('no process began: started once more, also without a message; then the Team Lead is told once', () => {
+  const b = bench({ owes: 0 });
+  b.begin(); assert.strictEqual(b.exit(216, false), true); b.pass(4); assert.strictEqual(b.starts, 2);
+  b.owes = 1; assert.strictEqual(b.exit(216, false), false); b.pass(60);
+  assert.strictEqual(b.starts, 2); assert.strictEqual(b.notes.length, 1); assert.match(b.notes[0], /error 216: the file is not a program/);
+  b.begin(); b.exit(216, false); b.pass(4); b.exit(216, false); assert.strictEqual(b.notes.length, 1, 'a click tells nothing new');
+  b.owes = 2; b.begin(); b.exit(216, false); b.pass(4); b.exit(216, false); assert.strictEqual(b.notes.length, 2, 'another message does');
+});
+test('Claude ends before it reported: again only when something waits for it', () => {
+  const a = bench(); a.begin(); assert.strictEqual(a.exit(3), true); a.pass(4); a.up(); assert.deepStrictEqual([a.starts, a.notes], [2, []]);
+  const c = bench({ owes: 0 }); c.begin(); assert.strictEqual(c.exit(3), false); c.pass(60); assert.strictEqual(c.starts, 1);
+});
+test('no report after 20 seconds: ended and started once more, then told and left running', () => {
+  const b = bench();
+  b.begin(); b.pass(19); assert.strictEqual(b.starts, 1);
+  b.pass(2); assert.deepStrictEqual([b.starts, b.ended], [2, 1]);
+  b.pass(18); assert.deepStrictEqual(b.notes, []);
+  b.pass(60); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [2, 1, 1]);
+  assert.strictEqual(b.exit(1), false, 'no third start when it ends later');
+});
+test('one that still prints is never ended; after a minute the Team Lead is told', () => {
+  const b = bench(); b.prints = true;
+  b.begin(); b.pass(58); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [1, 0, 0]);
+  b.pass(60); assert.deepStrictEqual([b.starts, b.ended, b.notes.length], [1, 0, 1]);
+  b.up(); assert.deepStrictEqual(b.ups, [true]);
+});
+test('left alone: a question on its screen, nothing waiting for it, keys of the manager, a session that is up', () => {
+  for (const set of [(b) => { b.asks = true; }, (b) => { b.owes = 0; }, (b) => { b.r.lastManagerInput = b.now + 1; }, (b) => b.up()]) {
+    const b = bench(); b.begin(); set(b); b.pass(100);
+    assert.deepStrictEqual([b.starts, b.ended, b.notes], [1, 0, []]);
+  }
+});
+test('a PC that slept does not count as time without a report', () => {
+  const b = bench(); b.begin(); b.pass(5); b.now += 3600e3; b.pass(10);
+  assert.strictEqual(b.starts, 1);
+});
+test('a session that was up and is started again later has two tries again', () => {
+  const b = bench(); b.begin(); b.exit(1); b.pass(4); b.up(); b.exit(0); b.begin();
+  assert.strictEqual(b.exit(216, false), true);
+});
+
+test('what npm leaves at claude.exe during an update is not a program', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-bin-')), file = path.join(dir, 'claude.exe');
+  assert.match(notStartable({ file }), /gone for a moment/);
+  fs.writeFileSync(file, 'echo "Error: claude native binary not installed." >&2\n'); assert.match(notStartable({ file }), /not there yet/);
+  fs.writeFileSync(file, ''); assert.match(notStartable({ file }), /not there yet/);
+  assert.strictEqual(notStartable({ file: process.execPath, pre: [] }), '');
+  assert.match(notStartable({ file: process.execPath, pre: [path.join(dir, 'cli.js')] }), /gone for a moment/);
+  assert.match(notStartable({ file: null }), /not found/);
+});
+
+// ------------------------------------------------------------ main.js
+function start({ hold = false, retry = true, pid = 7, role = 'worker', resume = true } = {}) {
+  const tab = { id: 't', name: 'One', cwd: __dirname, role, sessionId: 'old', initialTask: 'the task' }, r = { queue: [] }, seen = { live: [], spawns: 0 };
+  const fake = { pid, onData() {}, onExit(f) { seen.exit = f; }, write() {} };
+  const no = () => {};
+  const base = { fs, path, crypto: { randomUUID: () => 'new' }, R: () => r, endingSessions: false, ending: new Map(), lastSize: { cols: 80, rows: 24 }, CLAUDE: { file: 'x', pre: [] }, SESS_DIR: os.tmpdir(), TAB_ENV_DROP: [], TRACE: null,
+    writeSessionFiles: () => ({ mcpPath: 'm', setPath: 's' }), transcripts: { find: () => (resume ? 'f' : null) }, roles: { sessionArgs: () => [] }, remotes: { args: () => [], spawned: no, exited: no }, runConfig: () => ({}), runTag: () => '',
+    lessons: { compose: () => ({ text: '', held: [] }) }, lessonMemory: { begins: no }, prompts: { system: () => '', brief: (t) => 'BRIEF ' + t.initialTask }, idleNote: { started: no }, stepGate: { started: no }, typeLock: { output: no }, state: {}, log: no, save: no,
+    emit: (_i, s) => { seen.said = (seen.said || '') + s; }, setLive: (_t, l) => seen.live.push(l), createScreen: () => ({}), pty: { spawn: (_f, a) => { seen.spawns++; seen.args = a; return fake; } }, tabById: () => tab, setTimeout: no, rememberLeadSession: () => { seen.fresh = true; },
+    resolveLessonFolder: no, worktree: { known: () => __dirname }, START_PROMPT_RX: /x/, termText: String, colourCheck: no,
+    startWatch: { hold: () => hold, spawned: () => { seen.watched = true; }, exited: (_t, code, began) => { seen.ended = [code, began]; return retry; } } };
+  fs.mkdirSync(path.join(os.tmpdir(), 't'), { recursive: true });
+  const f = partOf('main.js', 'function startPty(', base); base.startPty = f; f(tab);
+  return { tab, r, seen };
+}
+test('main: no start while Claude Code is being updated', () => { assert.strictEqual(start({ hold: true }).seen.spawns, 0); });
+test('main: a start is watched, and a new worker\'s task stays until Claude is up', () => {
+  const { tab, seen } = start({ resume: false });
+  assert.ok(seen.watched); assert.strictEqual(tab.initialTask, 'the task'); assert.ok(seen.args.includes('BRIEF the task'));
+  const up = partOf('main.js', 'function startedUp(', { save: () => {}, tellLead: (m) => { seen.note = m; } });
+  up(tab, true); assert.strictEqual(tab.initialTask, undefined); assert.match(seen.note, /"One" has come up now/);
+});
+test('main: when Windows made no process, the conversation is kept and the start goes to the watch', () => {
+  const a = start({ role: 'lead', pid: 0 }); a.seen.exit({ exitCode: 216 });
+  assert.deepStrictEqual([a.tab.sessionId, a.seen.fresh, a.seen.ended, a.seen.live.at(-1)], ['old', undefined, [216, false], 'starting']);
+  const b = start({ pid: 0, retry: false }); b.seen.exit({ exitCode: 216 });
+  assert.strictEqual(b.seen.live.at(-1), 'exited'); assert.doesNotMatch(b.seen.said || '', /Claude exited/);
+});
+test('main: SessionStart and the first hq call both say that it is up', () => {
+  const s = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(s, /case 'SessionStart':\n\s+if \(r\.proc\) startWatch\.up\(tab\);/);
+  assert.match(s, /case 'tools\/list': \{\n[^\n]+\n\s+if \(r\.proc\) startWatch\.up\(tab\);/);
+  assert.match(s, /setInterval\(\(\) => \{ for \(const t of state\.tabs\.slice\(\)\) if \(rt\.has\(t\.id\)\) startWatch\.tick\(t\); \}, START_TICK_MS\)/);
+});
+test('main: the note names the session and says that nothing was delivered; send_to_session does not claim success', async () => {
+  const lead = { id: 'l', name: 'Team Lead', role: 'lead' }, t = { id: 't', name: 'One', cwd: 'D:\\x' }, r = { live: 'paused', queue: [] }, notes = [];
+  const base = { R: () => r, rt: new Map([['t', r]]), emit: () => {}, setLive: (_t, l) => { r.live = l; }, waitingHint: () => {}, tellLead: (m) => notes.push(m), notify: (...a) => notes.push('to the manager: ' + a[0]), startOwes: () => 1 };
+  const fail = partOf('main.js', 'function startFailed(', base);
+  fail(t, 'it hung', true); assert.match(notes[0], /"One" did not come up: it hung\. The message for it was not delivered/); assert.strictEqual(r.live, 'exited');
+  fail(t, 'it hung', false); assert.strictEqual(notes.length, 1);
+  fail(lead, 'it hung', true); assert.match(notes[1], /^to the manager: The Team Lead did not start/);
+  let after = () => {};
+  const call = partOf('main.js', 'async function callTool(', { ...base, isLead: () => true, findSessionStrict: () => t, canType: () => false, liveLabel: (l) => l, sendText: () => after(), steps: { way: () => '' }, log: () => {}, keys: {}, state: { tabs: [] } });
+  const say = (f) => { r.live = 'paused'; r.startFailed = ''; r.startWait = null; r.proc = null; after = f; return call(lead, 'send_to_session', { session: 'One', message: 'x' }); };
+  assert.match(await say(() => { r.proc = {}; r.live = 'starting'; }), /^Not delivered yet: One was paused\. It is being started now/);
+  assert.match(await say(() => { r.startWait = { why: 'updating' }; r.live = 'starting'; }), /^Not delivered yet: One was paused\. updating; it starts right after/);
+  assert.match(await say(() => { r.live = 'exited'; }), /^NOT DELIVERED: One could not be started \(its folder was not found: D:\\x\)/);
+});

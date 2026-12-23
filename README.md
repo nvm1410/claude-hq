@@ -473,6 +473,7 @@ it reaches 80 %. Amber from 80 %, red from 95 %. A narrow window drops the reset
 - **Dev**: dev-cmd `usage`: `{"type":"usage","fake":{"at":-60000,"payload":<a get_usage answer>}}` shows a made-up
   state (`"at":-N` = N ms ago; `error`, `reading`, `lastTry` too), `{"fake":null}` goes back to the real one,
   `{"refresh":true}` reads now. `HQ_DEV_NO_USAGE=1` turns the reads off in a dev instance.
+  `HQ_DEV_CLAUDE=<file>` starts that program instead of the installed Claude Code; `HQ_DEV_CLAUDE_WAIT`: seconds to wait for it.
 
 ## Remote Control for the Team Lead (since 0.9.0), the Assistant (since 0.14.0) and the workers (since 0.21.0)
 
@@ -717,6 +718,14 @@ Code: `src/tree-end.js`.
 conversation is kept, but a task that was mid-way needs a nudge ("continue") after reopening. Tabs other than the
 active one start when you first click them.
 
+**When a session does not come up** (since 0.23.1). Claude Code updates itself, often half a minute after its first start of
+the day. For some seconds its program file is then only a placeholder that Windows refuses to run (error 216), and a session
+started just then never came up until somebody clicked its tab. HQ now looks at the file first and waits until the program is back. A start that ends at
+once, or that Claude does not report within 20 seconds, is made once more. If that fails too, the Team Lead gets a note with the
+session's name, the reason and that the message was not delivered. The message (or a new worker's task) is kept and goes in
+when the session starts. A session that still prints, or that asks a question, is never ended for this. `send_to_session` says *Not
+delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: `src/start-watch.js`.
+
 ## Known limits
 
 - Quitting: when a helper program inside a session ignores the end of its terminal, Claude's last save can still be cut off.
@@ -726,6 +735,9 @@ active one start when you first click them.
 
 ## Changes
 
+- **0.23.1** Sessions woken while Claude Code updated itself no longer stay stopped until you click them: HQ waits for the update,
+  tries once more, and tells the Team Lead when a session does not come up. A new worker keeps its task, and the Team Lead its
+  conversation, when a start fails.
 - **0.23.0** Commands with keys may take 10 minutes and are never started twice at a time; a cut-off result can be read later. New
   sessions get the lessons on keys, money, deploys and git in full and all others by title, and read less twice; no more
   *check* badges. The Team Lead can read closed sessions and have a busy worker closed once it has finished. Tabs and cards
@@ -791,6 +803,7 @@ active one start when you first click them.
 | What a conversation has of the lessons already | `src/lesson-memory.js` |
 | Finding a session by name or id, open or closed | `src/session-find.js` |
 | Closing a worker once it has finished | `src/close-when-done.js` |
+| A session that does not come up; waiting for an update of Claude Code | `src/start-watch.js`; is `claude.exe` a program: `src/claude-bin.js` |
 | `hq.log`: what goes in, how large it gets | `src/log.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
 | Keys (encrypted store, `keys_run`, hiding values in output) | `src/keys.js`; what runs, the last results and who was told: `src/key-runs.js`; how long a session's call may take and whether its answer went out: `src/hq-call.js` |
