@@ -210,6 +210,7 @@ function createRemote({ log, getTab, isMine, who, label, defaults, R, getPersist
   function idleProblem(r) {
     if (!r.proc || !r.ready) return `${who} is starting`;
     if (r.rcTyping) return 'HQ is typing there';
+    if (r.limited && r.limited()) return `${who} waits for the plan's usage limit`;
     if (Date.now() - (r.lastHookAt || 0) < HOOK_MS || gate.mayAsk(r)) return `a step is running in ${who}'s session`;
     const steady = screenIdle();
     if (r.live !== 'waiting' && !(steady && (r.live === 'working' || r.live === 'needs_approval'))) return r.live === 'needs_approval' ? `${who} is waiting for an approval` : `${who} is busy`;

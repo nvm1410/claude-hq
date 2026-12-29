@@ -4,6 +4,7 @@
 //   the manager sees it in the to-do list, and the lead would not hear of it otherwise.
 // What was told is kept on the tab (lastReported, toldNeeds), so it also holds across a restart and a reopen.
 // src/note-hold.js decides when: not while messages for the worker still wait.
+const { isReady } = require('./ready');
 const STOPPED = { done: 'has finished', needs_input: 'needs input', blocked: 'is blocked' };
 const TOLD_MAX = 20;
 
@@ -36,6 +37,7 @@ function stopNote(tab, card, run) {
   if (tab.lastReported === key) return null;
   tab.lastReported = key;
   told(tab, card.needs); // a later "working" card that keeps the text says nothing new
+  if (isReady(card)) return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) says its work is ready for review: ${card.headline} | With the manager's yes: ${card.ready.yes}${card.ready.links.length ? ' | ' + card.ready.links.map((l) => l.url).join(' ') : ''} This is a request, not an approval: nothing goes live before the manager says yes. Check it against the brief first (read_session if needed); if it is not ready, send the worker back to it.`;
   return `[Claude HQ, automatic] Worker "${tab.name}" (${run}) ${STOPPED[card.status]}: ${card.headline}${card.needs ? ' | Needs: ' + card.needs : ''}.${card.status === 'done' ? ' Check it against the brief (read_session if needed), propose a lesson for any real gap, and check running_list if it changed anything that keeps running.' : ''}${card.status === 'done' && tab.closeWhenDone ? ' Claude HQ closes it by itself in a moment, as you asked: don\'t close it yourself (read_session reads it afterwards too).' : ''} If this finishes the manager's request, report briefly.`;
 }
 

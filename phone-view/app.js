@@ -161,7 +161,8 @@ function drawTodo(snap, main) {
   if ((t.items || []).length + (t.optional || []).length) { const w = whyNotBox(); if (w) main.append(w); }
   const from = (x) => (TITLE[x.role] || '') + x.name;
   group('Waiting for your answer', t.prompts, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', from(x)), el('div', 'needs', atPrompt(x.app)), el('div', 'meta', ago(since(x.since)))); return c; });
-  group('Asked by a session', t.needs, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', x.text), el('div', 'meta', `from ${from(x)}'s card${x.at ? ' · ' + ago(since(x.at)) : ''}`)); return c; });
+  group('Asked by a session', (t.needs || []).filter((x) => !x.ready), (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', x.text), el('div', 'meta', `from ${from(x)}'s card${x.at ? ' · ' + ago(since(x.at)) : ''}`)); return c; });
+  group('Ready for review', (t.needs || []).filter((x) => x.ready), (x) => { const c = el('div', 'card ready'); c.append(el('div', 'head', x.ready.headline), el('div', 'readyl', 'With your yes: ' + x.ready.yes), el('div', 'meta', [x.ready.facts, `from ${from(x)}'s card`, x.at ? ago(since(x.at)) : ''].filter(Boolean).join(' · '))); return c; });
   const item = (x) => {
     const key = 'tick:' + x.id, on = busyKey(key), k = [key, x.rev].join(), sure = armed === k;
     const c = el('div', 'card todo' + (on ? ' gone' : '')), b = el('button', 'tick' + (on ? ' on' : sure ? ' sure' : '')), tx = el('div', 'tx');
@@ -291,20 +292,24 @@ function drawUsage() {
 
 function drawBoard(snap, main) {
   const cards = (snap.board || []).slice();
-  const rank = (c) => (c.status === 'needs_input' || c.status === 'blocked' || c.live === 'needs_approval' ? 0 : c.closed ? 3 : c.status === 'done' ? 2 : 1);
+  const rank = (c) => (c.ready && !['working', 'starting', 'needs_approval'].includes(c.live) ? 0.5 : c.status === 'needs_input' || c.status === 'blocked' || c.live === 'needs_approval' ? 0 : c.closed ? 3 : c.status === 'done' ? 2 : 1);
   cards.sort((a, b) => rank(a) - rank(b) || (a.role === 'lead' ? -1 : b.role === 'lead' ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
   if (!cards.length) main.append(el('div', 'empty', 'No sessions on the board.'));
+  const G = { 0: 'Needs you', 0.5: 'Ready for review', 1: 'Working or idle', 2: 'Done', 3: 'Closed' };
+  let g = null;
   for (const c of cards) {
-    const need = c.status === 'needs_input' || c.status === 'blocked';
-    const card = el('div', 'card' + (need ? ' need' : ''));
+    if (rank(c) !== g) { g = rank(c); main.append(el('h2', g === 0.5 ? 'rdy' : null, `${G[g]} (${cards.filter((x) => rank(x) === g).length})`)); }
+    const need = !c.ready && c.status === 'needs_input' || c.status === 'blocked';
+    const card = el('div', 'card' + (c.ready ? ' ready' : need ? ' need' : ''));
     const row = el('div', 'row');
     row.append(el('span', 'name', c.name || '(no name)'));
-    if (c.status) row.append(el('span', 'pill ' + c.status, LABEL[c.status] || c.status));
+    if (c.status) row.append(el('span', 'pill ' + (c.ready ? 'rdy' : c.status), c.ready ? 'ready' : LABEL[c.status] || c.status));
     row.append(el('span', 'live ' + (c.live || ''), c.closed ? 'closed' : LIVE[c.live] || c.live || ''));
     card.append(row);
     card.append(el('div', 'head', c.headline || (c.closed ? 'Closed' : 'No card yet')));
     if (c.live === 'needs_approval' && !c.closed) card.append(el('div', 'needs', atPrompt(c.app)));
-    if (c.needs) card.append(el('div', 'needs', c.needs));
+    if (c.ready) { card.append(el('div', 'readyl', 'With your yes: ' + c.ready.yes)); const f = [...(c.ready.links || []), c.ready.facts].filter(Boolean).join(' · '); if (f) card.append(el('div', 'meta', f)); }
+    else if (c.needs) card.append(el('div', 'needs', c.needs));
     if (typeof c.progress === 'number' && !c.closed) { const b = el('div', 'bar'); const i = el('i'); i.style.width = Math.max(0, Math.min(100, c.progress)) + '%'; b.append(i); card.append(b); }
     const more = [];
     if (c.summary) more.push(el('div', 'body', c.summary));

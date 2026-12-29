@@ -18,7 +18,8 @@ function todoPart({ tabs, card, prompts, items, recent, inApp }) {
   const item = (x) => ({ id: x.id, rev: todoRev(x), text: x.text, project: x.project || '', session: (x.session && x.session.name) || '', createdAt: x.createdAt });
   return {
     prompts: tabs.filter((t) => prompts.has(t.id)).map((t) => ({ ...who(t), since: prompts.get(t.id).since, app: !!inApp(t) })),
-    needs: tabs.filter((t) => (card(t.id) || {}).needs).map((t) => ({ ...who(t), text: card(t.id).needs, at: card(t.id).updatedAt || null })),
+    needs: tabs.filter((t) => (card(t.id) || {}).needs).map((t) => ({ ...who(t), text: card(t.id).needs, at: card(t.id).updatedAt || null,
+      ...(card(t.id).ready ? { ready: { headline: card(t.id).headline || '', yes: card(t.id).ready.yes, facts: card(t.id).ready.facts || '' } } : {}) })), // a page from before 0.24.0 shows the text
     items: items.filter((x) => !x.optional && !isLater(x)).map(item), optional: items.filter((x) => x.optional && !isLater(x)).map(item),
     later: items.filter((x) => isLater(x)).sort((a, b) => (a.showOn < b.showOn ? -1 : 1)).map((x) => ({ text: x.text, showOn: x.showOn })), // postponed: to look at only
     recent: recent.slice(0, 8).map((x) => ({ text: x.text, doneAt: x.doneAt, how: x.removed ? 'removed by you' : x.doneBy === 'manager' ? 'ticked by you' + (x.doneVia ? ' on the ' + x.doneVia : '') : 'finished by ' + x.doneBy })),

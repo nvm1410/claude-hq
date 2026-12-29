@@ -38,7 +38,8 @@
     const tab = (id) => S.tabs.find((t) => t.id === id), card = (t) => S.board[t.id] || {}, all = S.todos || [], items = all.filter((i) => !isLater(i));
     return {
       prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
-      needs: S.tabs.filter((t) => card(t).needs).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
+      needs: S.tabs.filter((t) => card(t).needs && !card(t).ready).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
+      ready: [...S.tabs.filter((t) => card(t).ready).map((t) => ({ tab: t, c: card(t) })), ...(S.closedWorkers || []).filter((x) => !x.cleared && x.card && x.card.ready).map((x) => ({ tab: x, c: x.card, closed: true }))],
       items: items.filter((i) => !i.optional), optional: items.filter((i) => i.optional), later: all.filter(isLater).sort((a, b) => (a.showOn < b.showOn ? -1 : a.showOn > b.showOn ? 1 : 0)),
       recent: [...(S.todosRecent || []).map((r) => ({ what: r.removed ? 'remove' : 'tick', id: r.id, text: r.text, at: r.doneAt, how: r.removed ? 'removed by you' : 'done, ' + (r.doneBy === 'manager' ? 'ticked by you' + (r.doneVia ? ' on the ' + r.doneVia : '') : 'by ' + r.doneBy) })),
         ...S.tabs.filter((t) => card(t).skipped).map((t) => ({ what: 'skip', id: t.id, text: card(t).skipped, at: (t.skipped || {}).at || 0, how: `from ${nameOf(t)}'s card, removed by you` }))].sort((a, b) => b.at - a.at),
@@ -47,7 +48,7 @@
 
   // ------------------------------------------------------------ the button
   function drawButton(d) {
-    const n = d.prompts.length + d.needs.length + d.items.length, w = d.prompts.length;
+    const n = d.prompts.length + d.needs.length + d.ready.length + d.items.length, w = d.prompts.length;
     const more = [d.optional.length && `${d.optional.length} optional`, d.later.length && `${d.later.length} for later`].filter(Boolean).join(', ');
     const num = btn.querySelector('.tn');
     num.textContent = n || ''; num.classList.toggle('hidden', !n);
@@ -150,6 +151,11 @@
       return row('need' + (busy.has(k) ? ' gone' : ''), h('span', 'tic', '!'), [withLinks(h('div', 'ttext'), n.text)], `from ${nameOf(n.tab)}'s card · ${ago(n.at)}`,
         goButton('Open', 'Open that session. This line goes away when its card no longer needs anything.', n.tab.id, 'gn' + n.tab.id), removeButton(k, 'skip', n.tab.id, n.text));
     });
+    group('Ready for review', d.ready, (n) => { // finished work: the manager's yes is given in words, never by a button here
+      const k = 'need:' + n.tab.id + n.c.needs, yes = h('div', 'tmeta tyes'); yes.append(h('b', null, 'With your yes: ')); withLinks(yes, n.c.ready.yes);
+      return row('need ready' + (busy.has(k) ? ' gone' : ''), h('span', 'tic', '✓'), [withLinks(h('div', 'ttext'), n.c.headline || ''), yes], [`from ${nameOf(n.tab)}'s card`, n.closed ? 'closed' : '', n.c.ready.facts, ago(n.c.updatedAt)].filter(Boolean).join(' · '),
+        ...(n.closed ? [] : [goButton('Open', 'Open that session. This line goes away when its pull requests are merged or closed, or its card says something else.', n.tab.id, 'gn' + n.tab.id), removeButton(k, 'skip', n.tab.id, n.c.needs)]));
+    });
     group('From the Team Lead', d.items, itemRow);
     group('Optional, no hurry', d.optional, itemRow);
     if (!out.length) out.push(h('div', 'tnone', 'Nothing for you right now.'), h('div', 'tmeta tnote', 'What only you can do shows here: items from the Team Lead, what sessions ask on their board cards, and sessions waiting at a prompt.'));
@@ -178,13 +184,13 @@
   function draw(force) {
     if (!S) return;
     const d = data();
-    const open = new Set([...d.items, ...d.optional, ...d.later].map((i) => i.id).concat(d.needs.map((n) => 'need:' + n.tab.id + n.text)));
+    const open = new Set([...d.items, ...d.optional, ...d.later].map((i) => i.id).concat(d.needs.map((n) => 'need:' + n.tab.id + n.text), d.ready.map((n) => 'need:' + n.tab.id + n.c.needs)));
     for (const k of busy.keys()) if (!open.has(k)) busy.delete(k);
     drawButton(d);
     if (!isOpen() || pressed) return;
     if (!force && document.activeElement && document.activeElement.type === 'date') return; // a date half typed in
     if (choosing && !d.items.concat(d.optional).some((i) => i.id === choosing.id)) choosing = null;
-    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.items, d.optional, d.later, d.recent, [...busy], showRecent, showLater, choosing, inDays(0), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
+    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.ready.map((n) => [n.tab.id, n.tab.name, n.c.headline, n.c.needs, n.c.ready.facts, !!n.closed]), d.items, d.optional, d.later, d.recent, [...busy], showRecent, showLater, choosing, inDays(0), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
     if (k === key && !force) return;
     key = k;
     const at = body.scrollTop, had = box.contains(document.activeElement) && document.activeElement !== box, was = had ? document.activeElement.dataset.k : null;
