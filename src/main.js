@@ -479,6 +479,8 @@ function updateContext(tab, force) {
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
 // the Team Lead's conversation has a file on the disk (a new one gets it with its first message): leadFileGone
+// Nothing kept that before 0.23.2: there the card tells it (a new conversation has the one of freshCard, or none).
+const cardTalked = (c) => !!c && (c.status !== 'idle' || !!c.summary);
 function hasTalked(tab) { if (tab.talked !== tab.sessionId) { tab.talked = tab.sessionId; save(); } }
 // the last few closed workers, so the lead can see which model did which task
 function recentlyClosed(all = false) {
@@ -567,7 +569,7 @@ function startPty(tab, cols, rows) {
   const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
   if (tab.role === 'lead') {
     if (hasTranscript) hasTalked(tab);
-    else if (tab.talked === tab.sessionId) return leadFileGone(tab); // Claude would begin an empty conversation under its number
+    else if (tab.talked === tab.sessionId || (tab.talked === undefined && cardTalked(state.board[tab.id]))) return leadFileGone(tab); // Claude would begin an empty conversation under its number
   }
   r.freshStart = false;
   const args = [...CLAUDE.pre];
@@ -1174,9 +1176,10 @@ function restoreLead() {
   return tab;
 }
 // keep the lead's current conversation in the "Switch back to the previous conversation" list
+const leadEntry = (t) => ({ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now(), talked: t.talked === t.sessionId || !!transcripts.find(t.sessionId, t.transcriptPath) });
 function rememberLeadSession(t) {
   const prev = (state.prevLeadSessions || []).filter(p => p.sessionId !== t.sessionId);
-  state.prevLeadSessions = [{ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() }, ...prev];
+  state.prevLeadSessions = [leadEntry(t), ...prev];
   capPrevLeads();
 }
 function capPrevLeads() {
@@ -1199,11 +1202,14 @@ function newLeadConversation(swapBack) {
   if (swapBack && !target) return;
   killPty(t.id);
   const r = R(t.id); r.buf = ''; r.ready = false; // messages still waiting go to the new conversation
-  const cur = { sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() };
+  const cur = leadEntry(t);
   state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)];
   capPrevLeads();
-  if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
-  else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
+  if (target) {
+    t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath;
+    // its file may be gone from the disk: startPty then says so, instead of beginning an empty one under its number
+    t.talked = (target.talked ?? cardTalked(target.card)) ? t.sessionId : '';
+  } else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
   state.board[t.id] = (target && target.card) || freshCard(t);
   log(swapBack ? 'lead switched back' : 'lead new conversation', t.sessionId);
   state.activeTabId = t.id;
