@@ -78,11 +78,24 @@
   const RUN = { running: 'running', paused: 'paused', unknown: 'not checked' };
   function folds(p) {
     const out = [], first = (a, z) => a + (z ? ` (${z})` : '');
+    if (p.prs) {
+      const { rows, at, why } = p.prs, o = rows.filter((r) => r.open);
+      const read = why ? `GitHub can't be read now (${why}).${at ? ` This is from ${since(at)}.` : ''}` : `Read from GitHub ${since(at)}.`;
+      out.push(foldRow('Pull requests', at ? o.length : '–', why && !at ? read : o.length ? o.slice(0, 3).map((r) => `${r.number} ${r.text}`).join(', ') : 'none open',
+        [...rows.map((r) => [`${r.number}  ${r.title}`, r.text + (r.at ? ' ' + day(r.at) : ''), !r.open, () => hq.openUrl(r.url, 'project page'), r.url]), [read, '', true]]));
+    }
     if (p.running.length) {
       const bad = p.running.filter((r) => r.status !== 'running');
       out.push(foldRow('Keeps running', p.running.length, bad.length ? Object.entries(bad.reduce((o, r) => ({ ...o, [r.status]: (o[r.status] || 0) + 1 }), {})).map(([s, n]) => `${n} ${RUN[s] || s}`).join(', ') : 'all running',
         p.running.map((r) => [r.name, [r.status === 'running' ? '' : RUN[r.status] || r.status, r.text].filter(Boolean).join(' · '), r.status !== 'running', () => showSection('running'), 'Open Running'])));
     }
+    // a session's words are shown as a session's words; "You" only for the manager's own clicks
+    if (p.decisions.length) {
+      const say = (d) => (d.kind === 'question' ? `${d.text} ${d.answer ? 'The session wrote: ' + d.answer : 'The answer was not written down.'}` : `You ${d.kind === 'ticked' ? 'ticked' : 'removed'}: "${d.text}"`);
+      const when = (d) => (d.kind === 'question' ? 'a session asked, ' : 'your own click, ') + day(d.at); // a question's text can say anything
+      out.push(foldRow('Decisions', p.decisions.length, first(say(p.decisions[0]), when(p.decisions[0])), p.decisions.map((d) => [say(d), when(d), d.kind === 'question' && !d.answer, null, d.who])));
+    }
+    if (p.files.length) out.push(foldRow('Files', p.files.length, first(p.files[0].name, day(p.files[0].at)), p.files.map((f) => [f.name, day(f.at), false, () => hq.openPath(f.path), f.path])));
     if (p.idle.length) out.push(foldRow('Open, at rest', p.idle.length, first(p.idle[0].name, p.idle[0].at ? day(p.idle[0].at) : ''), p.idle.map((x) => [x.name + (x.text ? ': ' + x.text : ''), x.at ? day(x.at) : '', false, () => toTab(x.tab), 'Open its tab'])));
     if (p.finished.length) out.push(foldRow('Finished lately', p.finished.length, first(p.finished[0].name, day(p.finished[0].at)), p.finished.map((x) => [x.name + (x.text ? ': ' + x.text : ''), day(x.at), !!x.closed, x.tab ? () => toTab(x.tab) : null, 'Open its tab'])));
     if (p.lessons.length) out.push(foldRow('Lessons', p.lessons.length, p.lessons[0].title, p.lessons.map((l) => [l.title, l.pending ? 'waits for a decision' : '', false, () => showSection('playbook'), 'Open the Playbook'])));
@@ -119,7 +132,7 @@
       back = rememberFocus(); box = h('div'); box.id = 'proj'; box.tabIndex = -1; box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Project');
       $('#terms').append(box);
     } else if (open !== id) box.scrollTop = 0;
-    open = id; draw(true); box.focus({ preventScroll: true });
+    open = id; hq.projectLook(id); draw(true); box.focus({ preventScroll: true });
   }
   function close(refocus) {
     if (!box) return;
@@ -133,7 +146,7 @@
   // Esc acts when the key is let go, and only when it was pressed on the page
   addEventListener('keydown', (e) => { if (e.key === 'Escape') escDown = !!box && box.contains(document.activeElement); }, true);
   addEventListener('keyup', (e) => { if (e.key === 'Escape' && escDown) { escDown = false; if (box && box.contains(document.activeElement)) close(true); } }, true);
-  setInterval(() => { if (S && (box || panelShows('projects'))) draw(); }, 20_000);
+  setInterval(() => { if (box && !document.hidden) hq.projectLook(open); if (S && (box || panelShows('projects'))) draw(); }, 20_000);
   window.Projects = { draw, show, close, isOpen: () => !!box, current: () => open, toTerminal: () => { if (box) close(); } };
   registerSection('projects', { render: () => draw(), box: list });
 })();

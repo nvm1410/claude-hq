@@ -49,7 +49,9 @@ test('the Team Lead is told that it is a request, not an approval', () => {
   assert.match(n, /ready for review: New opening hours/); assert.match(n, /With the manager's yes: the new hours go live/); assert.match(n, /not an approval/); assert.ok(n.includes(PR));
 });
 
+const asked = card;
 test('it leaves the group only when all its pull requests are merged or closed', () => {
+  const card = (o) => { const c = asked(o); c.ready.open = c.ready.links.map((l) => l.url); return c; }; // seen open since it asked
   const c = card({ links: [{ url: PR }, { url: PR.replace('14', '15') }] }), of = (a, b) => (u) => (u.endsWith('14') ? a : b);
   assert.strictEqual(ready.outcome(c, of({ state: 'merged' }, { state: 'open' })), null);
   assert.strictEqual(ready.outcome(c, of({ state: 'merged' }, null)), null, 'one not known');
@@ -59,6 +61,19 @@ test('it leaves the group only when all its pull requests are merged or closed',
   const d = ready.settled(c, m, 7), i = ready.settled(card(), x, 7);
   assert.deepStrictEqual([d.status, d.needs, d.ready, d.headline, d.history[0]], ['done', '', undefined, 'New opening hours are ready', { at: 7, status: 'done', headline: m.text }]);
   assert.strictEqual(i.status, 'idle');
+});
+
+test('a pull request that ended before the card asked settles nothing; one that ends afterwards does', () => {
+  const at = 1_000_000_000_000, links = [{ url: PR }, { url: PR.replace('14', '15') }], c = () => card({ links }), gh = (a, b, read) => ({ pr: (u) => (u.endsWith('14') ? a : b), readAt: () => read });
+  const make = () => { const x = c(); x.ready.at = at; return x; }, merged = (endedAt) => ({ state: 'merged', endedAt }), open = { state: 'open', endedAt: null };
+  let x = make(); assert.strictEqual(ready.outcome(x, gh(merged(at - 5000), merged(at - 9000)).pr), null, 'both merged before it asked');
+  assert.strictEqual(ready.outcome(x, gh(merged(at + 60_000), merged(at - 9000)).pr), null, 'the clocks may differ: not sure, so it stays');
+  assert.ok(ready.outcome(x, gh(merged(at + 3 * 60_000), merged(at - 9000)).pr).merged, 'clearly later');
+  assert.ok(!ready.sawOpen(x, gh(merged(at - 5000), open, at - 1)), 'an answer from before it asked says nothing'); assert.strictEqual(x.ready.open, undefined);
+  assert.ok(ready.sawOpen(x, gh(merged(at - 5000), open, at))); assert.ok(!ready.sawOpen(x, gh(merged(at - 5000), open, at)), 'kept once'); assert.deepStrictEqual(x.ready.open, [links[1].url]);
+  assert.ok(ready.isReady(x)); assert.ok(ready.outcome(x, gh(merged(at - 5000), merged(at + 1000)).pr).merged, 'seen open since, now merged');
+  assert.match(ready.facts(x, gh(merged(at - 5000), open).pr), /merged already/);
+  x = make(); ready.sawOpen(x, gh(open, open, at)); const again = ready.make({ on_yes: 'It is installed.' }, { prev: x.ready, now: at + 60_000 }); assert.strictEqual(again.open, undefined, 'asked again after the merge: a new question'); assert.strictEqual(again.links.length, 2);
 });
 
 test('GitHub: only real pull request addresses, and its checks in a word', () => {
@@ -78,7 +93,8 @@ test('GitHub: read only, one at a time, not more often than every five minutes, 
   assert.strictEqual(asked.length, 2); assert.strictEqual(most, 1);
   for (const a of asked) assert.deepStrictEqual([a[0], a[1], a[3]], ['pr', 'view', '--json'], 'reads only');
   assert.strictEqual(g.pr(PR).state, 'open'); assert.strictEqual(news, 1); assert.strictEqual(g.pr(PR.replace('14', '15')), null, 'an answer about another one does not count');
-  await g.refresh([PR]); assert.strictEqual(asked.length, 2, 'too soon');
+  await g.refresh([PR]); assert.strictEqual(asked.length, 2, 'too soon'); assert.strictEqual(g.readAt(PR), 1000); assert.strictEqual(g.readAt('x'), 0);
+  now += 10; await g.refresh([PR], () => now); assert.strictEqual(asked.length, 3, 'a card that asks now needs an answer from now'); assert.strictEqual(g.readAt(PR), now); await g.refresh([PR], () => now); assert.strictEqual(asked.length, 3); asked.pop();
   answer = () => new Error('refused or offline'); logs.length = 0;
   for (let i = 0; i < 3; i++) { now += FRESH_MS; await g.refresh([PR]); }
   assert.strictEqual(asked.length, 5); assert.deepStrictEqual(logs, ['github: not read: refused or offline'], 'said once'); assert.strictEqual(g.pr(PR).state, 'open', 'the last answer stays'); assert.strictEqual(news, 1);
@@ -89,10 +105,10 @@ test('GitHub: read only, one at a time, not more often than every five minutes, 
 
 // ---- the connecting parts of main.js
 const no = () => {};
-function hq({ prOf = () => null, board = {}, tabs = [{ id: 'w', name: 'Worker', role: 'worker', assignedBy: 'l' }, { id: 'l', name: 'Team Lead', role: 'lead' }], closedWorkers = [] } = {}) {
+function hq({ prOf = () => null, readAt = () => Date.now(), board = {}, tabs = [{ id: 'w', name: 'Worker', role: 'worker', assignedBy: 'l' }, { id: 'l', name: 'Team Lead', role: 'lead' }], closedWorkers = [] } = {}) {
   const did = { looks: 0, asks: [], ticks: [], logs: [], saves: 0 }, state = { tabs, board, closedWorkers };
-  const s = { state, ready, lead, github: { pr: prOf, refresh: async (u) => { did.urls = u; } }, tabById: (id) => state.tabs.find((t) => t.id === id), log: (...a) => did.logs.push(a.join(' ')), changed: no, save: () => did.saves++, setTimeout: no, cleanLine, cleanCtl, skipped,
-    tickNotes: (t) => did.ticks.push(t.name), delivery: { settleHanded: no, ask: (t, why) => did.asks.push([t.name, why]) }, tellTicks: no, capClosed: (l) => l, findClosed, isLead: (t) => t.role === 'lead', STATUS: ['working', 'needs_input', 'ready', 'blocked', 'done'],
+  const s = { state, ready, lead, github: { pr: prOf, readAt, refresh: async (u) => { did.urls = u; } }, tabById: (id) => state.tabs.find((t) => t.id === id), log: (...a) => did.logs.push(a.join(' ')), changed: no, save: () => did.saves++, setTimeout: no, cleanLine, cleanCtl, skipped,
+    tickNotes: (t) => did.ticks.push(t.name), delivery: { settleHanded: no, ask: (t, why) => did.asks.push([t.name, why]) }, tellTicks: no, capClosed: (l) => l, questionGone: (t, was, c, a) => (was.needs && !c.needs ? { text: was.needs, answer: a } : null), decisions: { answer: () => null }, findClosed, isLead: (t) => t.role === 'lead', STATUS: ['working', 'needs_input', 'ready', 'blocked', 'done'],
     findSessionStrict: (r) => state.tabs.find((t) => t.name === r), noSession: (r) => new Error('No session matches ' + r), closeTab: (id) => { state.tabs = state.tabs.filter((t) => t.id !== id); delete state.board[id]; }, updateContext: no, notices: { forManager: () => true }, notify: no };
   s.cardTold = partOf('main.js', 'function cardTold(', s, { end: ' }' }); s.clearClosedCard = partOf('main.js', 'function clearClosedCard(', s);
   s.readyCards = partOf('main.js', 'const readyCards = ', s, { end: ';\n', wrap: (x) => x.replace(/^const readyCards = /, '').replace(/;\n$/, '') });
@@ -108,6 +124,12 @@ test('board_update "ready": kept with what the yes starts; another status takes 
   assert.ok(ready.isReady(h.state.board.w)); assert.deepStrictEqual(h.did.asks, [['Worker', 'card']]); assert.strictEqual(h.state.board.w.ready.by, 'Worker');
   await h.callTool(w, 'board_update', { status: 'needs_input', headline: 'Ready', needs_from_manager: 'Which photo?' });
   assert.strictEqual(h.state.board.w.ready, undefined); assert.strictEqual(h.state.board.w.needs, 'Which photo?');
+});
+
+test('board_update: a question that is off the card: the session is asked once for the answer, in its own words', async () => {
+  const h = hq({ board: { w: { status: 'needs_input', headline: 'x', needs: 'Which photo?', history: [] } } }), w = h.state.tabs[0], up = (o) => h.callTool(w, 'board_update', { status: 'working', headline: 'Goes on', ...o });
+  assert.match(await up({}), /"Which photo\?" is off the card.*manager_answer/); assert.strictEqual(await up({}), 'Board updated.'); assert.match(await up({ manager_answer: 'The oven.' }), /was not kept/);
+  h.state.board.w.needs = 'Which photo?'; assert.strictEqual(await up({ manager_answer: 'The oven.' }), 'Board updated.');
 });
 
 test('mark_ready: the Team Lead only, for open and closed workers, and it gets no note about it', async () => {
@@ -129,17 +151,25 @@ test('closing a worker keeps its card while it waits for the yes; after the merg
   const [x] = h.state.closedWorkers;
   assert.ok(!x.cleared && x.forReady && ready.isReady(x.card));
   await h.lookAtReady(); assert.deepStrictEqual(h.did.urls, [PR]); assert.ok(!x.cleared, 'still open or not known');
-  pr = { state: 'merged' }; await h.lookAtReady();
+  pr = { state: 'open' }; await h.lookAtReady(); assert.ok(!x.cleared); pr = { state: 'merged' }; await h.lookAtReady();
   assert.ok(x.cleared); assert.strictEqual(x.card.status, 'done');
   h.did.urls = null; await h.lookAtReady(); assert.strictEqual(h.did.urls, null, 'GitHub is not asked without such a card');
 });
 
-test('an open worker after the merge: done, its note task ticked, no new note to the Team Lead', async () => {
-  const h = hq({ prOf: () => ({ state: 'merged' }), board: { w: card() } }), w = h.state.tabs[0];
-  await h.lookAtReady();
-  assert.strictEqual(h.state.board.w.status, 'done'); assert.deepStrictEqual(h.did.ticks, ['Worker']); assert.strictEqual(lead.stopNote(w, h.state.board.w, 'opus'), null);
-  const k = hq({ prOf: () => ({ state: 'closed' }), board: { w: card() } }); await k.lookAtReady();
+test('an open worker after the merge: done, but the manager\'s note is not ticked, and no new note to the Team Lead', async () => {
+  let state = 'open'; const h = hq({ prOf: () => ({ state }), board: { w: card() } }), w = h.state.tabs[0];
+  await h.lookAtReady(); assert.ok(ready.isReady(h.state.board.w)); state = 'merged'; await h.lookAtReady();
+  assert.strictEqual(h.state.board.w.status, 'done'); assert.deepStrictEqual(h.did.ticks, [], 'the merge may be only a part of what was asked'); assert.strictEqual(lead.stopNote(w, h.state.board.w, 'opus'), null);
+  state = 'open'; const k = hq({ prOf: () => ({ state }), board: { w: card() } }); await k.lookAtReady(); state = 'closed'; await k.lookAtReady();
   assert.strictEqual(k.state.board.w.status, 'idle'); assert.deepStrictEqual(k.did.ticks, []);
+});
+
+test('merged first, then "with your yes it is installed": the card stays, and the session\'s own "done" ticks the note', async () => {
+  const merged = { state: 'merged', endedAt: Date.now() - 60_000 }, h = hq({ prOf: () => merged, board: { w: { status: 'working', headline: 'x', history: [] } } }), w = h.state.tabs[0];
+  await h.callTool(w, 'board_update', { status: 'ready', headline: 'Version 2 is built', on_yes: 'Version 2 is installed.', links: [{ url: PR }] });
+  for (let i = 0; i < 3; i++) await h.lookAtReady();
+  assert.ok(ready.isReady(h.state.board.w)); assert.deepStrictEqual(h.did.ticks, []);
+  await h.callTool(w, 'board_update', { status: 'done', headline: 'Installed' }); assert.deepStrictEqual(h.did.ticks, ['Worker']);
 });
 
 test('the Board: its group, and the notice about the plan limit', () => {
@@ -149,7 +179,9 @@ test('the Board: its group, and the notice about the plan limit', () => {
   const sig = (limit) => partOf('renderer/app.js', 'const boardSig = ', { S: { tabs: [{ id: 'a', limit }], board: {} } }, { end: ']);', wrap: (s) => s.replace('const boardSig = ', '').replace(/;$/, '') })();
   assert.notStrictEqual(sig({ until: 1, auto: true }), sig({ until: 1, auto: false }), 'the Board is drawn again'); assert.notStrictEqual(sig({ until: 1, auto: true }), sig(undefined));
   const text = partOf('renderer/app.js', 'function limitText(', { limitTime: (t) => t + ':00' }), l = (until, auto) => ({ limit: { until, auto } });
-  assert.strictEqual(text([l(16, true)]), '1 session waits. It goes on by itself at 16:00.'); assert.strictEqual(text([l(15, true), l(16, true)]), '2 sessions wait. They go on by themselves at 16:00.');
+  assert.strictEqual(text([l(16, true)]), '1 session waits. It goes on by itself at 16:00.'); assert.strictEqual(text([l(15, true), l(16, true)]), '2 sessions wait. They go on by themselves between 15:00 and 16:00.'); assert.strictEqual(text([l(16, true), l(16, true)]), '2 sessions wait. They go on by themselves at 16:00.');
+  assert.strictEqual(text([l(15, false), l(17, false)]), '2 sessions are stopped until between 15:00 and 17:00. The Team Lead is told then.');
+  assert.strictEqual(text([{ ...l(15, false), role: 'assistant' }]), 'The Assistant is stopped until 15:00. Write to it then, it does not go on by itself.', 'nobody is told about it');
   assert.strictEqual(text([l(16, true), l(17, false)]), '1 session waits. It goes on by itself at 16:00. 1 session is stopped until 17:00. The Team Lead is told then.');
 });
 test('nothing in HQ acts on it: the modules that know it start, type and send nothing', () => {

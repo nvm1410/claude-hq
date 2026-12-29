@@ -6,7 +6,7 @@
 // Stored in <data folder>/projects.json; a version before 0.24.0 never reads it.
 const fs = require('fs');
 const path = require('path');
-const { atomicWrite, loadJson } = require('./fsutil');
+const { atomicWrite, loadItems, texts } = require('./fsutil');
 const { cleanLine } = require('./safe-text');
 
 const NAME_MAX = 60, SEEN_CAP = 1000, SAVE_MS = 2000;
@@ -18,14 +18,16 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
   const FILE = path.join(dataDir, 'projects.json');
   // items: { id, name, named: by whom, aka: [names it had], folders: [path], lastAt }. seen: { "<folder, lower case>": its main folder }
   let data = { version: 1, next: 1, items: [], seen: {} };
-  const got = loadJson(FILE, { log, isValid: (o) => !!o && Array.isArray(o.items) });
-  const locked = got.status === 'unreadable' || (got.status === 'damaged' && !got.bad);
-  if (got.status === 'ok') data = { ...data, ...got.data, seen: got.data.seen || {} };
+  const got = loadItems(FILE, { log, fix: (x) => (typeof x.id === 'string' && typeof x.name === 'string' && x.name && texts(x.folders).length ? { ...x, aka: texts(x.aka), folders: texts(x.folders), lastAt: Number(x.lastAt) || 0 } : null) });
+  const { locked } = got;
+  if (got.data) data = { ...data, ...got.data, seen: Object.fromEntries(Object.entries(got.data.seen || {}).filter(([, v]) => typeof v === 'string' && v)) };
+  data.next = Math.max(Number(data.next) || 1, ...data.items.map((x) => (Number(x.id.slice(1)) || 0) + 1));
   let timer = null;
   function save() {
     clearTimeout(timer); timer = null;
     if (!locked) atomicWrite(FILE, JSON.stringify(data, null, 1));
   }
+  if (got.dropped) save();
   const later = () => { if (!timer) { timer = setTimeout(save, SAVE_MS); if (timer.unref) timer.unref(); } };
 
   // the main folder of a path, or null when it is no project of its own: a code root itself, or a place outside
@@ -62,8 +64,9 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
   }
   // a session's folder; a file it changed. Resolves to the main folder or null
   async function cwd(tab, at) { const f = await resolve(tab.cwd, true); if (f) used(f, at); return f; }
+  const repo = async (p) => { const f = await resolve(path.dirname(p)); return f && exists(path.join(f, '.git')) ? f : null; };
   // a file it changed: only a repository counts, or a folder with documents would show every session
-  async function file(p, at) { const f = await resolve(path.dirname(p)); if (!f || !exists(path.join(f, '.git'))) return null; used(f, at); return f; }
+  async function file(p, at) { const f = await repo(p); if (f) used(f, at); return f; }
   // what is known already, without waiting: the main folders of a session (its own first, then where it changed files)
   const own = (dir) => data.seen[low(dir)] || null;
   const foldersOf = (tab) => [...new Set([own(tab.cwd), ...Object.keys(tab.touched || {})].filter(Boolean))];
@@ -105,7 +108,7 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
     return { p, did: did.join('; ') || 'nothing was different' };
   }
   const listText = () => data.items.slice().sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0)).map((p) => `${p.id} ${p.name}: ${p.folders.join(', ')}`).join('\n') || 'No projects yet.';
-  return { cwd, file, own, foldersOf, used, find, update, listText, snapshot: () => data.items, seen: () => data.seen, save: () => { if (timer) save(); } };
+  return { cwd, file, repo, own, foldersOf, used, find, update, listText, snapshot: () => data.items, seen: () => data.seen, save: () => { if (timer) save(); } };
 }
 
 module.exports = { createProjects };

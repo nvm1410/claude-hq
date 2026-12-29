@@ -47,4 +47,15 @@ function loadJson(file, { log = () => {}, isValid = (o) => !!o && typeof o === '
   return { status: 'damaged', data: null, bad: setAside(file, log, why), error: why };
 }
 
-module.exports = { atomicWrite, loadJson, setAside };
+// A file { items: [...] } whose bad entries are left out, one by one: fix(entry) gives the entry, or null for a bad one.
+// Before anything is left out the file is kept aside. -> { data (null: nothing readable), dropped, locked: never write it }
+function loadItems(file, { log = () => {}, fix }) {
+  const got = loadJson(file, { log, isValid: (o) => !!o && Array.isArray(o.items) });
+  if (got.status !== 'ok') return { data: null, dropped: 0, locked: got.status === 'unreadable' || (got.status === 'damaged' && !got.bad) };
+  const items = got.data.items.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? fix(x) : null)).filter(Boolean), dropped = got.data.items.length - items.length;
+  const bad = dropped ? setAside(file, log, dropped + ' bad entries left out') : null;
+  return { data: { ...got.data, items }, dropped, locked: !!dropped && !bad };
+}
+const texts = (l) => (Array.isArray(l) ? l.filter((s) => typeof s === 'string' && s) : []);
+
+module.exports = { atomicWrite, loadJson, loadItems, setAside, texts };

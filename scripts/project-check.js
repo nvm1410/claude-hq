@@ -14,7 +14,7 @@ const dir = path.join(os.tmpdir(), 'hq-project-check-' + Date.now()), root = pat
 const run = (script, args) => execFileSync(process.execPath, [path.join(__dirname, script), ...args], { encoding: 'utf8', env: D.cleanEnv() });
 const cmd = (j) => run('dev-cmd.js', [...dd, JSON.stringify(j)]);
 const js = (code) => { const out = cmd({ type: 'js', code: `(async () => { ${code} })()` }); try { return JSON.parse(out); } catch { throw new Error(out.slice(0, 300) + ' in: ' + code.slice(0, 200)); } };
-const start = () => run('dev-hidden.js', [...dd, '--claude-dir', path.join(dir, 'claude'), '--no-ci', '--env', 'HQ_DEV_NO_USAGE=1']);
+const start = () => run('dev-hidden.js', [...dd, '--claude-dir', path.join(dir, 'claude'), '--no-ci', '--env', 'HQ_DEV_NO_USAGE=1', '--env', 'HQ_DEV_GH=' + path.join(dir, 'gh.json')]);
 const stop = () => run('dev-cmd.js', [...dd, 'stop']).trim();
 const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
 let failed = 0, passed = 0;
@@ -44,6 +44,12 @@ function makeData() {
     tabs: [tab('a0ead001', 'Team Lead', 'x', { role: 'lead' }), tab('b0000001', 'Bakery website - front page', 'bakery-site', { assignedBy: 'a0ead001' }), tab('b0000002', 'Bakery website - opening hours', 'bakery-site', { assignedBy: 'a0ead001' }), tab('b0000003', 'Order form', 'bakery-orders', { assignedBy: 'a0ead001' })],
     board: { a0ead001: card('Two projects'), b0000001: card('Photos are up', { status: 'needs_input', needs: 'Which photo: the oven or the counter?' }), b0000002: card('New hours are ready', { status: 'needs_input', needs: 'Ready for review. With your yes: ' + yes, ready: { yes, links: [{ url: 'https://example.com/test', label: 'Test page' }], at: now, by: 'worker' } }), b0000003: card('Testing on a phone ' + LONG) } }));
   fs.writeFileSync(path.join(dir, 'todos.json'), JSON.stringify({ version: 1, items: [['T1001', 'Pay the domain renewal.', 'bakery website'], ['T1002', 'Call the tax office.', 'tax office']].map(([id, text, project], i) => ({ id, text, project, session: null, createdAt: now - i * 1000, createdBy: 'Team Lead', doneAt: null, doneBy: null })) }));
+  // GitHub's answers, a repository's own settings, and a document that a session wrote
+  const pr = (n, title, state, o = {}) => ({ number: n, title, url: `https://github.com/acme/bakery-site/pull/${n}`, state, isDraft: false, statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }], updatedAt: new Date(now).toISOString(), ...o });
+  fs.writeFileSync(path.join(dir, 'gh.json'), JSON.stringify({ 'acme/bakery-site open': [pr(14, 'New opening hours for January', 'OPEN'), pr(15, 'Order form ' + LONG, 'OPEN', { isDraft: true })], 'acme/bakery-site closed': [pr(12, 'Christmas banner', 'MERGED', { mergedAt: new Date(now - 9 * D1).toISOString() })] }));
+  fs.writeFileSync(path.join(f('bakery-site'), '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/bakery-site.git\n');
+  fs.writeFileSync(path.join(f('bakery-site'), 'README.md'), 'x'); fs.writeFileSync(path.join(f('bakery-site'), 'Opening hours - plan.md'), 'x');
+  fs.writeFileSync(path.join(dir, 'project-files.json'), JSON.stringify({ version: 1, items: [['Opening hours - plan.md', 0], ['Gone.pdf', 0]].map(([n]) => ({ path: path.join(f('bakery-site'), n), folder: f('bakery-site'), rel: '', at: now })) }));
   fs.writeFileSync(path.join(dir, 'running.json'), JSON.stringify({ pieces: [{ id: 'R1', name: 'Nightly backup', kind: 'service', status: 'running', project: f('bakery-site'), schedule: 'daily', createdAt: now, updatedAt: now }] }));
 }
 
@@ -70,9 +76,21 @@ async function main() {
     await click('#proj .fh', 'Keeps', ''); await sleep(100); v = look();
     ok('a row unfolds', v.text.includes('Nightly backup'), v.text);
     await click('#proj .it button', 'Done'); await sleep(500); v = look();
-    ok('Done ticks the to-do as the manager\'s own click', !v.text.includes('Pay the domain') && read('todos.json').items.find((x) => x.id === 'T1001').doneBy === 'manager', v.text);
+    ok('Done ticks the to-do as the manager\'s own click', !v.text.includes('To do Pay the domain') && read('todos.json').items.find((x) => x.id === 'T1001').doneBy === 'manager', v.text);
     await click('#proj .ph button', 'Ask'); v = look(); ok('Ask the Team Lead only puts the cursor in the Ask box', v.focus === 'askText' && js(`return document.querySelector('#askText').value;`) === 'About Bakery website: ', v.focus);
     js(`document.querySelector('#askText').value = ''; return 1;`);
+
+    console.log('pull requests, decisions, files');
+    for (const x of ['Pull requests', 'Decisions', 'Files']) await click('#proj .fh', x); v = look();
+    ok('pull requests with their checks, a draft, a merged one, and when they were read', ['Pull requests 2', '14 New opening hours for January checks passed', 'draft · checks passed', '12 Christmas banner merged', 'Read from GitHub just now.'].every((x) => v.text.includes(x)), v.text);
+    ok('documents that are there and the README, not one that is gone', v.text.includes('Opening hours - plan.md') && v.text.includes('README.md') && !v.text.includes('Gone.pdf'), v.text);
+    ok('the tick is there as the manager\'s own', v.text.includes('You ticked: "Pay the domain renewal." your own click, today'), v.text);
+    const said = (o) => cmd({ type: 'tool', name: 'board_update', tab: 'b0000001', args: { status: 'working', headline: 'Putting the photo in', ...o } });
+    ok('a question off the card: the session is asked for the answer', /manager_answer/.test(said({}))); await sleep(300);
+    ok('without one the page says so', look().text.includes('Which photo: the oven or the counter? The answer was not written down.'), look().text);
+    said({ manager_answer: 'the oven photo.' }); await sleep(400); v = look();
+    ok('with one it is marked as the session\'s words', v.text.includes('Which photo: the oven or the counter? The session wrote: the oven photo.') && v.wide === 0, v.text); shot('projects-more');
+    said({ status: 'needs_input', headline: 'Photos are up', needs_from_manager: 'Which photo: the oven or the counter?' }); await sleep(400);
 
     console.log('leaving it');
     js(`document.querySelector('#proj').focus(); return 1;`); await key('Escape', 'down'); v = look(); ok('a held Escape does nothing yet', v.open, v);

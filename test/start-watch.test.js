@@ -232,7 +232,7 @@ test('main: the note names the session and says that nothing was delivered; send
   r.proc = {}; fail(t, 'it hung', true); assert.match(notes.pop(), /Its Claude still runs\. WAY OUT/); r.proc = null;
   fail(lead, 'it hung', false); assert.match(notes[1], /^to the manager: The Team Lead did not start/);
   let after = () => {};
-  const call = partOf('main.js', 'async function callTool(', { ...base, isLead: () => true, findSessionStrict: () => t, canType: () => false, liveLabel: (l) => l, sendText: () => after(), steps: { way: () => '' }, log: () => {}, keys: {}, state: { tabs: [] } });
+  const call = partOf('main.js', 'async function callTool(', { ...base, isLead: () => true, findSessionStrict: () => t, canType: () => false, liveLabel: (l) => l, sendText: () => after(), steps: { way: () => '' }, log: () => {}, keys: {}, state: { tabs: [] }, pending: () => [], planLimit: { holds: () => false } });
   const say = (f) => { r.live = 'paused'; r.startFailed = ''; r.startWait = null; r.proc = null; after = f; return call(lead, 'send_to_session', { session: 'One', message: 'x' }); };
   assert.match(await say(() => { r.proc = {}; r.live = 'starting'; }), /^Not delivered yet: One was paused\. It is being started now/);
   assert.match(await say(() => { r.startWait = { why: 'updating' }; r.live = 'starting'; }), /^Not delivered yet: One was paused\. updating; it starts right after/);

@@ -138,8 +138,9 @@ Notifications never take the focus either; only your click on one brings the win
   Each must say what your yes starts (the line *With your yes: …*) and can add links (a pull request, a test page). **It is a request,
   not an approval**: there is no button for a yes, and nothing in HQ merges, deploys or presses anything because of a card in this group.
   You give the yes in words, to the Team Lead or in the session. It is never guessed from the words on a card, and it causes no Windows notification.
-  - It leaves the group when its pull requests are merged (then it is *Done*) or closed, when the session posts another
-    status, or with **clear**. While the session works on it again, it stands under *Working*. Closing the session keeps the card.
+  - It leaves the group when its pull requests are merged (then it is *Done*) or closed after it asked, when the session posts another
+    status, or with **clear**. One that was merged before stays: a yes can also be for the install after the merge. A merge never ticks
+    the task in your note; only the session's own *Done* does. While the session works on it again, it stands under *Working*. Closing the session keeps the card.
   - HQ asks GitHub about these pull requests with the `gh` program and its login on this PC: only reads, every 5 minutes at most, and
     only while such a card is there. *checks passed* and the like come from there. Without `gh`, offline or refused, HQ shows nothing about
     it and `hq.log` says so once (`github: not read: …`); the card then stays until you clear it.
@@ -149,20 +150,34 @@ Notifications never take the focus either; only your click on one brings the win
   is ready for review; those come first, then the ones with somebody at work, then the newest. What was quiet for two weeks is folded at the end. Click a
   project for its page. It opens over the terminal; ✕, Esc or opening any tab closes it, and no session notices anything.
   - The page shows, from top to bottom: what waits for you (questions, *Ready for review* with what your yes starts, to-dos with a **Done** button), who
-    works there now, and then folded rows: what keeps running, sessions at rest, what was finished in the last 30 days, the project's lessons, and the *names* of
-    the keys used there. A row with nothing in it is not there. Nothing on the page answers a session: **Open tab** takes you to it, **Ask the Team Lead** starts a message.
+    works there now, and then folded rows: pull requests, what keeps running, decisions, files, sessions at rest, what was finished in the last 30 days, the
+    project's lessons, and the *names* of the keys used there. A row with nothing in it is not there. Nothing on the page answers a session: **Open tab** takes you to it, **Ask the Team Lead** starts a message.
+  - **Pull requests** are read from GitHub while the page is open, at most every 5 minutes, with the `gh` program and its login on this PC. HQ only reads. The row says when it
+    was read, and says so when GitHub can't be read. It shows the open ones and the last few that were merged or closed in the last 30 days.
+  - **Decisions**: when a question goes off a card, HQ keeps the question and the date and asks the session once to write down the answer. That line is the session's
+    own wording, so the page says *The session wrote: …*, or *The answer was not written down*. Only what you ticked or removed yourself stands there as *You ticked* and
+    *You removed*. Nothing from before 0.24.0 is there.
+  - **Files**: documents that sessions wrote (md, pdf, csv, pictures) and the README. A click opens one. HQ learns of them from the steps it sees, so a file that a script writes
+    without its name in the command is missing. Deleted files go away. The phone page gets no file names and no key names.
   - HQ makes one project for each main folder a session works in; a git worktree belongs to its main folder. A session that changes files in two repositories shows
     on both pages. The project has its folder's name until the Team Lead gives it a better one; the Team Lead can also join folders into one
     project or take one out (`project_update`; just tell the Team Lead). Nothing on your disk changes.
   - A to-do belongs to the project whose name or folder it names, or to the project of the session it is about. Everything else, also the work of a session in no project, is under *No project* at
     the end, so nothing is lost. The Team Lead and the Assistant belong to no project.
-  - Kept in `projects.json` in HQ's data folder; an older version does not read it. Code: `src/projects.js` (which folders belong together),
-    `src/project-view.js` (what a page shows), `src/renderer/projects.js`. Check: `npm run test:projects`.
+  - Kept in `projects.json`, `decisions.json` and `project-files.json` (only paths) in HQ's data folder; an older version does not read them. Code: `src/projects.js` (which folders belong together),
+    `src/project-view.js` (what a page shows), `src/decisions.js`, `src/project-files.js`, `src/github.js`, `src/renderer/projects.js`. Check: `npm run test:projects`.
 - **Plan limit reached** (since 0.24.0): when your Claude plan's usage limit stops sessions, one notice on the Board says how many wait and until
   when. Claude Code goes on by itself up to about two minutes after the reset, and the notice says so only while the session's own screen
-  does. HQ gets around nothing: it types nothing of its own into such a session before the reset (messages wait), and it
-  never answers what Claude Code asks at a limit more than a day away. The wait ends when Claude ends, for example with a restart of HQ. So
-  after the reset the Team Lead gets one note that names every session that has not gone on. Code: `src/plan-limit.js`; `hq.log`: the
+  does. HQ gets around nothing, and it never answers what Claude Code asks at a limit more than a day away.
+  - *Messages in the wait:* into a session that goes on by itself HQ types them at once. Claude Code refuses them for now, but the session has
+    read them before its next step, so a "stop" comes in time. For a session that does not go on by itself (after Esc, or *Stop and wait*)
+    HQ keeps them until the reset: it takes no step before that, unless you let it go on by hand. The Team Lead's `send_to_session` answer says
+    which of the two it is, and until when.
+  - *A limit that ends early*, for example because you bought more usage: once all figures of the plan meter are below 100 % again, HQ gives the kept
+    messages to the session and tells the Team Lead. It tries that once for each reset time. When the figures stay at 100 %, type anything into the session.
+  - The wait ends when Claude ends, for example with a restart of HQ. So after the reset the Team Lead gets one note that names every session that
+    has not gone on. The Assistant is your own chat: the notice says that you write to it then.
+  Code: `src/plan-limit.js`; `hq.log`: the
   `plan limit:` lines; dev command `{"type":"limit","tab":…,"until":<ms>,"auto":false}` draws one.
 - **Model, effort and advisor per worker** (since 0.11.0): the Team Lead picks them for each worker it starts
   (`spawn_session` with `model`, `effort`, `advisor`), e.g. Sonnet at medium effort for routine tasks and Opus at high
@@ -451,7 +466,8 @@ The rest:
 
 - **What is sent**: for each Board card the session name, folder name, live state, whether it is in the Claude app, status,
   headline, needs, summary, next steps and progress; the to-do list; for the Running register name, kind, status, where, when,
-  cost, notes and project; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
+  cost, notes and project; for each project (since 0.24.0) its name, what waits, who works there, its pull requests as last read on the PC, decisions
+  and the names of finished work, but no file names; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
   (percentages and reset times). **Nothing from Keys** (no values, no key list), and never transcripts, terminal output,
   prompts, task texts, session ids or `hq.log`; notes only as said above. Card and register text is sent as written, so it
   is as private as what sessions write on the Board. Anyone on your tailnet can open the page and read all that without
@@ -777,7 +793,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
-- **Not released yet** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
+- **0.24.0** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
   notice when the plan's usage limit stops sessions, and one note to the Team Lead about those that do not go on by themselves. Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
   second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
   conversation either when you switch back to one whose file is gone. A finished worker that your open tab keeps open is
@@ -858,6 +874,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 | Finding a session by name or id, open or closed | `src/session-find.js` |
 | Closing a worker once it has finished | `src/close-when-done.js` |
 | Projects: which folders belong together; what a page shows; the list and the page | `src/projects.js`, `src/project-view.js`, `src/renderer/projects.js` |
+| Decisions and documents on a project's page | `src/decisions.js`, `src/project-files.js` |
 | Ready for review; reading pull requests from GitHub | `src/ready.js`, `src/github.js` |
 | Sessions stopped by the plan's usage limit | `src/plan-limit.js` |
 | A session that does not come up; waiting for an update of Claude Code | `src/start-watch.js`; is `claude.exe` a program: `src/claude-bin.js` |

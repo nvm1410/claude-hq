@@ -41,6 +41,8 @@ function makeData() {
   fs.mkdirSync(path.join(dir, 'claude', 'projects'), { recursive: true });
   const shop = path.join(dir, 'Code', 'garden-shop'), LP = 'Bakery website with a long name for the summer season'; fs.mkdirSync(path.join(shop, '.git'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'projects.json'), JSON.stringify({ version: 1, next: 3, seen: {}, items: [{ id: 'P1', name: 'Garden shop', aka: [], folders: [shop], lastAt: now - H }, { id: 'P2', name: LP, aka: [], folders: [path.join(dir, 'Code', 'bakery')], lastAt: now - H }] }));
+  fs.writeFileSync(path.join(dir, 'decisions.json'), JSON.stringify({ version: 1, next: 2, items: [{ id: 'D1', kind: 'question', text: 'Which cover?', answer: 'the green one ' + URL120, ref: 'b0000004', at: now - H, who: null, folders: [shop], project: '' }] }));
+  fs.writeFileSync(path.join(dir, 'project-files.json'), JSON.stringify({ version: 1, items: [{ path: path.join(shop, 'Catalogue draft.md'), folder: shop, rel: '', at: now }] })); fs.writeFileSync(path.join(shop, 'Catalogue draft.md'), 'x');
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
     roots: [nowhere], expanded: [], selected: nowhere, activeTabId: 'a0ead001', layout: { section: 'notes', collapsed: false, widths: {}, board: 380 },
     remoteControl: { on: false, owed: false }, remoteAssistant: { on: false, owed: false }, remoteWorkers: { on: false },
@@ -133,10 +135,11 @@ async function main() {
   await show('board'); const chips = await page.locator('.chip').allInnerTexts().then((l) => l.map((x) => x.replace(/\s+/g, ' ')));
   ok('the Board has the projects, who waits first, "No project" last', chips.length === 3 && /^Bakery .* ?2$/.test(chips[0]) && /^Garden shop ?1$/.test(chips[1]) && /^No project/.test(chips[2]), chips);
   await page.click('.chip >> nth=1');
-  ok('a tap opens the project: what waits with its yes, who is at rest; nothing to press but Back', /Garden shop[\s\S]*The spring catalogue is ready[\s\S]*With your yes: the catalogue replaces[\s\S]*Open, at rest/.test(await text()) && await page.locator('#main button').count() === 1, await text());
+  ok('a tap opens the project: what waits with its yes, who is at rest; nothing to press but Back', /Garden shop[\s\S]*The spring catalogue is ready[\s\S]*With your yes: the catalogue replaces[\s\S]*Decisions[\s\S]*Open, at rest/.test(await text()) && await page.locator('#main button').count() === 1, await text());
+  await page.locator('#main details', { hasText: 'Decisions' }).locator('summary').click(); ok('a decision says that the session wrote the answer', /Which cover\? The session wrote: the green one/.test(await text()), await text());
   await page.click('.back'); ok('Back shows the Board again', await page.locator('.chip').count() === 3, await text()); await page.click('.chip >> nth=0'); await show('board'); ok('so does a tap on Board', await page.locator('.chip').count() === 3);
   const html = await page.evaluate(() => fetch('data.json').then((r) => r.text()));
-  ok('no note, prompt text or archived title in what lies on the server', !/Shopping|Old plans|old and private|bread subscription|Code.{1,4}garden-shop/.test(html));
+  ok('no note, prompt text or archived title in what lies on the server', !/Shopping|Old plans|old and private|bread subscription|Catalogue draft|Code.{1,4}garden-shop/.test(html));
   await layout('1-before-pairing');
 
   console.log('pairing');
