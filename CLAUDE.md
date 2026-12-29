@@ -261,6 +261,10 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
   always 24 hours. The window, the tools and the push use the same file.
 - Push: tests and dev instances send only to `test/helpers/fake-ntfy.js`; `serverFor` (src/reminder-push.js) refuses every other address there.
   The topic is a secret: never in a log line, `publicState`, the phone snapshot or a tool's answer. It goes to the window only through `remind:do`.
+- A form in which HQ writes a day, a time or a repeat must be read back by `parseLine`: "every form in which HQ writes" in
+  `test/reminder-dates.test.js` takes each one. A new form goes into that test. What HQ is not sure of gets a `note` and a `field`, never a guess.
+- `st.sent` (src/reminder-push.js) keeps every message that may be the one that rings. Compare it with `wrong()`; a message is only told or
+  replaced for certain after ntfy's own answer.
 - What ntfy holds must be taken back when a reminder changes: every change goes through `remindDo` or `remindTool`, which wake the push. A new way to
   change a reminder has to do so too.
 

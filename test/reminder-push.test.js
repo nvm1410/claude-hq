@@ -43,6 +43,68 @@ test('switched on after HQ looked many times while it was off: it works at once'
   const w = await world('2026-12-29', '14:00', { on: false }); w.r.add(once('a', '2026-12-30'), 'm'); for (let i = 0; i < 3; i++) await w.sync(); await w.p.setOn(true); await w.sync();
   assert.deepStrictEqual(w.waits(), ['12-30 09:00 a']); await w.p.setOn(false); await w.sync(); await w.sync(); await w.p.setOn(true); await w.sync(); assert.strictEqual(w.ntfy.waiting.size, 1);
 });
+const texts = (w) => w.ntfy.rang.map((m) => m.message), says = (w) => { const s = w.p.snapshot(); return [s.stray, s.soon, !!s.problem]; };
+test('a text changed without internet: the section says that the old one may ring, until it is over; the new one still comes, once', async () => {
+  const w = await world('2026-12-30', '08:00'); const r = w.r.add(once('OLD', '2026-12-30'), 'm'); w.r.add(once('other', '2026-12-30', '12:00'), 'm'); await w.sync(); assert.deepStrictEqual(says(w), [0, false, false]);
+  w.ntfy.mode = 'down'; w.r.update(r.id, { text: 'NEW' }); assert.strictEqual(w.p.snapshot().stray, 1, 'at once, before the first try'); await w.sync(); assert.deepStrictEqual(says(w), [1, false, true]); assert.strictEqual(w.p.snapshot().ahead, 1);
+  w.stop(); w.start(); assert.strictEqual(w.p.snapshot().stray, 1, 'also after a restart');
+  await w.run('2026-12-30', '08:59'); assert.strictEqual(w.p.snapshot().stray, 1); await w.run('2026-12-30', '09:01'); assert.deepStrictEqual(texts(w), ['OLD']); assert.strictEqual(w.p.snapshot().stray, 0, 'it rang: over');
+  w.ntfy.mode = ''; await w.run('2026-12-30', '12:30'); assert.deepStrictEqual(texts(w), ['OLD', 'NEW', 'other']); assert.strictEqual(w.p.snapshot().problem, null);
+});
+test('a text changed without internet that comes back in time: only the new one rings', async () => {
+  const w = await world('2026-12-30', '08:00'); const r = w.r.add(once('OLD', '2026-12-30'), 'm'); await w.sync(); w.ntfy.mode = 'down'; w.r.update(r.id, { text: 'NEW' }); await w.run('2026-12-30', '08:30'); w.ntfy.mode = ''; await w.run('2026-12-30', '09:05'); assert.deepStrictEqual(texts(w), ['NEW']);
+});
+test('a wrong one that rings soon does not wait for the next try, and is not asked for all the time either', async () => {
+  const w = await world('2026-12-30', '08:00'); const r = w.r.add(once('OLD', '2026-12-30'), 'm'); await w.sync(); w.go('2026-12-30', '08:52'); w.ntfy.mode = 'refuse'; w.r.update(r.id, { text: 'NEW' }); await w.sync(); // a pause of 15 minutes
+  w.t = D.at('2026-12-30', '08:58'); const n = w.ntfy.requests.length; await w.sync(); assert.strictEqual(w.ntfy.requests.length, n, 'two minutes before: the pause holds');
+  w.t += 40_000; for (let i = 0; i < 5; i++) await w.sync(); assert.strictEqual(w.ntfy.requests.length, n + 1); w.t += 10_000; await w.sync(); assert.strictEqual(w.ntfy.requests.length, n + 1);
+  w.ntfy.mode = ''; await w.run('2026-12-30', '09:05'); assert.deepStrictEqual(texts(w), ['NEW']);
+});
+test('without internet a wrong one is not asked for in a flood', async () => {
+  const w = await world('2026-12-30', '08:00'); const r = w.r.add(once('OLD', '2026-12-30'), 'm'); await w.sync(); const n = w.ntfy.requests.length; w.ntfy.mode = 'refuse'; w.r.update(r.id, { text: 'NEW' }); await w.run('2026-12-30', '09:00'); assert.ok(w.ntfy.requests.length - n <= 12, String(w.ntfy.requests.length - n));
+});
+test('changed and saved, then HQ closed before it could say so: the new text comes after the start', async () => {
+  const w = await world('2026-12-30', '08:58'); const r = w.r.add(once('OLD', '2026-12-30'), 'm'); await w.sync(); w.r.update(r.id, { text: 'NEW' }); w.stop(); w.go('2026-12-30', '09:30'); w.start(); await w.run('2026-12-30', '09:31'); assert.deepStrictEqual(texts(w), ['OLD', 'NEW']);
+});
+test('"only that a reminder is due", chosen without internet: said as long as a text may still ring', async () => {
+  const w = await world('2026-12-30', '08:00'); w.r.add(once('SECRET', '2026-12-30'), 'm'); await w.sync(); w.ntfy.mode = 'down'; w.p.setMode('short'); await w.sync(); assert.deepStrictEqual(says(w), [1, false, true]);
+  await w.run('2026-12-30', '08:30'); assert.strictEqual(w.p.snapshot().stray, 1); w.ntfy.mode = ''; await w.run('2026-12-30', '09:01'); assert.deepStrictEqual(texts(w), ['A reminder is due.']); assert.strictEqual(w.p.snapshot().stray, 0);
+});
+test('changed in the last 15 seconds: the old one is taken back, and the right one comes when it is due', async () => {
+  const at12 = async (...l) => { const w = await world('2026-12-30', '08:00'); w.ids = l.map((x) => w.r.add(x, 'm').id); await w.sync(); w.t = D.at('2026-12-30', '09:00') - 12_000; w.r.look(); return w; };
+  const go = async (w) => { await w.sync(); await w.run('2026-12-30', '09:02'); return texts(w); };
+  let w = await at12(once('OLD', '2026-12-30')); w.r.update(w.ids[0], { text: 'NEW' }); assert.deepStrictEqual(says(w), [1, true, false], 'said also without a failure'); assert.deepStrictEqual(await go(w), ['NEW']);
+  w = await at12(once('a', '2026-12-30'), once('b', '2026-12-30')); w.r.remove(w.ids[0]); assert.deepStrictEqual(await go(w), ['b']);
+  w = await at12(once('SECRET', '2026-12-30')); w.p.setMode('short'); assert.deepStrictEqual(await go(w), ['A reminder is due.']);
+  w = await at12({ text: 'skipped', repeat: 'daily', time: '09:00' }); w.r.skip(w.ids[0], '2026-12-30'); assert.deepStrictEqual(await go(w), []);
+  w = await at12({ text: 'back', repeat: 'daily', time: '09:00' }); w.r.skip(w.ids[0], '2026-12-30'); await w.sync(); w.r.unskip(w.ids[0], '2026-12-30'); assert.deepStrictEqual(await go(w), ['back']);
+  w = await at12(once('a', '2026-12-30')); w.r.add(once('added', '2026-12-30'), 'm'); assert.deepStrictEqual(says(w)[0], 0, 'nothing wrong about the first'); assert.deepStrictEqual(await go(w), ['a', 'added']); assert.strictEqual(new Set(w.ntfy.rang.map((m) => m.sequence_id)).size, 2, 'the second does not replace the first on the phone');
+});
+test('put off again, 12 seconds before it comes: the new time counts', async () => {
+  const w = await world('2026-12-30', '08:59'); const r = w.r.add(once('a', '2026-12-30'), 'm'); await w.run('2026-12-30', '09:01'); w.r.later(r.id, 'hour'); await w.sync(); w.t = D.at('2026-12-30', '10:01') - 12_000; w.r.update(r.id, { date: '2026-12-31', time: '08:00' }); await w.sync(); await w.run('2026-12-30', '10:30');
+  assert.strictEqual(w.ntfy.rang.length, 1); assert.deepStrictEqual(w.waits(), ['12-31 08:00 a']);
+});
+test('taken back without an answer, then wanted again: it is handed over again', async () => {
+  const w = await world('2026-12-30', '08:00'); const r = w.r.add({ text: 'a', repeat: 'daily', time: '09:00' }, 'm'); await w.sync(); w.ntfy.mode = 'lost'; w.r.skip(r.id, '2026-12-30'); await w.sync(); w.r.unskip(r.id, '2026-12-30'); w.ntfy.mode = '';
+  await w.run('2026-12-30', '09:01'); assert.deepStrictEqual(texts(w), ['a']);
+});
+test('more than are handed over at once: one that was handed over before and changed is put right all the same', async () => {
+  const w = await world(); const r = w.r.add(once('OLD', '2026-12-31', '20:00'), 'm'); await w.sync(); for (let i = 0; i < 25; i++) w.r.add(once('n' + i, '2026-12-30', `${String(8 + Math.floor(i / 6)).padStart(2, '0')}:${i % 6}0`), 'm'); await w.sync();
+  w.r.update(r.id, { text: 'NEW' }); await w.sync(); assert.ok(w.waits().includes('12-31 20:00 NEW')); assert.ok(!w.waits().some((x) => /OLD/.test(x)));
+});
+test('a message is written down before it is sent, and before it is taken back', async () => {
+  const seen = [], w = await world('2026-12-29', '14:00', { fetch: async (u, o) => { seen.push([o.method, ...Object.values(JSON.parse(fs.readFileSync(path.join(w0.dir, 'reminder-push.json'), 'utf8')).sent).map((v) => [v.there, v.may.length])]); return fetch(u, o); } , on: false }), w0 = w;
+  await w.p.setOn(true); const r = w.r.add(once('a', '2026-12-30'), 'm'); await w.sync(); w.r.remove(r.id); await w.sync(); assert.deepStrictEqual(seen, [['POST', [false, 1]], ['DELETE', [false, 1]]]);
+});
+test('a new secret name is refused as long as a message waits at the old one', async () => {
+  const w = await world(); w.r.add(once('a', '2026-12-30'), 'm'); await w.sync(); w.ntfy.mode = 'down'; await w.p.setOn(false); await w.p.sync(); assert.throws(() => w.p.forget(), /taken back/); w.ntfy.mode = ''; w.t += HOUR; await w.p.sync(); w.p.forget(); assert.strictEqual(w.p.snapshot().hasAddress, false);
+});
+test('a settings file that can not be read just now is never written over; a full disk: saved again by itself', async (t) => {
+  const w = await world('2026-12-30', '08:58'); w.r.add(once('a', '2026-12-30'), 'm'); w.stop(); const f = path.join(w.dir, 'reminder-push.json'), before = fs.readFileSync(f, 'utf8'), read = fs.readFileSync;
+  const m = t.mock.method(fs, 'readFileSync', (p, ...a) => { if (String(p) === f) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return read(p, ...a); }); w.start(); m.mock.restore(); w.p.setMode('short'); await w.sync(); assert.strictEqual(fs.readFileSync(f, 'utf8'), before); w.stop();
+  w.start(); await w.sync(); const open = fs.openSync, full = t.mock.method(fs, 'openSync', (p, ...a) => { if (/reminder-push/.test(p)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); return open(p, ...a); });
+  await w.run('2026-12-30', '09:01'); full.mock.restore(); await w.run('2026-12-30', '09:02'); const told = JSON.parse(fs.readFileSync(f, 'utf8')).told; assert.strictEqual(Object.keys(told).length, 1); w.stop(); w.start(); await w.run('2026-12-30', '09:05'); assert.strictEqual(w.ntfy.rang.length, 1);
+});
 test('one request at a time, a pause between them, and each with an end; the last seconds are not handed over', async () => {
   const seen = [], w = await world('2026-12-29', '14:00', { wait: async (ms) => { seen.push('wait ' + ms); }, fetch: async (u, o) => { seen.push(o.signal instanceof AbortSignal ? 'ask' : 'ask without an end'); const r = await fetch(u, o); seen.push('answer'); return r; } });
   for (const h of ['10', '11', '12']) w.r.add(once(h, '2026-12-30', h + ':00'), 'm'); await w.sync();
@@ -120,7 +182,7 @@ test('many: the soonest are handed over, the others follow; never a flood', asyn
 test('a day\'s limit of our own: it stops, says so, still cancels, and goes on the next day', async () => {
   const w = await world('2026-12-29', '01:00'); const r = w.r.add(once('a', '2026-12-30'), 'm');
   for (let i = 0; i < 130; i++) { w.r.update(r.id, { text: 'a' + i }); w.t += 20_000; await w.sync(); }
-  assert.ok(w.ntfy.requests.length <= DAY_MAX, String(w.ntfy.requests.length)); assert.match(w.p.snapshot().problem.text, /more than 100/);
+  assert.ok(w.ntfy.requests.length <= DAY_MAX + 1, String(w.ntfy.requests.length)); assert.deepStrictEqual(w.waits(), [], 'the last one is an old text by now: taken back'); assert.match(w.p.snapshot().problem.text, /more than 100/);
   w.t += HOUR; w.r.remove(r.id); await w.sync(); assert.deepStrictEqual(w.waits(), []);
   w.r.add(once('b', '2026-12-30', '12:00'), 'm'); await w.run('2026-12-30', '00:30'); assert.deepStrictEqual(w.waits(), ['12-30 12:00 b']); assert.strictEqual(w.p.snapshot().problem, null);
 });

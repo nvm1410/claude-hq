@@ -24,7 +24,7 @@ const D = require('./reminder-dates');
 const TEXT_MAX = 300, MAX_ITEMS = 200, KEEP_DONE = 60, KEEP_DONE_MS = 30 * 864e5;
 const LATE_MS = 3 * 60_000;      // noticed later than this: it was missed (a restart for an update takes less)
 const BACK_MS = 26 * 36e5;       // the clock went back by more than a journey can explain: what the wrong clock wrote is dropped
-const line = (v, max) => cleanCtl(String(v == null ? '' : v)).replace(/\s+/g, ' ').trim().slice(0, max);
+const line = (v, max) => cleanCtl(/^(string|number)$/.test(typeof v) ? String(v) : '').replace(/\s+/g, ' ').trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, ''); // never half an emoji
 const WHEN = ['date', 'time', 'repeat', 'days', 'dom', 'mon', 'until'];
 const when = (r) => Object.fromEntries(WHEN.filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
 const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -89,8 +89,14 @@ function createReminders(dataDir, log = () => {}, { now = Date.now } = {}) {
   // a change by a person: when it can't be saved it did not happen
   function change(fn) {
     const before = JSON.stringify({ items, done });
-    try { const r = fn(); save(); return r; } catch (e) { ({ items, done } = JSON.parse(before)); throw e; }
+    try {
+      const r = fn();
+      try { save(); } catch (e) { if (locked) throw e; log('reminders: a change was not saved,', e.message); throw new Error('Claude HQ can\'t write the file with your reminders, so nothing was changed. Is the disk full?'); }
+      return r;
+    } catch (e) { ({ items, done } = JSON.parse(before)); throw e; }
   }
+  // what look() could not save (a full disk): tried again at every look and at the end. -> is it saved now
+  function saveAgain() { if (!notSaved || locked) return false; try { save(); log('reminders: saved again'); return true; } catch { return false; } }
 
   // ------------------------------------------------------------ when
   const byId = (id) => items.find((x) => x.id.toLowerCase() === String(id || '').trim().toLowerCase()) || null;
@@ -137,6 +143,7 @@ function createReminders(dataDir, log = () => {}, { now = Date.now } = {}) {
     }
     // saved before anybody is told: a crash in between must not tell it twice. A disk that refuses must not keep it back
     if (changed) try { save(); } catch (e) { if (!notSaved) log('reminders: not saved,', e.message); notSaved = true; }
+    else changed = saveAgain(); // the warning goes away
     return { fresh, changed };
   }
 
@@ -221,6 +228,8 @@ function createReminders(dataDir, log = () => {}, { now = Date.now } = {}) {
     else if (to === 'tomorrow') l = { date: D.addDays(today, 1), time: D.DEFAULT_TIME };
     else { if (!plain(to) || !to.date || !to.time) throw new Error('Choose a day and a time.'); const c = D.clean({ date: to.date, time: to.time }, t); l = { date: c.date, time: c.time }; }
     if (D.at(l.date, l.time) <= t) throw new Error(`${D.dayText(l.date)}, ${l.time} has passed. Choose a later time.`);
+    // its next regular time takes the place of a put-off one, so a later time than that would be dropped without a word
+    const n = plain(to) && nextDay(r); if (n && D.at(n, r.time) < D.at(l.date, l.time)) throw new Error(`It comes again before that, on ${D.dayText(n)}, ${r.time}. Choose an earlier time, or tick this one.`);
     return change(() => { r.later = { ...l, due: false }; r.missed = 0; r.missedLast = null; r.told = ''; return r; });
   }
   function skip(id, day) {
@@ -261,7 +270,7 @@ function createReminders(dataDir, log = () => {}, { now = Date.now } = {}) {
   }
   function closeNote() { note = null; }
 
-  return { add, update, finish, remove, undo, later, skip, unskip, look, dues, upcoming, snapshot, listText, sentence, byId, rev, closeNote };
+  return { add, update, finish, remove, undo, later, skip, unskip, look, dues, upcoming, snapshot, listText, sentence, byId, rev, closeNote, saveAgain };
 }
 
 // the one Windows notification for everything that came due since the last look

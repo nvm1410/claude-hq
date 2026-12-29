@@ -653,7 +653,9 @@ Code: `src/todos.js`, `src/skipped.js` (card requests you removed), `src/prompt-
 
 The bell under *Notes* (**Ctrl+Shift+R**). Write one line, for example `tomorrow 9:00 send the report` or `every Friday 16:00 send the
 hours until 30 June 2027`. HQ fills in the fields below the line and shows the full date before anything is saved. Enter saves, Esc
-cancels. It knows a fixed list of English words; everything else stays in the text. No time means 09:00.
+cancels. It knows a fixed list of English words; everything else stays in the text. No time means 09:00. Every form in which HQ writes a date
+(`Wed 30 Dec, 09:00`) can be typed too. When HQ is not sure, it says why in orange and the first Enter goes to the field to check instead of
+saving: no day or time found, a weekday that does not fit its date, or a date such as `1/2`, which can be day/month or month/day.
 
 - **Repeat**: once, every day, every weekday, on chosen weekdays, every month, every year, with an end date if you want one. The 31st means
   the last day in shorter months. Times are local: 09:00 stays 09:00 when the clocks change.
@@ -675,7 +677,9 @@ Android and iPhone, with a QR code and a test button.
 - HQ makes a long random name for your messages. It works like a password: who knows it can read them. It is stored encrypted on this PC and is
   never in the log, in a session or on the phone page. *Make a new secret name* replaces it.
 - HQ hands the messages over up to 70 hours ahead (at most 20), so the phone rings on time also when this PC is off. When you tick, change or remove a
-  reminder, HQ takes the waiting message back. **If this PC has no internet at that moment, it can't**: it tries again, but your phone may still ring.
+  reminder, HQ takes the waiting message back. **If this PC has no internet at that moment, it can't**: it tries again, but your phone may still ring,
+  also with the old text. The section says so until that time is over. The new text comes as soon as the internet is back.
+- In the last 15 seconds before the due time ntfy takes no new message. HQ takes the old one back and sends the new one when it is due.
 - A message that could not be sent is one line in the section. It holds up nothing: the reminder still comes on the PC.
 
 Kept in `reminders.json` and `reminder-push.json`, each with a last good copy beside it. 0.24.0 and older leave these files alone and show

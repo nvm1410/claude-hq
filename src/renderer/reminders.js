@@ -20,7 +20,7 @@
   let hand = new Set();          // fields the manager set by hand: the line no longer changes them
   let f = { text: '', date: '', time: '', kind: 'once', days: [], until: '' }, busy = false;
   const line = el('input'); line.placeholder = 'tomorrow 9:00 send the report'; line.setAttribute('aria-label', 'New reminder: the day, the time and what'); line.maxLength = 500;
-  const add = btn('Add', 'add', '', () => save());
+  const add = btn('Add', 'add', '', () => fromLine());
   const addRow = el('div', 'radd'); addRow.append(line, add);
   const hint = el('div', 'rhint', 'Write the day, the time and what. You see the date before it is saved.');
   const form = el('div', 'remform hidden'), I = {}, dayBtns = new Map();
@@ -64,6 +64,13 @@
     show();
   }
   // fields that have the focus are left alone: a date half typed in must not be written over
+  // what HQ is not sure of in the line, until the manager changes that field or saves from the fields
+  const unsure = () => !editing && !!read && !!read.note && !hand.has(read.field);
+  // Enter in the line and Add: they save only what HQ is sure of. Else the first one goes to the field to look at
+  function fromLine() {
+    if (!unsure()) return save();
+    show(); const i = read.field === 'until' && f.kind === 'once' ? I.kind : I[read.field]; i.focus({ preventScroll: true }); show();
+  }
   function show() {
     const on = !!editing || !!line.value.trim();
     title.classList.toggle('hidden', !editing); addRow.classList.toggle('hidden', !!editing);
@@ -75,10 +82,11 @@
     for (const [d, b] of dayBtns) { b.classList.toggle('on', f.days.includes(d)); b.setAttribute('aria-pressed', String(f.days.includes(d))); }
     const c = check(), word = c.first && D.dayWord(c.first, now());
     sum.classList.toggle('bad', !!c.why); sum.replaceChildren();
-    if (c.why) sum.textContent = c.why;
+    const ask = unsure();
+    if (c.why) { if (!ask || (f.date && f.time)) sum.textContent = c.why; } // an empty day that is asked for: the question says it
     else { sum.append(el('b', null, `${word ? word + ', ' : ''}${D.dayLong(c.first)}, ${c.w.time}.`), document.createTextNode(` ${D.repeatText(c.w)}.`)); if (c.w.repeat !== 'once') sum.firstChild.prepend('First time: '); }
-    if (!editing && read && read.note && !hand.has('kind')) sum.append(el('div', 'note', read.note));
-    ok.disabled = !!c.why || busy; foot.textContent = c.why ? '' : 'Enter saves';
+    if (ask) sum.append(el('div', 'note', read.note));
+    ok.disabled = !!c.why || busy; foot.textContent = ask && document.activeElement === line ? 'Enter goes to the fields' : c.why ? '' : 'Enter saves';
   }
   function parse() {
     if (!line.value.trim()) hand.clear();
@@ -107,9 +115,11 @@
   line.oninput = parse;
   top.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) save(); }
+    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) (e.target === line ? fromLine : save)(); }
     if (e.key === 'Escape' && (editing || line.value)) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) reset(true); }
   });
+
+  top.addEventListener('focusin', () => { if (unsure()) show(); }); // what Enter does depends on where it is pressed
 
   // ------------------------------------------------------------ later: used here and in the drawer
   const gone = new Set(); // ticked or put off just now, until main's answer is drawn
@@ -178,7 +188,7 @@
     if (s.notSaved) warn('Claude HQ can\'t write the file with your reminders right now. Is the disk full? What you ticked may come back after a restart.');
     const p = s.push || {};
     if (p.on && p.problem) warn(`A push message was not sent: ${p.problem.text}.${p.problem.next ? ` Next try at ${D.localTime(Math.ceil(p.problem.next / 6e4) * 6e4)}.` : ''}`); else if (p.problem) warn(p.problem.text);
-    if (p.stray && p.problem) warn(`${p.stray > 1 ? p.stray + ' messages wait' : 'One message waits'} at ntfy.sh for something you changed or removed, so your phone may still ring for it. Claude HQ takes ${p.stray > 1 ? 'them' : 'it'} back as soon as it can.`);
+    if (p.stray && (p.problem || p.soon)) warn(`${p.stray > 1 ? p.stray + ' messages wait' : 'One message waits'} at ntfy.sh as ${p.stray > 1 ? 'they were' : 'it was'} before your last change, so your phone may still ring with ${p.stray > 1 ? 'an old text' : 'the old text'} or for something you removed. Claude HQ takes ${p.stray > 1 ? 'them' : 'it'} back as soon as it can.`);
     const d = dues(), missed = d.filter((r) => r.missed), fresh = d.filter((r) => !r.missed), next = s.items.filter((r) => !r.due && r.next).sort((a, b) => (at(a.next) < at(b.next) ? -1 : 1));
     group(`Due now · ${fresh.length}`, fresh, dueRow); group(`Came due while Claude HQ was not running · ${missed.length}`, missed, dueRow);
     const day = (n) => D.addDays(today, n), range = (a, b) => next.filter((r) => r.next.day >= a && (!b || r.next.day < b));
@@ -242,7 +252,7 @@
     for (const id of [...open]) if (!R().items.some((r) => r.id === id)) open.delete(id);
     if (st.id && !R().items.some((r) => r.id === st.id && r.due)) st.id = null;
     if (editing && !R().items.some((r) => r.id === editing.id)) { editing = null; line.value = ''; show(); toast('That reminder is not there any more.'); }
-    const { push: p = {}, ...s } = R(), k = JSON.stringify([s, p.problem, p.stray, D.localDay(now()), [...open], [...gone], st, showDone]);
+    const { push: p = {}, ...s } = R(), k = JSON.stringify([s, p.problem, p.stray, p.soon, D.localDay(now()), [...open], [...gone], st, showDone]);
     if (force || k !== key) {
       key = k; const had = list.contains(a) ? a.dataset.k : null;
       list.replaceChildren(...lines());

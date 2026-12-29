@@ -99,7 +99,8 @@ test('later: moves only this one time; the regular ones go on', () => {
   w.r.later(r.id, 'hour'); assert.strictEqual(w.r.snapshot().due, 0); assert.deepStrictEqual(w.item('x').next, { day: '2026-12-30', time: '10:10', moved: true });
   w.open(); w.run('2026-12-30', '10:11'); assert.deepStrictEqual(w.told, ['x 2026-12-30 09:00', 'x 2026-12-30 10:10']);
   w.r.later(r.id, 'tomorrow'); w.run('2026-12-31', '09:01'); assert.strictEqual(w.told.length, 3, 'put off to the regular time: once'); assert.strictEqual(w.r.snapshot().due, 1);
-  w.r.later(r.id, { date: '2027-01-05', time: '08:00' }); w.run('2027-01-01', '09:01'); assert.strictEqual(w.told.length, 4, 'the regular one of the next day comes first and takes its place');
+  assert.throws(() => w.r.later(r.id, { date: '2027-01-05', time: '08:00' }), /comes again before that, on Fri 1 Jan, 09:00/, 'said, not dropped in silence'); w.r.later(r.id, { date: '2027-01-01', time: '08:00' }); w.run('2027-01-01', '07:00');
+  w.run('2027-01-01', '09:01'); assert.strictEqual(w.told.length, 5, 'the put-off one, and the regular one takes its place');
   w.r.finish(r.id); w.run('2027-01-02', '08:00'); assert.strictEqual(w.r.snapshot().due, 0); assert.strictEqual(w.item('x').next.day, '2027-01-02');
   assert.throws(() => w.r.later(r.id, 'hour'), /not due/);
 });
@@ -203,7 +204,22 @@ test('a disk that refuses: a change says so and does not happen; a due reminder 
   fs.rmSync(w.file); fs.mkdirSync(w.file); // no file can be written there
   assert.throws(() => w.r.add({ text: 'b', ...daily }, 'm')); assert.strictEqual(w.r.snapshot().items.length, 1);
   w.run('2026-12-30', '09:05'); assert.strictEqual(w.told.length, 1); assert.strictEqual(w.r.snapshot().notSaved, true);
-  assert.strictEqual(w.logs.filter((l) => /not saved/.test(l)).length, 1, 'said once in the log');
+  assert.strictEqual(w.logs.filter((l) => /^reminders: not saved/.test(l)).length, 1, 'said once in the log');
+  assert.throws(() => w.r.finish(w.item('a').id), (e) => /can't write the file.*nothing was changed/.test(e.message) && !e.message.includes(w.dir));
+  // room again: saved by itself at the next look, the warning goes, and a restart tells nothing twice
+  fs.rmdirSync(w.file); w.t += 20_000; assert.deepStrictEqual(w.r.look(), { fresh: [], changed: true }); assert.strictEqual(w.r.snapshot().notSaved, false); w.open(); assert.deepStrictEqual(w.look(), []); assert.strictEqual(w.r.snapshot().due, 1);
+});
+test('a file that can not be read just now is never saved over', (t) => {
+  const w = world('2026-12-30', '08:59'); const r = w.r.add({ text: 'a', ...daily }, 'm'), before = fs.readFileSync(w.file, 'utf8'), copy = fs.readFileSync(w.copy, 'utf8'), read = fs.readFileSync;
+  const m = t.mock.method(fs, 'readFileSync', (p, ...a) => { if (String(p) === w.file) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return read(p, ...a); }); w.open(); m.mock.restore();
+  assert.deepStrictEqual(w.r.snapshot().note, { kind: 'locked' }); assert.strictEqual(w.r.snapshot().items.length, 1, 'shown from the copy');
+  for (const go of [() => w.r.add({ text: 'b', ...daily }, 'm'), () => w.r.update(r.id, { text: 'c' }), () => w.r.remove(r.id)]) assert.throws(go, /could not be read when Claude HQ started/);
+  w.run('2026-12-30', '09:02'); assert.strictEqual(w.told.length, 1); w.r.saveAgain(); assert.strictEqual(fs.readFileSync(w.file, 'utf8'), before); assert.strictEqual(fs.readFileSync(w.copy, 'utf8'), copy);
+});
+test('texts: no control characters, no half letter, and an entry with something odd in it stops nothing', () => {
+  const w = world(); assert.strictEqual(w.r.add({ text: 'a\u0007b\u001b[31m c\n\td', ...daily }, 'm').text.replace(/\[31m/, ''), 'ab c d');
+  assert.strictEqual(w.r.add({ text: 'x'.repeat(299) + '\ud83d\ude00', ...daily }, 'm').text, 'x'.repeat(299));
+  const o = JSON.parse(fs.readFileSync(w.file, 'utf8')); o.items[0].by = { toString: 1 }; o.items[1].text = { toString: 1 }; fs.writeFileSync(w.file, JSON.stringify(o)); assert.doesNotThrow(() => w.open()); assert.strictEqual(w.r.snapshot().items.length, 2);
 });
 
 test('what is handed over in advance: every time until the end, without skipped, ticked or put-off ones', () => {
@@ -238,6 +254,27 @@ test('main.js: only the Team Lead and the Assistant have the tools; a locked PC 
   assert.deepStrictEqual([names('lead'), names('assistant'), names(undefined)].map((x) => x.includes('reminder_add')), [true, true, false]);
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n'), /case 'reminder_remove': ?\{?\n      if \(!mayRemind\(tab\)\) break;/);
   for (const pcLocked of [true, false]) { const got = []; partOf('main.js', 'function remindLook(', { pcLocked, DEV: true, powerMonitor: { getSystemIdleState: () => 'active' }, reminders: { look: (o) => { got.push(o); return { fresh: [], changed: false }; } }, remindPush: { sync() {} }, push() {}, log() {} })(); assert.deepStrictEqual(got, [{ announce: !pcLocked }]); }
+});
+test('main.js: a look every 20 seconds; every change wakes the push; no text of a reminder in the log', async () => {
+  const w = world('2026-12-30', '08:59'), logs = [], timers = [], got = []; let pokes = 0; const log = (...a) => logs.push(a.join(' ')), push = () => {}, remindPush = { poke: () => { pokes++; }, sync() {} };
+  partOf('main.js', 'function startReminders(', { powerMonitor: { getSystemIdleState: () => 'active' }, pcLocked: false, remindLook: () => got.push(1), setInterval: (fn, ms) => { timers.push(ms); fn(); return { unref() {} }; } })();
+  assert.deepStrictEqual([timers, got.length], [[20_000], 2]);
+  const base = { reminders: w.r, remindPush, log, push }, REMIND = partOf('main.js', 'const REMIND = {', base, { end: '\n}', wrap: (s) => s.replace('const REMIND = ', '') }), act = partOf('main.js', 'function remindDo(', { ...base, REMIND });
+  const tool = partOf('main.js', 'function remindTool(', { ...base, REMIND_DAYS: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], localStamp: () => 'now' });
+  const wakes = (go) => { const n = pokes, r = go(); assert.strictEqual(pokes, n + 1, String(go)); return r; }, id = wakes(() => act('add', [{ text: 'SECRET one', ...daily }])).id;
+  wakes(() => act('update', [id, { text: 'SECRET two' }])); wakes(() => act('skip', [id, '2026-12-30'])); wakes(() => act('unskip', [id, '2026-12-30'])); w.go('2026-12-30', '09:00'); w.look(); wakes(() => act('later', [id, 'hour'], 'phone')); w.go('2026-12-30', '10:00'); w.look();
+  wakes(() => act('finish', [id])); wakes(() => act('undo', [w.r.snapshot().done[0].key])); wakes(() => act('remove', [id]));
+  assert.match(wakes(() => tool('reminder_add', { text: 'SECRET three', repeat: 'weekly', days: ['mon'], until: '2027-02-01' }, 'the Team Lead')), /until 1 February 2027/); const t = w.item('SECRET three').id;
+  wakes(() => tool('reminder_update', { id: t, time: '10:00' }, 'the Team Lead')); assert.throws(() => tool('reminder_update', { id: t, repeat: 'once' , until: '2027-01-01' }, 'x'), /until is the last day of a repeating/);
+  for (const [a, re] of [[{ text: 'x', until: '2027-01-05' }, /until is the last day/], [{ text: 'x', repeat: 'daily', days: ['mon'] }, /days goes with/], [{ text: 'x', days: ['mon'] }, /days goes with/]]) assert.throws(() => tool('reminder_add', a, 'x'), re);
+  wakes(() => tool('reminder_remove', { id: t }, 'the Team Lead')); assert.ok(logs.length >= 9); assert.ok(!logs.concat(w.logs).join('\n').includes('SECRET'), logs.join('\n'));
+  const no = act('later', ['M0', 'hour']); assert.strictEqual(no.ok, false);
+});
+test('main.js: the phone decides only on what it showed', () => {
+  const w = world('2026-12-30', '08:59'), r = w.r.add({ text: 'a', date: '2026-12-30', time: '09:00' }, 'm'), CHANGED = 'It changed', go = partOf('main.js', 'const remindOnPhone = ', { reminders: w.r, CHANGED }, { wrap: (s) => s.replace('const remindOnPhone = ', '').replace(/;$/, '') });
+  const press = (rev) => { let n = 0; const x = go(r.id, rev, () => { n++; return { ok: true }; }); return [x.ok, n]; };
+  assert.deepStrictEqual(press('x'), [false, 0], 'not due yet'); w.go('2026-12-30', '09:00'); w.look(); const rev = w.r.dues()[0].rev; assert.deepStrictEqual(press(rev), [true, 1]);
+  w.r.update(r.id, { text: 'b' }); assert.deepStrictEqual(press(rev), [false, 0], 'another text than the phone showed'); assert.deepStrictEqual(press(undefined), [false, 0]); assert.deepStrictEqual(press(w.r.dues()[0].rev), [true, 1]);
 });
 test('guard: a reminder reaches no session', () => {
   for (const f of ['reminders.js', 'reminder-push.js', 'reminder-dates.js']) {

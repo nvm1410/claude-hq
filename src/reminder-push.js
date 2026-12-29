@@ -50,10 +50,12 @@ function message(list, mode, late, now) {
 
 function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => {}, now = Date.now, fetch: ask = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), onChange = () => {} }) {
   const FILE = path.join(dataDir, 'reminder-push.json'), COPY = path.join(dataDir, 'reminder-push.last-good.json');
-  // sent: due second -> { h: what it says (a hash), s: 'sent' | 'unsure', keys: of the reminders in it }
+  // sent: due second -> { there, may }: what lies at ntfy for that minute. may: every message that may be the one that rings,
+  // each { h: a hash of what it says, keys: reminder -> a hash of its text }; more than one after an answer that never came.
+  // there: one of them is there for certain (false: none may be, after a DELETE or a first POST without an answer)
   // told: key -> when, for each due reminder that a message went out for
   let st = { version: 1, on: false, mode: 'full', enc: '', since: 0, sent: {}, told: {}, late: null, day: '', count: 0 };
-  let topic = '', problem = null, fails = 0, blockedUntil = 0, running = null, again = false, stopped = false, timer = null;
+  let topic = '', problem = null, fails = 0, blockedUntil = 0, askedAt = 0, running = null, again = false, stopped = false, timer = null;
 
   // ------------------------------------------------------------ file
   const isValid = (o) => !!o && typeof o === 'object' && typeof o.on === 'boolean' && !!o.sent && typeof o.sent === 'object' && !!o.told && typeof o.told === 'object';
@@ -63,7 +65,8 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
   if (got.status === 'ok') {
     const o = got.data;
     st = { ...st, on: o.on, mode: o.mode === 'short' ? 'short' : 'full', enc: typeof o.enc === 'string' ? o.enc : '', since: Number(o.since) || 0, day: String(o.day || ''), count: Number(o.count) || 0 };
-    for (const [k, v] of Object.entries(o.sent)) if (/^\d{9,11}$/.test(k) && v && typeof v.h === 'string' && Array.isArray(v.keys)) st.sent[k] = { h: v.h, s: v.s === 'sent' ? 'sent' : 'unsure', keys: v.keys.filter((x) => typeof x === 'string') };
+    const part = (p) => p && typeof p === 'object' && typeof p.h === 'string' && p.keys && typeof p.keys === 'object';
+    for (const [k, v] of Object.entries(o.sent)) if (/^\d{9,11}$/.test(k) && v && Array.isArray(v.may) && v.may.some(part)) st.sent[k] = { there: v.there === true, may: v.may.filter(part).map((p) => ({ h: p.h, keys: { ...p.keys } })) };
     for (const [k, v] of Object.entries(o.told)) if (Number.isFinite(v)) st.told[k] = v;
     if (o.late && typeof o.late.sid === 'string') st.late = { sid: o.late.sid, first: Number(o.late.first) || 0 };
   } else if (broken) problem = { text: 'The settings for push messages could not be read, so they are off. Switch them on again.', at: now() };
@@ -78,7 +81,7 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
   const said = (e) => { const c = (e && ((e.cause && e.cause.code) || e.name)) || ''; return /Timeout|Abort/.test(c) ? 'ntfy.sh did not answer' : 'no connection to ntfy.sh'; }; // never e.message: it can hold the address
   async function request(method, sid, body) {
     const day = D.localDay(now()); if (st.day !== day) { st.day = day; st.count = 0; }
-    st.count++;
+    st.count++; askedAt = now();
     let res, text;
     try {
       res = method === 'DELETE'
@@ -101,37 +104,57 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
     if (st.on) for (const x of reminders.upcoming(t + HORIZON)) { const k = String(x.at / 1000); if (!all.has(k)) all.set(k, []); all.get(k).push(x); }
     return all;
   }
-  // a due minute that has passed: what ntfy surely had is told; what was not sure is sent now, if it is still due
+  // what the phone would say about one reminder, as a hash: with "only that one is due" its text plays no part
+  const says = (x) => (st.mode === 'short' ? 'short' : crypto.createHash('sha256').update(x.text).digest('base64url').slice(0, 12));
+  // may something ring for this minute that is no longer so: an old text, or a reminder that is gone? One that is only
+  // missing in it (added since) is not wrong: it gets a message of its own
+  const wrong = (v, list = []) => v.may.some((p) => Object.entries(p.keys).some(([key, h]) => !list.some((x) => x.key === key && says(x) === h)));
+  const right = (v, h) => !!v && v.there && v.may.length === 1 && v.may[0].h === h;
+  // A due minute that has passed. A reminder is told when it rang for certain and with the text it has now; every other one
+  // is sent now, if it is still due. -> did anything change
   function passed(t) {
-    for (const [k, v] of Object.entries(st.sent)) if (Number(k) * 1000 <= t) { if (v.s === 'sent') for (const key of v.keys) st.told[key] = Number(k) * 1000; delete st.sent[k]; }
-    const due = new Set(reminders.dues().map((d) => d.key));
-    for (const [k, at] of Object.entries(st.told)) if (!due.has(k) && t - at > 40 * 864e5) delete st.told[k];
+    let changed = false; const due = new Map(reminders.dues().map((d) => [d.key, d]));
+    for (const [k, v] of Object.entries(st.sent)) if (Number(k) * 1000 <= t) {
+      if (v.there) for (const key of Object.keys(v.may[0].keys)) if (v.may.every((p) => key in p.keys && (!due.has(key) || p.keys[key] === says(due.get(key))))) st.told[key] = Number(k) * 1000;
+      delete st.sent[k]; changed = true;
+    }
+    for (const [k, at] of Object.entries(st.told)) if (!due.has(k) && t - at > 40 * 864e5) { delete st.told[k]; changed = true; }
+    return changed;
   }
+  const wrongOnes = (t) => { const want = wanted(t); return Object.keys(st.sent).filter((k) => Number(k) * 1000 > t && wrong(st.sent[k], want.get(k))).map(Number).sort((a, b) => a - b); };
   const unpushed = () => (st.on ? reminders.dues().filter((d) => d.at >= st.since && !(d.key in st.told)) : []);
   function nextStep() {
-    const t = now(); passed(t);
-    const want = wanted(t), n = st.day === D.localDay(t) ? st.count : 0;
-    // first what must not ring: a message about something that is done is worse than none
-    if (n < DAY_MAX_CANCEL) for (const k of Object.keys(st.sent)) if (!want.has(k)) return { do: 'cancel', k };
-    const full = n >= DAY_MAX, late = unpushed(); if (late.length) return full ? { do: 'full' } : { do: 'late', late };
+    const t = now(), want = wanted(t), n = st.day === D.localDay(t) ? st.count : 0, full = n >= DAY_MAX;
+    const put = (k, list) => { const m = message(list, st.mode, false, Number(k) * 1000); return { do: 'put', k, m, h: hash(m), keys: Object.fromEntries(list.map((x) => [x.key, says(x)])) }; };
+    // first what must not ring, the soonest first: a message about something that is done or changed is worse than none.
+    // In the last seconds ntfy takes no new one: the old one is taken back, and the new one goes out when it is due
+    if (n < DAY_MAX_CANCEL) for (const k of wrongOnes(t).map(String)) return !want.has(k) || full || Number(k) * 1000 < t + TOO_CLOSE ? { do: 'cancel', k } : put(k, want.get(k));
+    const late = unpushed(); if (late.length) return full ? { do: 'full' } : { do: 'late', late };
     for (const [k, list] of [...want].slice(0, AHEAD)) {
       if (Number(k) * 1000 < t + TOO_CLOSE) continue;
-      const m = message(list, st.mode, false, Number(k) * 1000), h = hash(m), have = st.sent[k];
-      if (!have || have.h !== h || have.s !== 'sent') return full ? { do: 'full' } : { do: 'put', k, m, h, keys: list.map((x) => x.key) };
+      const s = put(k, list);
+      if (!right(st.sent[k], s.h)) return full ? { do: 'full' } : s;
     }
     return null;
   }
+  // a wrong one rings within a minute and a half: no waiting for the next try, but no more than one each 15 s
+  const urgent = (t) => t - askedAt >= 15_000 && wrongOnes(t).some((k) => k * 1000 - t < 90_000);
   async function step(s) {
-    if (s.do === 'cancel') { const r = await request('DELETE', sidOf(s.k)); if (r.ok) delete st.sent[s.k]; return r; }
+    if (s.do === 'cancel') {
+      st.sent[s.k].there = false; save();
+      const r = await request('DELETE', sidOf(s.k)); if (r.ok) delete st.sent[s.k]; return r;
+    }
     if (s.do === 'put') {
-      st.sent[s.k] = { h: s.h, s: 'unsure', keys: s.keys }; save();
+      const had = st.sent[s.k] || { there: false, may: [] }, one = { h: s.h, keys: s.keys };
+      st.sent[s.k] = { there: had.there, may: [...had.may.filter((p) => p.h !== s.h), one] }; save();
       const r = await request('POST', sidOf(s.k), { ...s.m, delay: s.k });
-      if (r.ok && st.sent[s.k]) st.sent[s.k].s = 'sent';
+      if (r.ok) st.sent[s.k] = { there: true, may: [one] };
       return r;
     }
-    const t = now(), l = s.late, soon = l.every((x) => x.at === l[0].at) && t - l[0].at < 3 * 60_000;
-    // the number of its minute when there is one: if ntfy had it after all, the phone replaces it
-    const sid = l.every((x) => x.at === l[0].at) ? sidOf(l[0].at / 1000) : (st.late && st.late.sid) || 'l' + Math.floor(t / 1000);
+    const t = now(), l = s.late, same = l.every((x) => x.at === l[0].at), soon = same && t - l[0].at < 3 * 60_000;
+    // the number of its minute when there is one: if ntfy had it after all, the phone replaces it. Not when another one of
+    // that minute rang already: the phone would lose that one
+    const sid = same && !reminders.dues().some((d) => d.at === l[0].at && d.key in st.told) ? sidOf(l[0].at / 1000) : (st.late && st.late.sid) || 'l' + Math.floor(t / 1000);
     st.late = { sid, first: (st.late && st.late.first) || t }; save();
     const r = await request('POST', sid, message(l, st.mode, !soon, t));
     if (r.ok || t - st.late.first > GIVE_UP) { for (const x of l) st.told[x.key] = t; st.late = null; }
@@ -146,7 +169,8 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
       try {
         if (!server || stopped || (!st.on && !Object.keys(st.sent).length) || !(await openTopic())) return;
         for (let first = true; !stopped; first = false) {
-          if (now() < blockedUntil && blockedUntil - now() <= 36e5) break;
+          const t = now(); if (passed(t)) { save(); onChange(); } else if (saveFailed) save();
+          if (t < blockedUntil && blockedUntil - t <= 36e5 && !urgent(t)) break;
           const s = nextStep(); if (!s) { if (!fails) clear(); break; }
           if (s.do === 'full') { fail('more than ' + DAY_MAX + ' messages today, the rest waits until tomorrow', 15 * 60_000); break; }
           if (!first) { await wait(GAP); if (stopped) break; }
@@ -165,8 +189,8 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
     fails++; blockedUntil = now() + pause; problem = { text: why, at: now(), next: blockedUntil }; onChange();
   }
   function clear() { if (problem) { problem = null; onChange(); } }
-  // after a change by hand: a moment later, so that ticking three in a row is one round
-  function poke(ms = 3000) { if (stopped) return; clearTimeout(timer); timer = setTimeout(() => sync(), ms); if (timer.unref) timer.unref(); }
+  // after a change by hand: a moment later, so that ticking three in a row is one round; at once when an old one rings soon
+  function poke(ms = 3000) { if (stopped) return; clearTimeout(timer); const t = now(); if (wrongOnes(t).some((k) => k * 1000 - t < 30_000)) ms = 0; timer = setTimeout(() => sync(), ms); if (timer.unref) timer.unref(); }
 
   // ------------------------------------------------------------ the manager's switches
   async function openTopic() {
@@ -202,8 +226,8 @@ function createPush(dataDir, { server, reminders, encrypt, decrypt, log = () => 
     save(); if (!r.ok) throw new Error('Not sent: ' + r.why + '.');
   }
   function snapshot() {
-    const t = now(), want = wanted(t), future = Object.keys(st.sent).filter((k) => Number(k) * 1000 > t);
-    return { available: !!server, on: st.on, mode: st.mode, hasAddress: !!st.enc, ahead: future.filter((k) => st.sent[k].s === 'sent' && want.has(k)).length, stray: future.filter((k) => !want.has(k)).length, problem, retrying: fails > 0 };
+    const t = now(), want = wanted(t), future = Object.keys(st.sent).filter((k) => Number(k) * 1000 > t), bad = wrongOnes(t);
+    return { available: !!server, on: st.on, mode: st.mode, hasAddress: !!st.enc, ahead: future.filter((k) => st.sent[k].there && want.has(k) && !wrong(st.sent[k], want.get(k))).length, stray: bad.length, soon: bad.some((k) => k * 1000 - t < 60_000), problem, retrying: fails > 0 };
   }
   function stop() { stopped = true; clearTimeout(timer); }
 

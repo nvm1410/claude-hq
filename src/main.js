@@ -1118,6 +1118,10 @@ function remindTool(name, a, who) {
   const p = { text: a.text, date: a.date, time: a.time, repeat: a.repeat, until: a.until };
   if (a.days != null) { p.days = [].concat(a.days).map((d) => REMIND_DAYS.indexOf(String(d).trim().slice(0, 3).toLowerCase())); if (p.days.includes(-1)) throw new Error('days: use mon, tue, wed, thu, fri, sat, sun.'); }
   if (name === 'reminder_list') return reminders.listText();
+  // said, not dropped in silence: an end or weekdays on one that does not repeat that way
+  const old = name === 'reminder_update' && reminders.byId(a.id), repeat = a.repeat || (old && old.repeat) || 'once';
+  if (a.until && repeat === 'once') throw new Error('until is the last day of a repeating reminder, and this one comes once. Give repeat too, or leave until out.');
+  if (p.days && p.days.length && repeat !== 'weekly') throw new Error('days goes with repeat "weekly" only.');
   let r, did;
   if (name === 'reminder_add') { r = reminders.add(p, who, { lead: true }); did = 'Set'; }
   if (name === 'reminder_update') { r = reminders.update(a.id, p); did = 'Changed'; }
@@ -2995,7 +2999,7 @@ app.on('before-quit', (e) => {
   saveAll();
   log('quitting: saved');
   phone.stop();
-  remindPush.stop();
+  reminders.saveAgain(); remindPush.stop();
   remotes.stop();
   clipHelper.stop();
   if (tray) { tray.destroy(); tray = null; }
