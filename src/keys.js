@@ -567,7 +567,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     return out;
   }
   const version = () => data.keys.map((k) => `${k.name}:${k.updatedAt}`).join();
-  return { secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, result, running: runs.running, byName };
+  return { encrypt, decrypt, secrets, version, meta, flagged, seen, set, remove, valueFor, ownValue, listText, run, result, running: runs.running, byName };
 }
 
 module.exports = { MAX_SECONDS, createKeys, variants, urlParts, makeRedactor, decodeOutput, quoteArg, bareEcho, inside, JOB_WRAP };

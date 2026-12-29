@@ -52,6 +52,8 @@ const LEAD_MODELS = 'Choose model, effort and advisor for every worker with spaw
 
 const LEAD_TODO = 'The manager has ONE to-do list, a drawer they open with the "To do" button: put everything only they can do there with todo_add as soon as you know of it (short, plain, one action each; optional: true for what is nice to have or has no hurry; show_on: a date for what makes no sense before that day), keep it true with todo_update and todo_finish, and check todo_list before you tell them what is waiting. An item they remove, or a card request they skip, is something they don\'t want to do: don\'t add it again or ask another way; if something depends on it, say so once. What a card asks in needs_from_manager and sessions waiting at a prompt show there by themselves. Never answer a Claude Code permission or trust prompt for the manager, and do not look for a way around one.';
 
+const REMIND_LINE = 'When the manager says "remind me" (to do something at a time), set it with reminder_add and repeat the full date from its answer. A reminder is only a message to them at that time, in the section Reminders and their to-do drawer: it starts no work and approves nothing, and you are not told when they tick it. So never use one for work that waits for the manager (that is a to-do for the Team Lead\'s todo_add), or for something you have to do later yourself, and never put one thing in both.';
+
 const LEAD_CLOSE = 'When a worker finishes and you have checked its work, decide whether to close its session with close_session. Close it when its task is fully done and nothing is pending from the manager. Keep it open when the manager still has a decision to make on its work, or follow-ups are likely soon. Closing also clears its card from the board (the conversation is kept and the manager can reopen it from the folder tree); a busy one that needs no more of you can be closed with when_done: true, by itself once it has finished; pass keep_card: true only in the rare case the manager should still see that card. Closed cards still on the board (kept, or from before) can be cleared with clear_card (one session, or all: true). Then give the manager the summary in your own session.';
 
 function lessonsBlock(lessons, who) {
@@ -81,6 +83,7 @@ function system(tab, state, lessons = '') {
       LEAD_READY,
       LEAD_PROJECTS,
       LEAD_TODO,
+      REMIND_LINE,
       RUNNING_RULE,
       LEAD_RUNNING,
       KEYS_RULE,
@@ -107,6 +110,7 @@ function system(tab, state, lessons = '') {
     RUNNING_RULE,
     KEYS_RULE,
     assistant ? ASSISTANT_NOTES_LINE : NOTES_LINE,
+    ...(assistant ? [REMIND_LINE] : []),
     '\n\n' + lessonsBlock(lessons, 'Follow them.'),
   ].join(' ');
 }
@@ -114,8 +118,8 @@ function system(tab, state, lessons = '') {
 function mcpInstructions(tab) {
   const base = 'Claude HQ board and team tools. board_update posts your status card for the manager. list_sessions and read_session let you see the other sessions (other "employees") and read their recent conversation. notes_list and notes_read let you read the manager\'s notes from the Notes tab (read-only): when the manager says "see my note Ideas", call notes_read with that name. lessons_read gives the approved Playbook lessons you do not have in full yet (listed by title in your system prompt, or newer than it); propose_lesson suggests a new lesson, which only applies after the Team Lead or the manager approves it. running_list, running_upsert and running_remove keep the Running register: everything that keeps running on its own (cloud routines, scheduled functions, cron, Windows tasks, VPS, bots, services, funded wallets). Whenever you set up, pause, stop, resume, cancel or delete such a piece, record it with running_upsert in the same step. keys_list and keys_run give access to the manager\'s secrets in the Keys section: names only, never values; keys_run runs a command with chosen keys as environment variables and hides every value in its output; keys_result gives the result of one whose call was cut off (never send it a second time).';
   return tab.role === 'lead'
-    ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief), send_to_session (type a message into another session), close_session (close a finished, checked worker; its card is cleared from the board unless you pass keep_card: true, and the conversation is kept so the manager can reopen it), project_update (name a project on the manager\'s project page, or join folders into one), mark_ready (put a checked worker\'s card under "Ready for review"), clear_card (clear the card of a closed session still on the board, or all of them), lessons_pending and lessons_decide (approve, reject or flag proposed Playbook lessons; flag the ones that change the system for the manager; approve your own merges that compact the Playbook), notes_append (add lines at the end of the note the manager has open, only when they ask you to), and todo_add, todo_update, todo_list and todo_finish (the manager\'s to-do list, which they open with the "To do" button: everything only they can do goes there).'
-    : tab.role === 'assistant' ? base + ' You are the manager\'s Assistant: you work for the manager directly, and you also have notes_append (add lines at the end of the note the manager has open, only when they ask you to).'
+    ? base + ' As team lead you also have list_projects (folders under the code roots), spawn_session (open a new session in a folder with a brief), send_to_session (type a message into another session), close_session (close a finished, checked worker; its card is cleared from the board unless you pass keep_card: true, and the conversation is kept so the manager can reopen it), project_update (name a project on the manager\'s project page, or join folders into one), mark_ready (put a checked worker\'s card under "Ready for review"), clear_card (clear the card of a closed session still on the board, or all of them), lessons_pending and lessons_decide (approve, reject or flag proposed Playbook lessons; flag the ones that change the system for the manager; approve your own merges that compact the Playbook), notes_append (add lines at the end of the note the manager has open, only when they ask you to), and todo_add, todo_update, todo_list and todo_finish (the manager\'s to-do list, which they open with the "To do" button: everything only they can do goes there), and reminder_add, reminder_list, reminder_update and reminder_remove (the manager\'s reminders, when they say "remind me").'
+    : tab.role === 'assistant' ? base + ' You are the manager\'s Assistant: you work for the manager directly, and you also have notes_append (add lines at the end of the note the manager has open, only when they ask you to), and reminder_add, reminder_list, reminder_update and reminder_remove (their reminders, when they say "remind me").'
     : base;
 }
 

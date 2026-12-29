@@ -24,7 +24,7 @@ function make(t, { dir = tmp(t), clock = { now: now0 } } = {}) {
   const h = { dir, clock, did: [], logs: [], answer: { ok: true } };
   const did = (...a) => { h.did.push(a); return h.answer; };
   h.make = () => createPhoneActions({ dataDir: dir, log: (...a) => h.logs.push(a.join(' ')), now: () => clock.now,
-    run: { notes: () => ({ ok: true, notes: [] }), note: (n) => ({ ok: true, note: n, text: 'secret plan' }), tick: (...a) => did('tick', ...a), lesson: (...a) => did('lesson', ...a), addline: (...a) => did('addline', ...a) } });
+    run: { notes: () => ({ ok: true, notes: [] }), note: (n) => ({ ok: true, note: n, text: 'secret plan' }), tick: (...a) => did('tick', ...a), later: (...a) => did('later', ...a), lesson: (...a) => did('lesson', ...a), addline: (...a) => did('addline', ...a) } });
   h.a = h.make();
   h.ask = (ask, cookie = h.cookie, o = {}) => h.a.handle({ id: o.id || id(), cookie, ask }, o.age || (() => 0));
   h.pair = async () => { h.a.startPairing(); const r = await h.ask({ do: 'pair', code: h.a.snapshot().pairing.code, name: 'iPhone' }, ''); h.cookie = r.token; return r; };
@@ -33,9 +33,9 @@ function make(t, { dir = tmp(t), clock = { now: now0 } } = {}) {
 const TICK = { do: 'tick', item: 'T1', rev: 'r' };
 
 test('the list is exactly this, and every action but pairing needs a paired phone, also reading notes', async (t) => {
-  assert.deepStrictEqual(Object.keys(ACTIONS).sort(), ['addline', 'lesson', 'note', 'notes', 'pair', 'tick']);
+  assert.deepStrictEqual(Object.keys(ACTIONS).sort(), ['addline', 'later', 'lesson', 'note', 'notes', 'pair', 'tick']);
   const h = make(t);
-  const all = [{ do: 'notes' }, { do: 'note', note: 'n1' }, TICK, { do: 'lesson', lesson: 'L1', rev: 'r', decision: 'approve' }, { do: 'addline', note: 'n1', text: 'x' }];
+  const all = [{ do: 'notes' }, { do: 'note', note: 'n1' }, TICK, { do: 'later', item: 'M1', rev: 'r', to: 'hour' }, { do: 'lesson', lesson: 'L1', rev: 'r', decision: 'approve' }, { do: 'addline', note: 'n1', text: 'x' }];
   for (const cookie of ['', null, 'x'.repeat(43), {}]) for (const a of all) {
     const r = await h.ask(a, cookie);
     assert.strictEqual(r.ok, false); assert.strictEqual(r.unpaired, true, a.do); assert.strictEqual(r.text, undefined);
@@ -43,7 +43,8 @@ test('the list is exactly this, and every action but pairing needs a paired phon
   assert.deepStrictEqual(h.did, []);
   await h.pair();
   for (const a of all) assert.strictEqual((await h.ask(a)).ok, true, a.do);
-  assert.deepStrictEqual(h.did.map((x) => x[0]), ['tick', 'lesson', 'addline']);
+  assert.deepStrictEqual(h.did.map((x) => x[0]), ['tick', 'later', 'lesson', 'addline']);
+  for (const to of ['week', '', 5, null, { date: '2027-01-01' }]) assert.strictEqual((await h.ask({ do: 'later', item: 'M1', rev: 'r', to })).ok, false, String(to));
 });
 
 test('anything else is refused: unknown actions, missing, extra or wrong fields, names from the prototype', async (t) => {
@@ -222,6 +223,20 @@ test('the to-do list is the drawer\'s, and never what a prompt says', () => {
   assert.notStrictEqual(lessonRev({ ...l, flagged: true, flagNote: 'a' }), lessonRev({ ...l, flagged: true, flagNote: 'b' }));
   assert.strictEqual(lessonsPart([l, { ...l, id: 'L2', status: 'approved' }], () => '')[0].rev, lessonRev(l));
   assert.notStrictEqual(revOf('a', 'b'), revOf('ab'));
+});
+
+test('reminders stand in the lists that a page from before 0.25.0 shows, marked for the newer one', (t) => {
+  const D = require('../src/reminder-dates'), { createReminders } = require('../src/reminders');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-phone-rem-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let now = D.at('2026-12-30', '08:00'); const R = createReminders(dir, () => {}, { now: () => now });
+  R.add({ text: 'report', date: '2026-12-30', time: '09:00' }, 'the Team Lead', { lead: true }); R.add({ text: 'inbox', repeat: 'daily', time: '08:30' }, 'manager'); R.add({ text: 'rent', date: '2027-01-01', time: '10:00' }, 'manager');
+  now = D.at('2026-12-31', '08:00'); R.look();
+  const part = () => todoPart({ tabs: [], card: () => null, prompts: new Map(), items: [{ id: 'T1', text: 'Sign', createdAt: 1 }, { id: 'T2', text: 'Renew', createdAt: 1, showOn: '2999-01-01' }], recent: [], inApp: () => false, reminders: R, now });
+  const p = part();
+  assert.deepStrictEqual(p.items.map((x) => [x.text, x.project, !!x.remind]), [['inbox', 'Reminder, due Wed 30 Dec, 08:30', true], ['report', 'Reminder, due Wed 30 Dec, 09:00', true], ['Sign', '', false]]);
+  assert.deepStrictEqual(p.items[1].remind, { day: '2026-12-30', time: '09:00', missed: 1, repeat: 'Once', by: 'the Team Lead' });
+  assert.deepStrictEqual(p.later.map((x) => [x.text, x.showOn]), [['10:00 rent', '2027-01-01'], ['Renew', '2999-01-01']]);
+  assert.ok(p.items.every((x) => typeof x.id === 'string' && typeof x.rev === 'string')); assert.strictEqual(part().items[0].rev, p.items[0].rev);
 });
 
 test('notes for a paired phone: never an archived one, never one HQ could not read', () => {

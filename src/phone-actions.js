@@ -37,7 +37,8 @@ const ACTIONS = {
   pair: { fields: { code: str(20), name: str(80) }, open: true, read: true },
   notes: { fields: {}, read: true },
   note: { fields: { note: str(40) }, read: true },
-  tick: { fields: { item: str(40), rev: str(40) } },
+  tick: { fields: { item: str(40), rev: str(40) } }, // a to-do item, or a reminder that is due
+  later: { fields: { item: str(40), rev: str(40), to: oneOf('hour', 'tomorrow') } }, // a reminder that is due: again at that time
   lesson: { fields: { lesson: str(40), rev: str(40), decision: oneOf('approve', 'reject') } },
   addline: { fields: { note: str(40), text: str(LINE_MAX * 4) } },
 };
@@ -55,7 +56,7 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const revOf = (...parts) => sha(JSON.stringify(parts)).slice(0, 16);
 const no = (error, more) => ({ ok: false, error, ...more });
 
-// run: { notes(), note(id), tick(id, rev), lesson(id, rev, decision), addline(note, line, deadline) }: main's own
+// run: { notes(), note(id), tick(id, rev), later(id, rev, to), lesson(id, rev, decision), addline(note, line, deadline) }: main's own
 // functions, the same the buttons on the PC use. Each returns { ok, error?, ... } and may be a promise.
 function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {}, now = () => Date.now() }) {
   const FILE = path.join(dataDir, 'phones.json');
@@ -154,6 +155,7 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
     if (a.do === 'notes') r = await run.notes();
     else if (a.do === 'note') r = await run.note(a.note);
     else if (a.do === 'tick') r = await run.tick(a.item, a.rev);
+    else if (a.do === 'later') r = await run.later(a.item, a.rev, a.to);
     else if (a.do === 'lesson') r = await run.lesson(a.lesson, a.rev, a.decision);
     else if (a.do === 'addline') {
       const line = noteLine(a.text);
@@ -162,7 +164,7 @@ function createPhoneActions({ dataDir, log = () => {}, run, onChange = () => {},
       r = await run.addline(a.note, line);
     }
     const ok = !!(r && r.ok);
-    if (!what.read) (ok ? log : logRefused)('phone:', a.do, a.item || a.lesson || a.note, a.decision || '', ok ? 'done' : 'not done: ' + ((r && r.error) || ''), 'by the manager, on the phone', phone.id);
+    if (!what.read) (ok ? log : logRefused)('phone:', a.do, a.item || a.lesson || a.note, a.decision || a.to || '', ok ? 'done' : 'not done: ' + ((r && r.error) || ''), 'by the manager, on the phone', phone.id);
     return ok ? { ...r, ...(what.read ? { private: true } : {}) } : no((r && r.error) || 'That did not work.');
   }
 
