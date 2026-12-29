@@ -24,10 +24,14 @@
 // quietIdle, approvalAnswered, leftToManager, inFlight, holding, held, waitWhy, handed }.
 // A queue item is a text, or { text, lead: true, id } for a message of the Team Lead, which a busy session may get
 // between two steps instead (src/step-delivery.js). Until it is known whether that worked (r.handed) nothing is typed.
+// A helper agent of a session at rest can bring up a prompt too: neither the paste nor a held Enter goes in while one of its
+// steps has just begun (helperAsks, src/step-gate.js), a minute at most.
 // r.connectFirst(): a worker gets its Remote Control back before new work is typed, for a moment at most
 // (src/worker-remote.js).
 const { cleanCtl } = require('./safe-text');
 const { textOf } = require('./step-delivery');
+const { helperAsks } = require('./step-gate');
+const HELPER = 'a step of a helper agent there may still ask something';
 
 const FIRST_MS = 600;   // before the first paste
 const ENTER_MS = 250;   // paste -> Enter
@@ -101,6 +105,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
   function step(r, label) {
     if (!r.queue.length || !canType(r)) { r.flushing = false; r.typingUntil = 0; return; }
     if (Date.now() - (r.lastManagerInput || 0) < TYPED_MS) return wait(r, label, 'you are typing there');
+    if (helperAsks(r)) return wait(r, label, HELPER);
     r.holding = Date.now(); r.held = '';
     screenCheck(r, 'paste', (ok, no) => {
       if (ok) return paste(r, label);
@@ -111,6 +116,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
   }
   function paste(r, label) {
     if (!r.queue.length || !canType(r)) { giveBack(r); r.flushing = false; r.typingUntil = 0; return; }
+    if (helperAsks(r)) { giveBack(r); return wait(r, label, HELPER); } // it began while the screen was read
     const proc = r.proc;
     const m = r.queue.shift();
     const perm = r.permSeq || 0;
@@ -178,7 +184,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
         if (no.notIdle && r.quietIdle) onNotIdle(r, label);
         return;
       }
-      const ok = r.enterOwed === o && r.proc === o.proc && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at);
+      const ok = r.enterOwed === o && r.proc === o.proc && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at) && !helperAsks(r);
       if (ok) { r.enterOwed = null; r.waitWhy = ''; o.proc.write('\r'); r.deliveredAt = Date.now(); log('typing: held Enter sent', label); onQueue(r, label); }
       else return; // looked at again at the next try
       if (r.queue.length) timers.setTimeout(() => flush(r, label), NEXT_MS);
