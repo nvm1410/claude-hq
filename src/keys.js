@@ -400,13 +400,13 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const at = Date.now();
     const cmdShort = (red) => red(command).slice(0, 300);
     // refusals are logged too, so the manager can see them
-    const refuse = (msg, ks, red = (s) => s) => {
+    const refuse = (msg, ks, red) => {
       for (const k of ks) note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), refused: msg.split(':')[0].slice(0, 120) });
       save(); log('keys refused', tab.name, names.join(','), msg.slice(0, 80));
       throw new Error(msg);
     };
     const blocked = keys.filter((k) => !allowedFor(k, tab.cwd));
-    if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked);
+    if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked, await hideAll());
     // never the same command twice at a time; nothing may wait (await) before this
     const b = runs.begin({ command, cwd, names, tabId: tab.id, by: tab.name });
     if (!b.run || b.why) { log('keys run', tab.name, names.join(','), 'not started again:', b.why, b.run.id); return notAgain(tab, b, call); }
@@ -420,6 +420,12 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
       if (rec.pid) runs.end(rec, 'The command was started, but Claude HQ failed while reading its output, so its result is not known.'); else runs.drop(rec);
       throw e;
     }
+  }
+  // A command's text stays on the disk (the usage log, key-runs.json) and other sessions can list it. So the value of every
+  // stored key is hidden in it, not only of the keys it uses. used: [{ name, value }] read already.
+  async function hideAll(used = []) {
+    const R = makeRedactor([...used, ...(await secrets()).filter((s) => !used.some((u) => u.name === s.name))]);
+    return (s) => R.redact(String(s)).text;
   }
   const onSent = (call, fn) => { if (call && call.onSent) call.onSent(fn); else fn(); };
   const sent = (r, call) => onSent(call, (here) => runs.delivered(r, here));
@@ -468,9 +474,9 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const secrets = [];
     for (const k of keys) secrets.push({ name: k.name, value: await decrypt(k) });
     const R = makeRedactor(secrets);
-    const red = (s) => R.redact(String(s)).text;
+    const red = (s) => R.redact(String(s)).text, redCmd = await hideAll(secrets);
     const why = bareEcho(command, names);
-    if (why) refuse(why, keys, red);
+    if (why) refuse(why, keys, redCmd);
 
     // the environment: the app's own (without its API keys), plus the chosen keys and nothing else
     const env = {};
@@ -502,7 +508,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
       };
       const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, ends: Object.values(ends), head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
       try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
-      runs.started(rec, { cmd: cmdShort(red), pid: p.pid });
+      runs.started(rec, { cmd: cmdShort(redCmd), pid: p.pid });
       p.stdout.on('data', (d) => take('out', d)); p.stderr.on('data', (d) => take('err', d));
       p.on('error', (e) => finish(null, e.message));
       p.on('close', (code) => {
@@ -536,7 +542,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     if (text.length > OUT_MAX) text = text.slice(0, 12000) + `\n[... ${text.length - OUT_MAX} characters cut ...]\n` + text.slice(-18000);
     const ms = Date.now() - at;
     const exit = res.timedOut ? 'timed out' : res.code;
-    for (const k of keys) { note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), exit, ms, hidden }); k.lastUsed = { at, by: tab.name }; }
+    for (const k of keys) { note(k, { at, by: tab.name, cwd, cmd: cmdShort(redCmd), exit, ms, hidden }); k.lastUsed = { at, by: tab.name }; }
     save();
     log('keys run', tab.name, names.join(','), 'exit', String(exit), ms + 'ms', hidden ? `${hidden} hidden` : '');
     const head = [

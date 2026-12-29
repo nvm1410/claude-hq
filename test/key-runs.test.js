@@ -205,3 +205,15 @@ test('a command stopped in the middle of printing a value shows no part of it, o
   assert.strictEqual(await go(k + 'process.stdout.write("x".repeat(3e6)+Buffer.from(k).toString("base64").slice(0,24))').then((s) => s.slice(-22)), 'xx[KEY:HQ_TEST_KEY?]'.padStart(22, 'x'));
   assert.strictEqual(await go(k + 'process.stdout.write("all of it "+k+" done")'), 'all of it [KEY:HQ_TEST_KEY] done');
 });
+test('the text of a command that is kept hides the value of every stored key, not only of those it uses', { skip: !win, timeout: 60000 }, async () => {
+  const { data, K, a, b } = await setup(), OTHER = 'other-SECRET-value-9876543210';
+  await K.set({ name: 'HQ_OTHER_KEY', value: OTHER }); await K.set({ name: 'HQ_FAR_KEY', value: 'far-key-0001', projects: ['D:\\elsewhere'] });
+  const files = () => fs.readdirSync(data).map((f) => fs.readFileSync(path.join(data, f), 'utf8')).join('\n');
+  const clean = (what) => assert.ok(!files().includes(OTHER) && !files().includes(Buffer.from(OTHER).toString('base64')), what);
+  await K.run(a, { keys: ['HQ_TEST_KEY'], command: `echo ok ${OTHER} ${Buffer.from(OTHER).toString('base64')}` }, cut); clean('it ran');
+  assert.match(inFile(data)[0].cmd, /^echo ok \[KEY:HQ_OTHER_KEY\] \[KEY:HQ_OTHER_KEY\]/);
+  const list = await K.result(b, {}, got); assert.ok(list.includes('[KEY:HQ_OTHER_KEY]') && !list.includes(OTHER), 'another session lists it');
+  await assert.rejects(K.run(a, { keys: ['HQ_FAR_KEY'], command: `node x ${OTHER}` }, got), /Not allowed here/); clean('not allowed here');
+  await assert.rejects(K.run(a, { keys: ['HQ_TEST_KEY'], command: `echo %HQ_TEST_KEY% && set ${OTHER}` }, got)); clean('refused');
+  assert.strictEqual(K.meta().find((k) => k.name === 'HQ_OTHER_KEY').lastUsed, null, 'and that is no use of it');
+});
