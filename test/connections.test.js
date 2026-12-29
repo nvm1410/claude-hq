@@ -81,6 +81,13 @@ test('"close when done" sees a prompt, the manager\'s typing, text waiting in th
   assert.strictEqual(await closing({ keys: { running: () => [{}] } }), false, 'a command with keys runs');
 });
 
+test('list_sessions says which worker closes by itself, and that its tab in front keeps it open', async () => {
+  const list = (activeTabId, closeWhenDone) => partOf('main.js', 'async function callTool(', { isLead: () => true, state: { tabs: [{ id: 'a', name: 'W', cwd: 'D:\\x', closeWhenDone }], board: {}, activeTabId }, runTag: () => '', ctxLabel: () => '', liveLabel: String, liveNow: () => 'idle', skippedMark: () => '', waitingLine: () => '', recentlyClosed: () => '', prompts: {}, log: () => {} })({ id: 'l', role: 'lead' }, 'list_sessions', {});
+  assert.doesNotMatch(await list('a'), /closes by itself/);
+  assert.match(await list('b', { at: 1 }), /closes by itself when it has finished \(close_session\)$/);
+  assert.match(await list('a', { at: 1 }), /closes by itself .*its tab is the one in front, as now$/);
+});
+
 test('Restart Claude and Close ask when that would stop work, or a command with keys still runs', async () => {
   const cutShort = partOf('renderer/app.js', 'function cutShort(', {});
   for (const [start, name] of [['async function restartTab(', 'restart'], ['async function closeTab(', 'close']]) {

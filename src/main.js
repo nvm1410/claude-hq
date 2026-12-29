@@ -860,7 +860,7 @@ async function closeIfDone(t, r) {
   const what = closeWhenDone.look(t, r, { card: state.board[t.id], prompt: prompting.has(t.id) || devPrompts.has(t.id), pending: pending(r).length, empty: atEmptyPrompt(r.screen.snap()),
     typing: (typeLock.isWorker(t) && !typeLock.locked(t)) || typeLock.holds(t.id), front: state.activeTabId === t.id, keysRunning: keys.running(t.id).length });
   if (!what) return false;
-  if (what !== 'close') { log('close when done:', t.name, '- still an old card'); save(); toItsLead(t, what.tell); return false; }
+  if (what !== 'close') { log('close when done:', t.name, r.keptAt ? '- finished, still open' : '- still an old card'); save(); toItsLead(t, what.tell); return false; }
   const m = t.closeWhenDone;
   updateContext(t, true);
   closeWorker(t, 'Team Lead', m.summary, { keepCard: m.keepCard });
@@ -1587,7 +1587,7 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}${t.closeWhenDone ? `\n  closes by itself when it has finished (close_session)${state.activeTabId === t.id ? '; not while its tab is the one in front, as now' : ''}` : ''}`;
       }).join('\n') + recentlyClosed(a.closed === true) || 'No sessions.';
     case 'read_session': {
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
@@ -1704,7 +1704,7 @@ async function callTool(tab, name, a = {}, call = null) {
         closeWhenDone.ask(t, { summary, keepCard, busy: busy || !!keysOn || card.status !== 'done' });
         changed();
         log('close when done: asked for', t.name);
-        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager. You need not look again; when_done: false takes this back.`;
+        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager, its tab is the one in front, or the manager may be typing in it. If only the manager's tab or typing keeps a finished one open for 30 minutes, you are told once. You need not look again; when_done: false takes this back.`;
       }
       if (!a.force && (busy || keysOn)) throw new Error(`"${t.name}" is ${busy ? liveLabel(live) : 'still running a keys_run command'}, so it was not closed. Pass when_done: true to have it closed by itself once it has finished, or force: true only if the manager asked for it.`);
       updateContext(t, true);
