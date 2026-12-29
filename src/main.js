@@ -985,7 +985,7 @@ async function lookForPrompts() {
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
-      if (!was && notices.seen(r)) notify(...askNotice(t));
+      if (notices.seen(r, { fresh: !was })) notify(...askNotice(t));
       const now = prompting.get(t.id);
       if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
         now.told = true; r.promptToldAt = Date.now();

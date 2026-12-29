@@ -68,13 +68,27 @@ test('the next question makes one again', () => {
 test('a question no hook told about: once, and not while the manager is typing in that tab', () => {
   const r = {}; assert.strictEqual(notices.seen(r), true); assert.strictEqual(notices.seen(r), false);
   const b = bench(); assert.strictEqual(notices.seen(b.r), true); b.remind(); assert.deepStrictEqual(b.said, [], 'the hook comes later: no second one');
-  const t = 1e9; assert.strictEqual(notices.seen({ lastManagerInput: t - 5000 }, t), false); assert.strictEqual(notices.seen({ lastManagerInput: t - 61000 }, t), true);
+  const t = 1e9; assert.strictEqual(notices.seen({ lastManagerInput: t - 5000 }, { now: t }), false); assert.strictEqual(notices.seen({ lastManagerInput: t - 61000 }, { now: t }), true);
+});
+// the real lookForPrompts, a look every 2 s on a clock the test moves; the manager's key: r.lastManagerInput
+async function start(steps) {
+  let now = 1e9;
+  const r = { proc: {}, live: 'starting', lastOut: 0, screen: { settle: async () => {}, snap: () => r.snap } }, said = [], t = { id: 't', name: 'One', role: 'worker' };
+  const look = partOf('main.js', 'async function lookForPrompts(', { promptBusy: false, prompting: new Map(), devPrompts: new Map(), tabById: () => t, state: { tabs: [t] }, rt: new Map([['t', r]]), Date: { now: () => now }, notices: { ...notices, seen: (x, o) => notices.seen(x, { ...o, now }) },
+    waitingPrompt: (_r, s) => { const p = require('../src/prompt-watch').readPrompt(s.rows); return p && { text: p.text, options: p.options }; }, answeredElsewhere: () => false, log: () => {}, setLive: () => {}, notify: () => said.push(now), askNotice: () => [], PROMPT_TELL_MS: 1e12, PROMPT_GAP_MS: 0, push: () => {} });
+  const out = [];
+  for (const [what, s, key] of steps) { if (key) r.lastManagerInput = now; r.snap = typeof what === 'string' ? question(what) : what; for (let i = 0; i < s; i += 2) { await look(); now += 2000; } out.push(said.length); }
+  return out;
+}
+test('a second start question right after the first: one notification, a minute after the manager\'s last key', async () => {
+  assert.deepStrictEqual(await start([['Trust this folder?', 20], ['New MCP servers found?', 58, true], ['New MCP servers found?', 10], ['New MCP servers found?', 600]]), [1, 1, 2, 2]);
+  assert.deepStrictEqual(await start([['Trust this folder?', 20], ['New MCP servers found?', 30, true], [NONE, 200]]), [1, 1, 1], 'answered in time: none');
+  assert.deepStrictEqual(await start([['Goes on in 60 s?', 20], ['Goes on in 40 s?', 20], ['Goes on in 20 s?', 200]]), [1, 1, 1], 'its text changes by itself: once');
 });
 test('main.js: the hook says which question it is, the screen is looked at, a new start forgets', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '../src/main.js'), 'utf8');
   assert.match(src, /case 'PermissionRequest':\s+setLive\(tab, 'needs_approval', notices\.askKey\(ev\)\)/);
   assert.match(src, /r\.screen && r\.asked\) \{ await r\.screen\.settle\(\); if \(r\.screen\) notices\.look\(r, r\.screen\.snap\(\)\)/);
-  assert.match(src, /if \(!was && notices\.seen\(r\)\) notify\(\.\.\.askNotice\(t\)\)/);
   assert.match(src, /r\.quietIdle = false; r\.asked = null; idleNote\.started/);
   assert.strictEqual(notices.askKey({}), ''); assert.notStrictEqual(notices.askKey({ tool_name: 'A', tool_input: 1 }), notices.askKey({ tool_name: 'A', tool_input: 2 }));
 });
