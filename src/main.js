@@ -1745,7 +1745,8 @@ const REMIND_T = {
 };
 const mayRemind = (tab) => tab.role === 'lead' || tab.role === 'assistant';
 function toolsFor(tab) {
-  const all = { ...T, ...(tab.role === 'lead' ? LEAD_T : {}), ...(mayRemind(tab) ? REMIND_T : {}) };
+  const all = { ...T, ...(tab.role === 'lead' ? LEAD_T : {}) };
+  if (mayRemind(tab)) Object.assign(all, REMIND_T);
   if (tab.role === 'assistant') {
     const d = LEAD_T.notes_append;
     all.notes_append = { ...d, description: d.description.replace('a small TL chip', 'a small AS chip') };

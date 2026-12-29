@@ -43,6 +43,13 @@ test('switched on after HQ looked many times while it was off: it works at once'
   const w = await world('2026-12-29', '14:00', { on: false }); w.r.add(once('a', '2026-12-30'), 'm'); for (let i = 0; i < 3; i++) await w.sync(); await w.p.setOn(true); await w.sync();
   assert.deepStrictEqual(w.waits(), ['12-30 09:00 a']); await w.p.setOn(false); await w.sync(); await w.sync(); await w.p.setOn(true); await w.sync(); assert.strictEqual(w.ntfy.waiting.size, 1);
 });
+test('one request at a time, a pause between them, and each with an end; the last seconds are not handed over', async () => {
+  const seen = [], w = await world('2026-12-29', '14:00', { wait: async (ms) => { seen.push('wait ' + ms); }, fetch: async (u, o) => { seen.push(o.signal instanceof AbortSignal ? 'ask' : 'ask without an end'); const r = await fetch(u, o); seen.push('answer'); return r; } });
+  for (const h of ['10', '11', '12']) w.r.add(once(h, '2026-12-30', h + ':00'), 'm'); await w.sync();
+  assert.deepStrictEqual(seen, ['ask', 'answer', 'wait 1200', 'ask', 'answer', 'wait 1200', 'ask', 'answer']);
+  w.r.add(once('soon', '2026-12-29', '14:01'), 'm'); w.t += 52_000; seen.length = 0; await w.sync(); assert.deepStrictEqual(seen, [], 'ntfy takes nothing under 10 seconds');
+  w.t += 8_000; await w.sync(); assert.deepStrictEqual(w.rang(), ['Reminder, 14:01 | soon']);
+});
 test('the phone rings on time while the PC is off, and HQ sends nothing a second time after the start', async () => {
   const w = await world(); w.r.add(once('report', '2026-12-30'), 'm'); w.r.add({ text: 'inbox', repeat: 'daily', time: '08:30' }, 'm'); await w.sync();
   assert.deepStrictEqual(w.waits(), ['12-30 08:30 inbox', '12-30 09:00 report', '12-31 08:30 inbox', '01-01 08:30 inbox']); assert.strictEqual(w.p.snapshot().ahead, 4);

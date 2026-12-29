@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 const require = createRequire(import.meta.url);
 const D = require('./dev-lib');
 const READY = require('../src/ready');
+const RD = require('../src/reminder-dates');
 const { startServer } = require('../test/helpers/phone-server');
 const here = import.meta.dirname, kit = await import(pathToFileURL(`${process.env.DEV_KIT_DIR ?? 'D:/Code/dev-kit'}/test-kit/index.mjs`).href);
 const { chromium } = await kit.loadPlaywright();
@@ -54,6 +55,10 @@ function makeData() {
     item(1, 'Pay the domain renewal (18 euros, due on Friday).', { project: 'bakery', session: { id: 'b0000001', name: LONG } }),
     item(2, 'Press Publish on the test page once you like it: ' + URL120, { project: 'bakery' }), item(3, 'Ask Anna which week the shop is closed. ' + XSS, { project: 'newsletter' }),
     item(4, 'Optional: try the new order form on your phone.', { project: 'bakery' }), item(6, 'Renew the parking permit.', { showOn: '2099-03-04' }), item(5, 'Sign in to the newsletter service again.', { doneAt: now - 2 * H, doneBy: 'manager', told: true }) ] }));
+  // reminders: two that came due while HQ was off, one still to come
+  const day = (n) => RD.localDay(now + n * 24 * H), rem = (id, text, o) => ({ id, text, repeat: 'once', until: '', by: 'manager', lead: false, createdAt: now - 99 * H, settled: '', seen: '', told: '', missed: 0, missedLast: null, skip: [], ...o });
+  fs.writeFileSync(path.join(dir, 'reminders.json'), JSON.stringify({ version: 1, items: [rem('M1', 'Send the report to the accountant ' + URL120, { date: day(-1), time: '09:00', by: 'the Team Lead', lead: true }),
+    rem('M2', 'Read the booking inbox', { date: day(-3), time: '08:30', repeat: 'daily', settled: day(-3) }), rem('M3', 'Pay the shop rent', { date: day(9), time: '10:00' })], done: [] }));
   const lesson = (id, title, text, o = {}) => ({ id, title, text, why: 'It went wrong once in November.', scope: 'all', category: 'Testing', source: 'worker', from: LONG, status: 'proposed', createdAt: now - 5 * H, ...o });
   fs.writeFileSync(path.join(dir, 'lessons.json'), JSON.stringify({ lessons: [
     lesson('L1', 'Check opening hours on a phone', 'Open the page on a phone before you report new opening hours as done.', { flagged: true, flagNote: 'This changes how every website task ends.' }),
@@ -125,7 +130,8 @@ async function main() {
 
   console.log('not paired');
   ok('the to-do list has the drawer\'s groups', /ASKED BY A SESSION \(1\)[\s\S]*FROM THE TEAM LEAD \(3\)[\s\S]*OPTIONAL, NO HURRY \(1\)/i.test(await text()), await text());
-  ok('a postponed item only under Later, and not counted: 3 items and 2 requests', /Later \(1\)/.test(await text()) && !/OPTIONAL[\s\S]*Renew the parking permit[\s\S]*Later/.test(await text()) && await text('#n-todo') === '5', [await text('#n-todo'), await text()]);
+  ok('a postponed item only under Later, and not counted: 3 items, 2 requests and 2 reminders', /Later \(1\)/.test(await text()) && !/OPTIONAL[\s\S]*Renew the parking permit[\s\S]*Later/.test(await text()) && await text('#n-todo') === '7', [await text('#n-todo'), await text()]);
+  ok('due reminders stand in their own group, coming ones folded', /REMINDERS \(2\)[\s\S]*Missed: [\s\S]*set by the Team Lead[\s\S]*ASKED BY A SESSION/i.test(await text()) && /Coming reminders \(1\)/.test(await text()) && !/FROM THE TEAM LEAD[\s\S]*Read the booking inbox/i.test(await text()), await text());
   ok('the boxes are off, and it says what to do', await page.locator('.tick:not([disabled])').count() === 0 && /pair this phone first/.test(await text()));
   ok('usage: both limits, the weekly one marked', /5h 42%.*Week 83%/s.test(await text('#usage')) && await page.locator('#usage .warn').count() === 1, await text('#usage'));
   for (const tab of ['todo', 'board']) { await show(tab); ok(`${tab}: ready for review, with what the yes starts and no button`, (await page.locator('.card.ready').count()) === 1 && /With your yes: the catalogue replaces the autumn one/.test(await text('.card.ready')) && !(await page.locator('.card.ready button').count()) && /ready for review \(1\)/i.test(await text()), await text('.card.ready')); }
@@ -177,6 +183,10 @@ async function main() {
   const done = file('todos.json').items.find((x) => x.id === 'T1001');
   ok('recorded as the manager\'s, on the phone', done.doneBy === 'manager' && done.doneVia === 'phone', done);
   ok('the Team Lead is told, as after a tick on the PC', !!await until(() => JSON.stringify(file('state.json').queues || {}).includes('ticked an item off their to-do list'), 15000));
+  const rems = () => file('reminders.json'), hour = () => card('.todo', 'booking inbox').locator('.btn', { hasText: /In 1 hour|Tap again/ });
+  n0 = asks.length; await hour().click(); ok('"In 1 hour" asks for a second tap', await hour().innerText() === 'Tap again' && !sentSince(n0).length, sentSince(n0)); await shot('reminder-second-tap');
+  await page.waitForTimeout(450); await hour().click(); ok('put off for an hour, this one time', !!await until(() => { const r = rems().items.find((x) => x.id === 'M2'); return r.later && !r.later.due; }, 5000) && !!await until(async () => await page.locator('.todo', { hasText: 'booking inbox' }).count() === 0, 5000), rems().items);
+  await twice(() => card('.todo', 'accountant').locator('.tick')); ok('a reminder is ticked, and the Team Lead is not told', !!await until(() => !rems().items.some((x) => x.id === 'M1') && rems().done[0].via === 'phone', 5000) && !JSON.stringify(file('state.json').queues || {}).includes('accountant'), rems().done);
   ok('text with HTML in it is shown as text', /<img src=x/.test(await text()) && await page.evaluate(() => !window.__hit && !document.querySelector('#main img, #main b.x')));
 
   console.log('lessons');

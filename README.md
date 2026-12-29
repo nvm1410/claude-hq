@@ -66,6 +66,7 @@ Notifications never take the focus either; only your click on one brings the win
   | four squares | **Projects** (since 0.24.0) | Ctrl+Shift+7 | none (each project shows its own counts) |
   | folder | **Folders** | Ctrl+Shift+1 or Ctrl+Shift+E (as VS Code's Explorer) | sessions that need you (approval or input), as *n need you* on the board |
   | page | **Notes** | Ctrl+Shift+2 | none |
+  | bell | **Reminders** (since 0.25.0) | Ctrl+Shift+R | reminders that are due |
   | book | **Playbook** | Ctrl+Shift+3 | lessons flagged for you (orange), or else lessons waiting for a decision |
   | stopwatch | **Running** | Ctrl+Shift+4 | pieces nobody has checked (*Unknown*, blue); the board header shows how many are running |
   | key | **Keys** | Ctrl+Shift+5 | key uses you have not looked at yet where a value had to be hidden in the output, or a use was refused (orange ⚑) |
@@ -465,7 +466,7 @@ How it is kept safe (`src/phone-actions.js` decides everything; the server only 
 The rest:
 
 - **What is sent**: for each Board card the session name, folder name, live state, whether it is in the Claude app, status,
-  headline, needs, summary, next steps and progress; the to-do list; for the Running register name, kind, status, where, when,
+  headline, needs, summary, next steps and progress; the to-do list; the due and coming reminders (since 0.25.0); for the Running register name, kind, status, where, when,
   cost, notes and project; for each project (since 0.24.0) its name, what waits, who works there, its pull requests as last read on the PC, decisions
   and the names of finished work, but no file names; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
   (percentages and reset times). **Nothing from Keys** (no values, no key list), and never transcripts, terminal output,
@@ -624,6 +625,7 @@ The button is **orange** while a session waits for your answer. In this order:
   prompt's text as read from its screen, the answers, and **Go to it**, which opens that tab at the prompt. This includes
   the Assistant. If it still waits after 20 s the Team Lead gets one note about it. **HQ never answers, pre-accepts or skips a
   prompt**, and changes no permission setting: you answer in the session's own terminal. It goes away once answered.
+- **Reminders** (since 0.25.0): those that are due, with *Later* (see *Reminders* below).
 - **Ready for review** (since 0.24.0): finished work that waits only for your yes, with what the yes starts (see *Ready for review* above).
 - **Asked by a session**: what a board card says it needs from you (its *Needs you* line). It goes away when the card no
   longer needs anything. Since 0.17.0 the Team Lead is told once about each such text of a worker it started, also while
@@ -646,6 +648,41 @@ they show a removed item as finished. 0.22.0 and older don't know the day of a p
 
 Code: `src/todos.js`, `src/skipped.js` (card requests you removed), `src/prompt-watch.js` (reads the prompt),
 `src/renderer/todo.js` (the button and the drawer). Check: `npm run test:todo`.
+
+## Reminders (since 0.25.0)
+
+The bell under *Notes* (**Ctrl+Shift+R**). Write one line, for example `tomorrow 9:00 send the report` or `every Friday 16:00 send the
+hours until 30 June 2027`. HQ fills in the fields below the line and shows the full date before anything is saved. Enter saves, Esc
+cancels. It knows a fixed list of English words; everything else stays in the text. No time means 09:00.
+
+- **Repeat**: once, every day, every weekday, on chosen weekdays, every month, every year, with an end date if you want one. The 31st means
+  the last day in shorter months. Times are local: 09:00 stays 09:00 when the clocks change.
+- **When it is due**: one Windows notification (one for all of the same minute), a number on the bell, and a line at the top of the To do list.
+  Tick it when it is done. **Later** puts off only this one time: 1 hour, this evening (18:00), tomorrow 09:00 or a time you choose. If the PC is
+  locked, the notification comes after you unlock it.
+- **HQ was not running, or the PC slept**: one line per reminder that says how many times it was missed, and one notification for all.
+- **Skip** leaves out the next time of a repeating one. Everything you tick or remove can be undone.
+- The Team Lead and the Assistant can set, change and remove reminders for you (`reminder_add`, `reminder_list`, `reminder_update`,
+  `reminder_remove`); the list says who set one. Workers can't. No session hears about a tick.
+- **A reminder is only a message to you.** It starts no work, types into no session and approves nothing.
+- The phone page shows due ones with a tick, *In 1 hour* and *Tomorrow*, and the coming ones folded.
+
+**Send to my phone** (off until you switch it on): each due reminder also comes as a message in the free app *ntfy*. The section shows the steps for
+Android and iPhone, with a QR code and a test button.
+
+- The message passes through **ntfy.sh**, a public service that is not ours. ntfy.sh, and Google or Apple who deliver it, can read it. You can choose
+  to send only "A reminder is due."
+- HQ makes a long random name for your messages. It works like a password: who knows it can read them. It is stored encrypted on this PC and is
+  never in the log, in a session or on the phone page. *Make a new secret name* replaces it.
+- HQ hands the messages over up to 70 hours ahead (at most 20), so the phone rings on time also when this PC is off. When you tick, change or remove a
+  reminder, HQ takes the waiting message back. **If this PC has no internet at that moment, it can't**: it tries again, but your phone may still ring.
+- A message that could not be sent is one line in the section. It holds up nothing: the reminder still comes on the PC.
+
+Kept in `reminders.json` and `reminder-push.json`, each with a last good copy beside it. 0.24.0 and older leave these files alone and show
+no reminders. Messages already handed over still arrive then: switch *Send to my phone* off before you go back.
+
+Code: `src/reminder-dates.js` (dates and the typed line), `src/reminders.js`, `src/reminder-push.js`, `src/renderer/reminders.js`. Check: `npm run test:reminders`.
+A dev instance never sends to ntfy.sh: only to a stand-in on this PC (`HQ_DEV_NTFY=http://127.0.0.1:<port>`), or nowhere.
 
 **A worker that stops without a word** (since 0.19.1, `src/idle-note.js`): when a worker the Team Lead started has been idle
 for 10 minutes with its card still on *working*, the Team Lead gets one note per stop. No note while something of its own
@@ -793,6 +830,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
+- **0.25.0** *Reminders*: a section under Notes for one-time and repeating reminders, with a Windows notification, a place in the To do list and on the phone page, and if you want a message to your phone through ntfy.
 - **0.24.0** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
   notice when the plan's usage limit stops sessions, and one note to the Team Lead about those that do not go on by themselves. Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
   second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
@@ -924,14 +962,14 @@ testing Claude's terminal, clipboard, transcripts, installing) and points to the
 `npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
 install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
 auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data), `npm run test:todo` (the to-do drawer
-with real clicks and keys), `npm run test:projects` (the project list and page), `npm run test:top` (the top row at many window sizes), `npm run test:phone` (the phone page the whole way),
+with real clicks and keys), `npm run test:projects` (the project list and page), `npm run test:reminders` (reminders and their push messages, with a stand-in for ntfy.sh), `npm run test:top` (the top row at many window sizes), `npm run test:phone` (the phone page the whole way),
 `scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
 `HQ_DATA_DIR`), so it never touches the installed app's tabs, board or notes and has its own single-instance lock. It
 also enables a control file (`<data folder>\dev-cmd.json`) for scripted testing: `shot`, `ask`, `send`, `raw`, `js`,
 `dump`, `activate`, `new`, `quit`, `cdp` (calls to Chromium's own debugger, e.g. an input method: `{"type":"cdp","calls":[{"method":"Input.imeSetComposition","params":{…}}]}`), `size` (window width / height), `rcscreen` (what the Remote switch reads on the
-lead's screen, to `rcscreen.json`; `"tab":"…"` for a worker), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
+lead's screen, to `rcscreen.json`; `"tab":"…"` for a worker), `search` (`{"type":"search","q":"…"}`, `{"stats":true}` or `{"stop":true}`, to `search-out.json`), `power` (a fake power event such as `{"type":"power","name":"resume"}`), `remclock` (the reminders' clock: `{"type":"remclock","at":"2026-12-30T09:00"}`), `tick` (the to-do drawer's checkbox: `{"type":"tick","text":"…","on":false}`, or its ✕ with `"what":"remove"`), `prompt` (a made-up waiting prompt, only shown: `{"type":"prompt","tab":"…","text":"…","options":["1. Yes"]}`, gone again without `text`), `media` (as if Windows said so: `{"type":"media","features":{"prefers-reduced-motion":"reduce"}}`; `HQ_DEV_IDLE_NOTE=20` = seconds instead of 10 minutes before the Team Lead hears of an idle worker whose card says working; `HQ_DEV_PROMPT_TELL=6` = seconds before the Team Lead hears about a waiting prompt), `idle` (a fake "seconds since the PC was last used" for auto-resume, `{"type":"idle","sec":0}`; `"sec":null` = real; `HQ_DEV_IDLE=0` sets it from the start; since 0.12.2 it only shows in the log line, to prove it no longer blocks), `focus` (a fake "HQ's window has the focus", `{"type":"focus","on":true}`, `null` = real; a hidden window never has it), and for auto-resume tests the variables `HQ_DEV_RESUME_DELAY` (seconds before its first look), `HQ_DEV_RESUME_WAIT` (seconds instead of 30 minutes) and `HQ_DEV_LEAD_CHEAP=1` (the test Team Lead on sonnet, low effort), plus real input with `type`, `key`, `click`, `move`. When starting it from inside a
 Claude session, clear the Claude environment variables (`CLAUDECODE` and friends) first. Ctrl+Shift+I opens DevTools.
 Unit tests (plain Node, made-up data in temp folders): `node --test` in the repo folder.
 

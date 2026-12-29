@@ -6,7 +6,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createReminders, notice } = require('../src/reminders');
+const { createReminders, notice, MAX_ITEMS } = require('../src/reminders');
+const { partOf } = require('./helpers/part-of');
 const D = require('../src/reminder-dates');
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -143,14 +144,15 @@ test('undo: a tick, a removal, a tick after which it came again; not after a cha
   w.run('2027-01-06', '09:01'); w.r.finish(r.id); const k4 = last(); w.r.update(r.id, { time: '10:00' }); assert.throws(() => w.r.undo(k4), /changed/);
 });
 test('add: refuses the empty, the passed, the double', () => {
-  const w = world(); assert.throws(() => w.r.add({ text: '  ' }, 'm'), /Write what/); assert.throws(() => w.r.add({ text: 'x', date: '2026-12-29', time: '09:00' }, 'm'), /has passed/);
+  const w = world(); assert.throws(() => w.r.add({ text: '  ' }, 'm'), /Write what/); assert.throws(() => w.r.add({ text: 'x', date: '2026-12-29', time: '09:00' }, 'm'), /Tue 29 Dec 2026, 09:00 has passed/);
   assert.throws(() => w.r.add({ text: 'x', ...daily, date: '2026-12-01', until: '2026-12-10' }, 'm'), /last day/); assert.strictEqual(w.r.snapshot().items.length, 0);
   w.r.add({ text: 'x', ...daily }, 'm'); assert.throws(() => w.r.add({ text: 'X', ...daily }, 'm'), /there already/);
   assert.strictEqual(w.r.add({ text: 'a\u0007\nb\u202e' + 'c'.repeat(900), date: '2027-01-05' }, 'm').text.length, 300);
 });
 
 // a slow model with nothing remembered but the ticks: minute by minute, random reminders, ticks and nights with HQ off
-test('against a slow model: 40 random weeks, nothing told twice, nothing lost', () => {
+test('against a slow model: 40 random weeks, nothing told twice, nothing lost', (t) => {
+  t.mock.method(fs, 'fsyncSync', () => {}); // thousands of saves: the flush to the disk took 12 s and is not what is tested here
   let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
   for (let round = 0; round < 40; round++) {
     const w = world('2027-03-22', '12:00'), model = [];
@@ -225,6 +227,18 @@ test('the notification: a long text is cut, several are listed', () => {
 });
 
 // A reminder is only a message to the manager: these files get no way to reach a session, start anything or approve.
+test('at most 200, and a second look tells nothing again', () => {
+  const w = world(); w.r.add({ text: 'x', date: '2026-12-30', time: '09:00' }, 'm'); w.t = D.at('2026-12-30', '09:00'); assert.strictEqual(w.r.look().fresh.length, 1); w.t += 20_000; assert.deepStrictEqual(w.r.look(), { fresh: [], changed: false });
+  const file = path.join(w.dir, 'reminders.json'), o = JSON.parse(fs.readFileSync(file, 'utf8')); o.items = Array.from({ length: MAX_ITEMS }, (_, i) => ({ ...o.items[0], id: 'M' + i, text: 'n' + i })); fs.writeFileSync(file, JSON.stringify(o));
+  const r = createReminders(w.dir, () => {}, { now: () => w.t }); assert.throws(() => r.add({ text: 'one more', date: '2027-01-05' }, 'm'), /There are 200 reminders already/);
+});
+test('main.js: only the Team Lead and the Assistant have the tools; a locked PC tells nothing; an unlock looks again', () => {
+  const one = { description: '' }, may = partOf('main.js', 'const mayRemind = ', {}, { end: ';', wrap: (s) => s.replace('const mayRemind = ', '').replace(/;$/, '') });
+  const names = (role) => partOf('main.js', 'function toolsFor(', { T: { board_update: one }, LEAD_T: { notes_append: one }, REMIND_T: { reminder_add: one }, mayRemind: may })({ role }).map((x) => x.name);
+  assert.deepStrictEqual([names('lead'), names('assistant'), names(undefined)].map((x) => x.includes('reminder_add')), [true, true, false]);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n'), /case 'reminder_remove': ?\{?\n      if \(!mayRemind\(tab\)\) break;/);
+  for (const pcLocked of [true, false]) { const got = []; partOf('main.js', 'function remindLook(', { pcLocked, DEV: true, powerMonitor: { getSystemIdleState: () => 'active' }, reminders: { look: (o) => { got.push(o); return { fresh: [], changed: false }; } }, remindPush: { sync() {} }, push() {}, log() {} })(); assert.deepStrictEqual(got, [{ announce: !pcLocked }]); }
+});
 test('guard: a reminder reaches no session', () => {
   for (const f of ['reminders.js', 'reminder-push.js', 'reminder-dates.js']) {
     const s = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8').replace(/\/\/.*$/gm, '');

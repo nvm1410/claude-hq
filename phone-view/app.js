@@ -166,7 +166,7 @@ function reminderCard(x) {
   if (sure('tick') && !on) tx.append(el('div', 'say', 'Tap the box again to tick it as done.')); else if (say(key)) tx.append(say(key));
   const when = `${dayName(r.day)}, ${r.time}`;
   tx.append(el('div', 'meta', [r.missed > 1 ? `Missed ${r.missed} times, the last on ${when}` : r.missed ? 'Missed: ' + when : 'Due since ' + when, r.repeat === 'Once' ? '' : r.repeat, r.by ? 'set by ' + r.by : ''].filter(Boolean).join(' · ')));
-  for (const [to, text, done] of [['hour', 'In 1 hour', 'It comes again in 1 hour.'], ['tomorrow', 'Tomorrow 09:00', 'It comes again tomorrow at 09:00.']]) {
+  for (const [to, text, done] of [['hour', 'In 1 hour', 'It comes again in 1 hour.'], ['tomorrow', 'Tomorrow', 'It comes again tomorrow at 09:00.']]) {
     const l = el('button', 'btn' + (sure(to) ? ' sure' : ''), sure(to) ? 'Tap again' : text); l.disabled = on || !canAct();
     twice(l, [key, to].join(), () => act(key, 'later', { item: x.id, rev: x.rev, to }, done)); acts.append(l);
   }
