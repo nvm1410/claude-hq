@@ -80,6 +80,31 @@ test('changed in the last 15 seconds: the old one is taken back, and the right o
   w = await at12({ text: 'back', repeat: 'daily', time: '09:00' }); w.r.skip(w.ids[0], '2026-12-30'); await w.sync(); w.r.unskip(w.ids[0], '2026-12-30'); assert.deepStrictEqual(await go(w), ['back']);
   w = await at12(once('a', '2026-12-30')); w.r.add(once('added', '2026-12-30'), 'm'); assert.deepStrictEqual(says(w)[0], 0, 'nothing wrong about the first'); assert.deepStrictEqual(await go(w), ['a', 'added']); assert.strictEqual(new Set(w.ntfy.rang.map((m) => m.sequence_id)).size, 2, 'the second does not replace the first on the phone');
 });
+test('random changes and a random network: nothing old rings unsaid, and every text that is due arrives in the end', async (t) => {
+  t.mock.method(fs, 'fsyncSync', () => {}); let olds = 0, rings = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    let x = seed * 7919; const rnd = (n) => { x = (x * 1103515245 + 12345) % 2147483648; return Math.floor((x / 2147483648) * n); };
+    const w = await world('2026-12-30', '08:00'), ids = []; let v = 0; for (let i = 0; i < 4; i++) ids.push(w.r.add(once(`r${i} v0`, '2026-12-30', `09:0${rnd(4)}`), 'm').id); await w.sync();
+    const good = new Set(); let seen = 0; // the reminders that rang with the text they had at that moment
+    const mark = () => { const all = w.ntfy.rang.slice(seen).map((m) => m.message).join('\n') + '\n'; seen = w.ntfy.rang.length; for (const r of w.r.snapshot().items) if (all.includes(r.text + '\n') || all.includes(r.text + ' (')) good.add(r.id); };
+    const texts0 = () => new Set(w.r.snapshot().items.map((r) => r.text));
+    while (w.t < D.at('2026-12-30', '09:06')) {
+      w.t += 1000 * (3 + rnd(w.t < D.at('2026-12-30', '08:55') ? 200 : 12));
+      const now = texts0(), stray = w.p.snapshot().stray, n = w.ntfy.rang.length, bad = () => w.ntfy.rang.slice(n).filter((m) => m.message.split('\n').some((l) => !now.has(l.replace(/^- /, '').replace(/ \(09:0\d\)$/, ''))));
+      w.ntfy.deliver(); rings += w.ntfy.rang.length - n;
+      if (bad().length) { olds++; assert.ok(w.said || stray, `seed ${seed}: ${bad().map((m) => m.message)}`); }
+      mark(); w.r.look(); if (!rnd(3)) w.ntfy.mode = ['', '', '', 'down', 'lost', 'refuse', 'error'][rnd(7)];
+      if (!rnd(3)) { const id = ids[rnd(4)], r = w.r.byId(id); if (r) { if (rnd(5)) w.r.update(id, { text: r.text.replace(/v\d+/, 'v' + ++v) }); else w.r.remove(id); } }
+      if (rnd(4)) { await w.sync(); mark(); }
+      if (!rnd(12)) { w.stop(); w.start(); }
+      w.said = w.p.snapshot().stray > 0;
+    }
+    w.ntfy.mode = ''; const n = w.ntfy.rang.length; await w.run('2026-12-30', '10:00'); mark();
+    for (const d of w.r.dues()) assert.ok(good.has(d.id), `seed ${seed}: ${d.text} never rang as it was`);
+    assert.ok(w.ntfy.rang.length - n <= 4, 'no flood'); assert.deepStrictEqual([w.p.snapshot().stray, w.p.snapshot().problem], [0, null]); w.stop();
+  }
+  assert.ok(rings > 20 && olds > 3, `${rings} rang, ${olds} old ones`); // else this test proves nothing
+});
 test('put off again, 12 seconds before it comes: the new time counts', async () => {
   const w = await world('2026-12-30', '08:59'); const r = w.r.add(once('a', '2026-12-30'), 'm'); await w.run('2026-12-30', '09:01'); w.r.later(r.id, 'hour'); await w.sync(); w.t = D.at('2026-12-30', '10:01') - 12_000; w.r.update(r.id, { date: '2026-12-31', time: '08:00' }); await w.sync(); await w.run('2026-12-30', '10:30');
   assert.strictEqual(w.ntfy.rang.length, 1); assert.deepStrictEqual(w.waits(), ['12-31 08:00 a']);

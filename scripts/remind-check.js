@@ -1,7 +1,7 @@
 // npm run test:reminders -- [--shots <dir>] [--keep]
 // Reminders (src/renderer/reminders.js, the drawer, the push messages) on a hidden HQ_DEV instance with made-up data, trusted
 // clicks and keys, its own clock (dev-cmd remclock) and a stand-in for ntfy.sh on this PC. The tabs point at missing folders,
-// so no claude starts; what a terminal would send to Claude is read from xterm's onData. About a minute and a half.
+// so no claude starts; what a terminal would send to Claude is read from xterm's onData. About 2 minutes.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

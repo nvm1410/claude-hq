@@ -13,7 +13,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
 | The project list and a project's page (counts, Esc, held keys, pressed mouse, restart) | `npm run test:projects` (`-- --shots <dir>`), under a minute |
-| Reminders: adding, due, later, missed, locked, push messages, a broken file | `npm run test:reminders` (`-- --shots <dir>`), under 2 minutes: its own clock, a stand-in for ntfy.sh |
+| Reminders: adding, due, later, missed, locked, push messages, a broken file | `npm run test:reminders` (`-- --shots <dir>`), about 2 minutes: its own clock, a stand-in for ntfy.sh |
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
 | A worker's tab: strip, bar, keyboard, narrow windows | `npm run test:lock` (`-- --shots <dir>`; `-- --no-lock` must fail), about 1 minute. What reaches a worker: `test/type-lock.test.js` (`HQ_TEST_NO_LOCK=1` must fail) |
