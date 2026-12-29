@@ -138,13 +138,14 @@ test('what npm leaves at claude.exe during an update is not a program', async ()
 });
 
 // ------------------------------------------------------------ main.js
-function start({ hold = false, retry = true, pid = 7, role = 'worker', resume = true, talked } = {}) {
-  const tab = { id: 't', name: 'One', cwd: __dirname, role, sessionId: 'old', initialTask: 'the task', talked }, r = { queue: [] }, seen = { live: [], spawns: 0 };
+const cardTalked = partOf('main.js', 'const cardTalked = ', {}, { end: ';\n', wrap: (s) => s.slice(s.indexOf('= ') + 2).replace(/;\s*$/, '') });
+function start({ sessionId = 'old', hold = false, retry = true, pid = 7, role = 'worker', resume = true, talked, card } = {}) {
+  const tab = { id: 't', name: 'One', cwd: __dirname, role, sessionId, initialTask: 'the task', talked }, r = { queue: [] }, seen = { live: [], spawns: 0 };
   const fake = { pid, onData() {}, onExit(f) { seen.exit = f; }, write() {} };
   const no = () => {};
   const base = { fs, path, crypto: { randomUUID: () => 'new' }, R: () => r, endingSessions: false, ending: new Map(), lastSize: { cols: 80, rows: 24 }, CLAUDE: { file: 'x', pre: [] }, SESS_DIR: os.tmpdir(), TAB_ENV_DROP: [], TRACE: null,
     writeSessionFiles: () => ({ mcpPath: 'm', setPath: 's' }), transcripts: { find: () => (resume ? 'f' : null) }, roles: { sessionArgs: () => [] }, remotes: { args: () => [], spawned: no, exited: no }, runConfig: () => ({}), runTag: () => '',
-    lessons: { compose: () => ({ text: '', held: [] }) }, lessonMemory: { begins: no }, prompts: { system: () => '', brief: (t) => 'BRIEF ' + t.initialTask }, idleNote: { started: no }, stepGate: { started: no }, typeLock: { output: no }, state: {}, log: no, save: no,
+    lessons: { compose: () => ({ text: '', held: [] }) }, lessonMemory: { begins: no }, prompts: { system: () => '', brief: (t) => 'BRIEF ' + t.initialTask }, idleNote: { started: no }, stepGate: { started: no }, typeLock: { output: no }, state: { board: { t: card } }, cardTalked, log: no, save: no,
     emit: (_i, s) => { seen.said = (seen.said || '') + s; }, setLive: (_t, l) => seen.live.push(l), createScreen: () => ({}), pty: { spawn: (_f, a) => { seen.spawns++; seen.args = a; return fake; } }, tabById: () => tab, setTimeout: no, hasTalked: (t) => { t.talked = t.sessionId; }, leadFileGone: () => { seen.gone = true; },
     resolveLessonFolder: no, worktree: { known: () => __dirname }, START_PROMPT_RX: /x/, termText: String, colourCheck: no,
     startWatch: { hold: () => hold, spawned: () => { seen.watched = true; }, exited: (_t, code, began) => { seen.ended = [code, began]; return retry; } } };
@@ -179,6 +180,9 @@ test('main: the Team Lead is not started when the file of its conversation is go
   assert.deepStrictEqual(go({ role: 'lead', resume: false, talked: 'another' }), [1, false, 'another']);
   assert.deepStrictEqual(go({ role: 'lead', resume: false }), [1, false, undefined]);
   assert.deepStrictEqual(go({ resume: false, talked: 'old' }), [1, false, 'old'], 'a worker as before');
+  // the first start after an update from a version that kept no mark: the card tells
+  for (const card of [{ status: 'working', summary: '' }, { status: 'idle', summary: 'Three projects' }]) assert.deepStrictEqual(go({ role: 'lead', resume: false, card }), [0, true, undefined]);
+  assert.deepStrictEqual(go({ role: 'lead', resume: false, card: { status: 'idle', summary: '' } }), [1, false, undefined], 'a new conversation\'s card');
   const r = {}, out = [], base = { R: () => r, log: () => {}, setLive: (_t, l) => out.push(l), emit: (_i, s) => out.push(s), notify: () => out.push('note') };
   const gone = partOf('main.js', 'function leadFileGone(', base), t = { id: 'l', name: 'Team Lead', sessionId: 'old' };
   gone(t); assert.deepStrictEqual([out[0], out.length, out[2]], ['exited', 3, 'note']); assert.match(out[1], /old\.jsonl/);
@@ -190,7 +194,7 @@ test('main: the Team Lead is not started when the file of its conversation is go
 });
 test('main: a key in a start that hangs does not make it look at work', () => {
   const r = { proc: { write: () => {} }, live: 'needs_approval' }, set = []; let yes = false;
-  const key = partOf('main.js', 'function managerKeys(', { R: () => r, startPty: () => {}, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: (_t, l) => set.push(l), startWatch: { answered: () => yes } });
+  const key = partOf('main.js', 'function managerKeys(', { R: () => r, startPty: () => {}, notices: { answered: () => {} }, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: (_t, l) => set.push(l), startWatch: { answered: () => yes } });
   key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [[], undefined]);
   yes = true; key({ id: 't' }, 'a'); assert.deepStrictEqual(set, []); key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting'], undefined]);
   r.startUp = true; key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting', 'working'], true]);
@@ -235,4 +239,25 @@ test('main: the note names the session and says that nothing was delivered; send
   for (const k of ['startTold', 'startMayAsk']) { assert.match(await say(() => { r.proc = {}; r[k] = true; }), /^Not delivered yet: One was started and has not reported since\. .*does not start it again by itself\. WAY OUT$/); r[k] = false; }
   base.prompting.set('t', {}); assert.match(await say(() => { r.proc = {}; }), /asks something at its start that only the manager can answer/);
   assert.match(await say(() => { r.live = 'exited'; }), /^NOT DELIVERED: One could not be started \(its folder was not found: D:\\x\)/);
+});
+// "Switch back to the previous conversation", then the start that follows it
+function switchBack({ entry, there = [], times = 1, talked = 'now', card = { status: 'working', summary: 'x' } }) {
+  const t = { id: 't', name: 'Team Lead', role: 'lead', sessionId: 'now', talked }, r = {}, no = () => {}, state = { prevLeadSessions: [entry], board: { t: card } };
+  const transcripts = { find: (id) => (there.includes(id) ? 'f' : null) }, base = { state, transcripts, cardTalked, crypto: { randomUUID: () => 'new' }, leadTab: () => t, killPty: no, R: () => r, capPrevLeads: no, freshCard: () => ({ status: 'idle', summary: '' }), log: no, changed: no, win: null };
+  base.leadEntry = partOf('main.js', 'const leadEntry = ', base, { end: ';\n', wrap: (s) => s.slice(s.indexOf('= ') + 2).replace(/;\s*$/, '') });
+  const f = partOf('main.js', 'function newLeadConversation(', base);
+  for (let i = 0; i < times; i++) { f(true); if (times > 1) there = []; } // the files go away after the first switch
+  const a = start({ role: 'lead', resume: there.includes(t.sessionId), talked: t.talked, card: state.board.t, sessionId: t.sessionId });
+  return [t.sessionId, a.seen.spawns, !!a.seen.gone];
+}
+test('main: "Switch back" to a conversation whose file is gone starts nothing; one that never began does', () => {
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', talked: true } }), ['old', 0, true]);
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', talked: true }, there: ['old'] }), ['old', 1, false]);
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', talked: false, card: { status: 'idle' } } }), ['old', 1, false]);
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', card: { status: 'done' } } }), ['old', 0, true], 'kept by an older version: its card tells');
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', card: { status: 'idle' } } }), ['old', 1, false]);
+  assert.deepStrictEqual(switchBack({ entry: { sessionId: 'old', talked: true }, times: 2 }), ['now', 0, true], 'and back again: the mark went with it');
+  const begun = { entry: { sessionId: 'old' }, times: 2, talked: 'an earlier one', card: { status: 'idle' } }; // begun since its last start: only its file tells
+  assert.deepStrictEqual(switchBack({ ...begun, there: ['now'] }), ['now', 0, true]);
+  assert.deepStrictEqual(switchBack(begun), ['now', 1, false]);
 });

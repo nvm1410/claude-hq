@@ -13,6 +13,11 @@
 const ASK_MS = 2 * 60_000; // a step that began and has no result yet: its prompt may still come (auto mode thinks first)
 const WAIT_MS = 3000;      // never hold a step longer (Claude Code gives a hook 5 s, then goes on without it)
 
+// An ordinary message (src/typing.js) is typed into a session at rest while a helper agent of it goes on. The prompt of a
+// helper's step comes soon after the step began, so the paste waits while one is that young, but not for ever: helpers can
+// go from step to step for hours.
+const HELPER_MS = 15_000, HELPER_MAX_MS = 60_000, HELPER_AGAIN_MS = 10_000;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // every hook of the session. r.steps: tool_use_id -> { at, agent } of the steps without a result
@@ -28,8 +33,14 @@ function mayAsk(r, now = Date.now()) {
   for (const [id, s] of r.steps || []) { if (now - s.at < ASK_MS) return true; r.steps.delete(id); }
   return false;
 }
+function helperAsks(r, now = Date.now()) {
+  if (![...(r.steps || new Map()).values()].some((s) => s.agent && now - s.at < HELPER_MS)) { r.helperWait = null; return false; }
+  const w = r.helperWait && now - r.helperWait.seen < HELPER_AGAIN_MS ? r.helperWait : (r.helperWait = { since: now, seen: now });
+  w.seen = now;
+  return now - w.since < HELPER_MAX_MS;
+}
 // is HQ in the middle of typing there? Remote Control (src/remote.js), or a message between its paste and its Enter
 const typingNow = (r) => !!r.rcTyping || r.inFlight != null;
 async function wait(r) { for (const end = Date.now() + WAIT_MS; typingNow(r) && Date.now() < end;) await sleep(10); }
 
-module.exports = { hook, started, mayAsk, wait, ASK_MS, WAIT_MS };
+module.exports = { hook, started, mayAsk, helperAsks, wait, ASK_MS, WAIT_MS, HELPER_MS, HELPER_MAX_MS };

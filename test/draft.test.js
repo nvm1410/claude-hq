@@ -56,6 +56,39 @@ test('a draft stays untouched; the notes go in, in order, after the manager sent
   assert.deepStrictEqual(pending(r), []);
 });
 
+const gate = require('../src/step-gate');
+const step = (r, id, o = {}) => gate.hook(r, { hook_event_name: 'PreToolUse', tool_use_id: id, agent_id: 'h1', ...o });
+test('a helper agent\'s step has just begun: no paste until it has its result, is 15 s old, or a minute is over', async () => {
+  const { c, r, go, logs } = setup();
+  r.queue.push('note 1'); step(r, 's1'); await go();
+  assert.deepStrictEqual([c.writes, pending(r)], [[], ['note 1']]);
+  assert.ok(logs.some((l) => /1 waiting: a step of a helper agent/.test(l)), logs.join('\n'));
+  gate.hook(r, { hook_event_name: 'PostToolUse', tool_use_id: 's1', agent_id: 'h1' }); await go();
+  assert.deepStrictEqual(c.sent, ['note 1']);
+  r.queue.push('note 2'); step(r, 's2'); r.steps.get('s2').at -= gate.HELPER_MS; await go();
+  assert.deepStrictEqual(c.sent, ['note 1', 'note 2'], 'a long step is past its prompt');
+  r.queue.push('note 3'); step(r, 's3'); await go(); assert.strictEqual(c.sent.length, 2);
+  r.helperWait.since -= gate.HELPER_MAX_MS; step(r, 's4'); await go();
+  assert.strictEqual(c.sent.length, 3, 'one step after the other: not longer than a minute');
+  step(r, 's5', { agent_id: undefined }); gate.hook(r, { hook_event_name: 'SubagentStop', agent_id: 'h1' }); r.helperWait = null; r.queue.push('note 4'); await go();
+  assert.strictEqual(c.sent.length, 4, 'the session\'s own step is not a helper\'s (it is at rest)');
+});
+test('a helper\'s step that begins while HQ reads the screen: no paste, and the manager\'s keys come back', async () => {
+  const { c, r, type, go } = setup();
+  r.queue.push('note 1');
+  const settle = r.screen.settle.bind(r.screen); let once = true;
+  r.screen.settle = async () => { await settle(); if (once) { once = false; step(r, 's1'); type('a'); } };
+  await go(); assert.strictEqual(c.box, 'a'); assert.deepStrictEqual(pending(r), ['note 1']); assert.ok(!c.writes.some((w) => w.includes('note 1')));
+});
+test('an Enter that was held waits for a helper\'s young step too', async () => {
+  const { c, r, go } = setup();
+  r.queue.push('note 1'); const p = r.proc.write; let once = true;
+  r.proc.write = (d) => { p(d); if (once) { once = false; r.permSeq = 1; } }; // a prompt came between the paste and its Enter
+  await go(); assert.ok(r.enterOwed); assert.strictEqual(c.box, 'note 1');
+  step(r, 's1'); await go(); assert.deepStrictEqual(c.sent, []);
+  gate.hook(r, { hook_event_name: 'SubagentStop', agent_id: 'h1' }); await go(); assert.deepStrictEqual(c.sent, ['note 1']);
+});
+
 test('the same after the manager cleared the draft', async () => {
   const { c, r, type, quiet, go } = setup();
   type('never mind'); r.queue.push('note'); quiet(); await go();

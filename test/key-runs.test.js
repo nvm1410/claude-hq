@@ -205,3 +205,67 @@ test('a command stopped in the middle of printing a value shows no part of it, o
   assert.strictEqual(await go(k + 'process.stdout.write("x".repeat(3e6)+Buffer.from(k).toString("base64").slice(0,24))').then((s) => s.slice(-22)), 'xx[KEY:HQ_TEST_KEY?]'.padStart(22, 'x'));
   assert.strictEqual(await go(k + 'process.stdout.write("all of it "+k+" done")'), 'all of it [KEY:HQ_TEST_KEY] done');
 });
+test('the text of a command that is kept hides the value of every stored key, not only of those it uses', { skip: !win, timeout: 60000 }, async () => {
+  const { data, K, a, b } = await setup(), OTHER = 'other-SECRET-value-9876543210';
+  await K.set({ name: 'HQ_OTHER_KEY', value: OTHER }); await K.set({ name: 'HQ_FAR_KEY', value: 'far-key-0001', projects: ['D:\\elsewhere'] });
+  const files = () => fs.readdirSync(data).map((f) => fs.readFileSync(path.join(data, f), 'utf8')).join('\n');
+  const clean = (what) => assert.ok(!files().includes(OTHER) && !files().includes(Buffer.from(OTHER).toString('base64')), what);
+  await K.run(a, { keys: ['HQ_TEST_KEY'], command: `echo ok ${OTHER} ${Buffer.from(OTHER).toString('base64')}` }, cut); clean('it ran');
+  assert.match(inFile(data)[0].cmd, /^echo ok \[KEY:HQ_OTHER_KEY\] \[KEY:HQ_OTHER_KEY\]/);
+  const list = await K.result(b, {}, got); assert.ok(list.includes('[KEY:HQ_OTHER_KEY]') && !list.includes(OTHER), 'another session lists it');
+  await assert.rejects(K.run(a, { keys: ['HQ_FAR_KEY'], command: `node x ${OTHER}` }, got), /Not allowed here/); clean('not allowed here');
+  await assert.rejects(K.run(a, { keys: ['HQ_TEST_KEY'], command: `echo %HQ_TEST_KEY% && set ${OTHER}` }, got)); clean('refused');
+  assert.strictEqual(K.meta().find((k) => k.name === 'HQ_OTHER_KEY').lastUsed, null, 'and that is no use of it');
+});
+test('a run is settled for further sessions once somebody who knew of it saw a later result, or read its own', async () => {
+  const file = path.join(tmp(), 'key-runs.json'), o = { command: 'node pay.mjs', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }, by = (tabId) => ({ ...o, tabId });
+  const open = () => createKeyRuns({ file, arrivedMs: 1, alive: () => false });
+  const run = (X, w) => { const r = X.begin(w).run; X.started(r, { cmd: 'node pay.mjs', pid: 0 }); X.end(r, 'out'); return r; };
+  const x = open(), first = run(x, o); // ended, its session's call was cut off
+  const y = open(); // HQ restarted: the result is lost
+  assert.strictEqual(y.begin(o).why, 'lost'); y.told(y.begin(o).run, 'a');
+  const second = run(y, o);
+  assert.strictEqual(y.begin(by('b')).why, 'unseen', 'nobody saw either of them yet');
+  y.delivered(second, () => false); await sleep(20);
+  assert.strictEqual(y.begin(by('b')).why, 'unseen', 'its Claude ended right after: it may not have it');
+  y.delivered(second); y.save();
+  assert.ok(!JSON.parse(fs.readFileSync(file, 'utf8')).runs.some((r) => r.settled), 'not in the file before it counts');
+  await sleep(20);
+  for (const z of [y, open()]) { const b = z.begin(by('b')); assert.ok(!b.why, 'also after another restart'); z.drop(b.run); }
+  void first;
+  // a session whose result is lost and that was not told itself still is
+  const x2 = open(); const q = { ...o, command: 'other' }, lost = run(x2, q); void lost;
+  const z = open(); z.told(z.begin({ ...q, tabId: 'b' }).run, 'b'); z.delivered(run(z, { ...q, tabId: 'b' })); await sleep(20);
+  assert.strictEqual(z.begin(q).why, 'lost', 'its own session'); assert.ok(!z.begin({ ...q, tabId: 'c' }).why);
+});
+test('a result that another session read is not "seen by nobody" for a third one; its own session still gets it', { skip: !win, timeout: 60000 }, async () => {
+  const { dir, K, a, b } = await setup(), args = { keys: ['HQ_TEST_KEY'], command: CMD(0) }, c = { id: 'cccc0003', name: 'Three', cwd: dir };
+  await K.run(a, args, cut);
+  const id = idOf(await K.run(b, args, got));
+  assert.match(await K.run(c, args, cut), /^NOT STARTED/, 'told of, but not read yet');
+  await K.result(b, { id }, got);
+  assert.match(await K.run(c, args, cut), /^Exit code 0/);
+  assert.strictEqual(count(dir), 2);
+});
+test('where a stopped command breaks off, "https" stays: only what goes on into the address is hidden', () => {
+  const { makeRedactor } = require('../src/keys'), url = 'https://rpc.example/v2/k7secret0123456789', R = makeRedactor([{ name: 'RPC', value: url }]);
+  const cut = (s) => R.redact(s, [s.length]).text;
+  for (const s of ['Fetching http', 'Fetching https', 'Fetching HTTPS', 'Fetching https:', 'Fetching https://', 'to https%3A%2F%2F']) { assert.strictEqual(cut(s), s); assert.strictEqual(R.cutEdge(s, true).text, s); }
+  for (const s of ['https://r', url.slice(0, 30), url.slice(0, -1), encodeURIComponent(url).slice(0, 15), 'k7secr', Buffer.from(url).toString('base64').slice(0, 12)]) { assert.strictEqual(cut('at ' + s), 'at [KEY:RPC?]', s); assert.strictEqual(R.cutEdge('at ' + s, true).text, 'at [KEY:RPC?]', s); }
+  assert.strictEqual(R.redact('at ' + url).text, 'at [KEY:RPC]');
+  assert.strictEqual(makeRedactor([{ name: 'P', value: 'https://rpc.example/https-secret-0123456' }]).redact('v https-s', [9]).text, 'v [KEY:P?]', 'a secret part of the address that begins like it');
+  assert.strictEqual(makeRedactor([{ name: 'K', value: 'https-like-secret' }]).redact('v https', [7]).text, 'v [KEY:K?]', 'no address: hidden as before');
+});
+test('a result that only just went out stays in the file until its Claude is seen still running', async () => {
+  const file = path.join(tmp(), 'key-runs.json'), X = createKeyRuns({ file, arrivedMs: 60 }), o = { command: 'x', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' };
+  const { run } = X.begin(o); X.started(run, { cmd: 'x', pid: 0 }); X.end(run, 'out'); X.delivered(run); X.save();
+  const inIt = () => JSON.parse(fs.readFileSync(file, 'utf8')).runs.length;
+  assert.strictEqual(inIt(), 1, 'HQ killed now: the next start still knows of it'); await sleep(120); assert.strictEqual(inIt(), 0);
+});
+test('told about the newest run of a command: every earlier one is told with it', () => {
+  const X = createKeyRuns(), o = { command: 'x', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }, b = { ...o, tabId: 'b' };
+  const once = () => { const r = X.begin(o).run; X.end(r, 'out'); return r; };
+  const first = once(); X.delivered(first); const second = once(); first.delivered = false; // both unseen: the first one's Claude ended right after
+  const w = X.begin(b); assert.strictEqual(w.run, second); X.told(w.run, 'b');
+  assert.ok(!X.begin(b).why, 'one warning, not one for each');
+});

@@ -479,6 +479,8 @@ function updateContext(tab, force) {
   if (n !== null && n !== tab.ctx) { tab.ctx = n; changed(); }
 }
 // the Team Lead's conversation has a file on the disk (a new one gets it with its first message): leadFileGone
+// Nothing kept that before 0.23.2: there the card tells it (a new conversation has the one of freshCard, or none).
+const cardTalked = (c) => !!c && (c.status !== 'idle' || !!c.summary);
 function hasTalked(tab) { if (tab.talked !== tab.sessionId) { tab.talked = tab.sessionId; save(); } }
 // the last few closed workers, so the lead can see which model did which task
 function recentlyClosed(all = false) {
@@ -567,7 +569,7 @@ function startPty(tab, cols, rows) {
   const hasTranscript = !r.freshStart && !!transcripts.find(tab.sessionId, tab.transcriptPath);
   if (tab.role === 'lead') {
     if (hasTranscript) hasTalked(tab);
-    else if (tab.talked === tab.sessionId) return leadFileGone(tab); // Claude would begin an empty conversation under its number
+    else if (tab.talked === tab.sessionId || (tab.talked === undefined && cardTalked(state.board[tab.id]))) return leadFileGone(tab); // Claude would begin an empty conversation under its number
   }
   r.freshStart = false;
   const args = [...CLAUDE.pre];
@@ -858,7 +860,7 @@ async function closeIfDone(t, r) {
   const what = closeWhenDone.look(t, r, { card: state.board[t.id], prompt: prompting.has(t.id) || devPrompts.has(t.id), pending: pending(r).length, empty: atEmptyPrompt(r.screen.snap()),
     typing: (typeLock.isWorker(t) && !typeLock.locked(t)) || typeLock.holds(t.id), front: state.activeTabId === t.id, keysRunning: keys.running(t.id).length });
   if (!what) return false;
-  if (what !== 'close') { log('close when done:', t.name, '- still an old card'); save(); toItsLead(t, what.tell); return false; }
+  if (what !== 'close') { log('close when done:', t.name, r.keptAt ? '- finished, still open' : '- still an old card'); save(); toItsLead(t, what.tell); return false; }
   const m = t.closeWhenDone;
   updateContext(t, true);
   closeWorker(t, 'Team Lead', m.summary, { keepCard: m.keepCard });
@@ -985,7 +987,7 @@ async function lookForPrompts() {
       if (!p) { if (was) { prompting.delete(t.id); news = true; log('prompt:', t.name, 'no longer waits'); } continue; }
       const sig = p.text + '\n' + p.options.join('\n');
       if (!was || was.sig !== sig) { prompting.set(t.id, { ...p, sig, since: was ? was.since : Date.now(), told: false }); news = true; if (!was) log('prompt:', t.name, 'waits for the manager,', p.options.length, 'answers'); }
-      if (!was && notices.seen(r)) notify(...askNotice(t));
+      if (notices.seen(r, { fresh: !was })) notify(...askNotice(t));
       const now = prompting.get(t.id);
       if (!now.told && t.role !== 'lead' && Date.now() - now.since >= PROMPT_TELL_MS && Date.now() - (r.promptToldAt || 0) >= PROMPT_GAP_MS) {
         now.told = true; r.promptToldAt = Date.now();
@@ -1174,9 +1176,10 @@ function restoreLead() {
   return tab;
 }
 // keep the lead's current conversation in the "Switch back to the previous conversation" list
+const leadEntry = (t) => ({ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now(), talked: t.talked === t.sessionId || !!transcripts.find(t.sessionId, t.transcriptPath) });
 function rememberLeadSession(t) {
   const prev = (state.prevLeadSessions || []).filter(p => p.sessionId !== t.sessionId);
-  state.prevLeadSessions = [{ sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() }, ...prev];
+  state.prevLeadSessions = [leadEntry(t), ...prev];
   capPrevLeads();
 }
 function capPrevLeads() {
@@ -1199,11 +1202,14 @@ function newLeadConversation(swapBack) {
   if (swapBack && !target) return;
   killPty(t.id);
   const r = R(t.id); r.buf = ''; r.ready = false; // messages still waiting go to the new conversation
-  const cur = { sessionId: t.sessionId, transcriptPath: t.transcriptPath, card: state.board[t.id] || null, at: Date.now() };
+  const cur = leadEntry(t);
   state.prevLeadSessions = [cur, ...prev.slice(swapBack ? 1 : 0)];
   capPrevLeads();
-  if (target) { t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath; }
-  else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
+  if (target) {
+    t.sessionId = target.sessionId; t.transcriptPath = target.transcriptPath;
+    // its file may be gone from the disk: startPty then says so, instead of beginning an empty one under its number
+    t.talked = (target.talked ?? cardTalked(target.card)) ? t.sessionId : '';
+  } else { t.sessionId = crypto.randomUUID(); delete t.transcriptPath; }
   state.board[t.id] = (target && target.card) || freshCard(t);
   log(swapBack ? 'lead switched back' : 'lead new conversation', t.sessionId);
   state.activeTabId = t.id;
@@ -1581,7 +1587,7 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}${t.closeWhenDone ? `\n  closes by itself when it has finished (close_session)${state.activeTabId === t.id ? '; not while its tab is the one in front, as now' : ''}` : ''}`;
       }).join('\n') + recentlyClosed(a.closed === true) || 'No sessions.';
     case 'read_session': {
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
@@ -1698,7 +1704,7 @@ async function callTool(tab, name, a = {}, call = null) {
         closeWhenDone.ask(t, { summary, keepCard, busy: busy || !!keysOn || card.status !== 'done' });
         changed();
         log('close when done: asked for', t.name);
-        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager. You need not look again; when_done: false takes this back.`;
+        return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager, its tab is the one in front, or the manager may be typing in it. If only the manager's tab or typing keeps a finished one open for 30 minutes, you are told once. You need not look again; when_done: false takes this back.`;
       }
       if (!a.force && (busy || keysOn)) throw new Error(`"${t.name}" is ${busy ? liveLabel(live) : 'still running a keys_run command'}, so it was not closed. Pass when_done: true to have it closed by itself once it has finished, or force: true only if the manager asked for it.`);
       updateContext(t, true);
@@ -1863,6 +1869,7 @@ function onHook(tab, ev) {
   const evn = ev.hook_event_name;
   // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
   if (evn === 'PostToolUse' || evn === 'UserPromptSubmit' || evn === 'Stop') r.approvalAnswered = false;
+  if (evn === 'PostToolUse' || evn === 'PostToolUseFailure') notices.answered(r, ev);
   if (evn === 'UserPromptSubmit') r.leftToManager = false; // the manager sent what was in their input box
   if (evn === 'Stop' || (evn === 'Notification' && ev.notification_type === 'idle_prompt')) r.quietIdle = false; // really idle
   // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
@@ -2009,6 +2016,7 @@ function managerKeys(t, data) {
   // A dialog can stay open after that key (the next step of a question, a multi-select, a "tell Claude" field) and
   // send no hook: keep the tab out of the quiet rule until Claude really moves on (src/typing.js, quietIdle).
   if (r.live !== 'needs_approval' || !/^(\r|\x1b|[1-9yn])$/i.test(data)) return;
+  notices.answered(r);
   // not up yet: "starting" again after an answer, and a start that hangs keeps waiting for the manager (src/start-watch.js)
   if (!r.startUp) { if (startWatch.answered(r)) setLive(t, 'starting'); } else { r.ready = true; r.approvalAnswered = true; setLive(t, 'working'); }
 }

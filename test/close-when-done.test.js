@@ -55,3 +55,24 @@ test('the tab in front stays open, and for a moment after the manager left it', 
   assert.strictEqual(C.look(tab, r, O({ now: at + 7000 })), null, 'they may come right back');
   assert.strictEqual(C.look(tab, r, O({ now: at + 5000 + C.REST_MS })), 'close');
 });
+test('finished, but kept open by the manager\'s tab or typing: the Team Lead is told once after 30 minutes, and it still closes later', () => {
+  const at = T0 + 60_000 + C.REST_MS;
+  for (const [o, why] of [[{ front: true }, /its tab is the one in front/], [{ typing: true }, /unlocked it to type/], [{ empty: false }, /its input box is not empty/]]) {
+    const tab = setup(), r = R();
+    assert.strictEqual(C.look(tab, r, O({ ...o, now: at })), null);
+    assert.strictEqual(C.look(tab, r, O({ ...o, now: at + C.KEPT_MS - 1 })), null);
+    assert.match(C.look(tab, r, O({ ...o, now: at + C.KEPT_MS })).tell, why);
+    assert.strictEqual(C.look(tab, r, O({ ...o, now: at + 9 * C.KEPT_MS })), null, 'once');
+    assert.strictEqual(C.look(tab, r, O({ now: at + 10 * C.KEPT_MS })), 'close');
+  }
+  const t1 = setup(), old = { card: { status: 'done', updatedAt: T0 - 5 }, front: true }; // an older card: that is said instead
+  assert.strictEqual(C.look(t1, R(), O({ ...old, now: at + C.OLD_CARD_MS })), null);
+  assert.match(C.look(t1, R(), O({ ...old, now: at + C.KEPT_MS })).tell, /its card still says what it said before you asked/);
+  assert.strictEqual(C.look(t1, R(), O({ ...old, now: at + 9 * C.KEPT_MS })), null);
+  // the 30 minutes count only while it is finished, and start again when it was not kept in between
+  const tab = setup(), r = R(), front = (o = {}) => O({ front: true, ...o });
+  C.look(tab, r, front({ now: at })); C.look(tab, r, front({ now: at + 1000, prompt: true })); C.look(tab, r, front({ now: at + 2000 }));
+  assert.strictEqual(C.look(tab, r, front({ now: at + C.KEPT_MS + 1000 })), null);
+  assert.ok(C.look(tab, r, front({ now: at + C.KEPT_MS + 2000 })).tell);
+  for (const o of [{ card: { status: 'needs_input', updatedAt: T0 + 5e4 } }, { prompt: true }, { keysRunning: 1 }]) { const t = setup(), x = R(); C.look(t, x, front({ now: at, ...o })); assert.strictEqual(C.look(t, x, front({ now: at + 9 * C.KEPT_MS, ...o })), null, JSON.stringify(o)); }
+});

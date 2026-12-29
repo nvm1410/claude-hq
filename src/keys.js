@@ -102,8 +102,15 @@ function decodeOutput(buf) {
   }
   return text.replace(/\u0000/g, '').replace(/\r\n/g, '\n');
 }
+// How much of the start of a web address says nothing about it: "https://". At a cut that much is not hidden (partAt), or
+// the last word of "Fetching https" would go.
+function openStart(value, s) {
+  const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(value).trim());
+  const sep = m && ['://', '%3a%2f%2f'].find((x) => s.toLowerCase().startsWith(m[1].toLowerCase() + x));
+  return sep ? m[1].length + sep.length : 0;
+}
 function makeRedactor(secrets) { // secrets: [{ name, value }]
-  const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
+  const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v), open: openStart(value, v.s) })) }));
   // replace every occurrence; returns { text, hidden }
   // cuts: places where a stopped command's output breaks off; the first part of a value right before one is hidden too
   function redact(text, cuts = []) {
@@ -139,7 +146,7 @@ function makeRedactor(secrets) { // secrets: [{ name, value }]
     let best = null;
     for (const k of list) for (const v of k.vs) {
       const max = Math.min(v.s.length - 1, 256, text.length);
-      for (let L = max; L >= 4 && L > (best ? best.len : 0); L--) {
+      for (let L = max; L >= 4 && L > (best ? best.len : 0) && !(atEnd && L <= v.open); L--) {
         const part = atEnd ? v.s.slice(0, L) : v.s.slice(v.s.length - L);
         const hit = v.ci ? (atEnd ? text.slice(-L).toLowerCase() === part.toLowerCase() : text.slice(0, L).toLowerCase() === part.toLowerCase())
           : (atEnd ? text.endsWith(part) : text.startsWith(part));
@@ -400,13 +407,13 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const at = Date.now();
     const cmdShort = (red) => red(command).slice(0, 300);
     // refusals are logged too, so the manager can see them
-    const refuse = (msg, ks, red = (s) => s) => {
+    const refuse = (msg, ks, red) => {
       for (const k of ks) note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), refused: msg.split(':')[0].slice(0, 120) });
       save(); log('keys refused', tab.name, names.join(','), msg.slice(0, 80));
       throw new Error(msg);
     };
     const blocked = keys.filter((k) => !allowedFor(k, tab.cwd));
-    if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked);
+    if (blocked.length) refuse(`Not allowed here: ${blocked.map((k) => k.name).join(', ')} ${blocked.length > 1 ? 'are' : 'is'} limited to ${[...new Set(blocked.flatMap((k) => k.projects))].join(', ')}, and your session's folder is ${tab.cwd}. Ask the manager if this project should use it.`, blocked, await hideAll());
     // never the same command twice at a time; nothing may wait (await) before this
     const b = runs.begin({ command, cwd, names, tabId: tab.id, by: tab.name });
     if (!b.run || b.why) { log('keys run', tab.name, names.join(','), 'not started again:', b.why, b.run.id); return notAgain(tab, b, call); }
@@ -421,9 +428,15 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
       throw e;
     }
   }
+  // A command's text stays on the disk (the usage log, key-runs.json) and other sessions can list it. So the value of every
+  // stored key is hidden in it, not only of the keys it uses. used: [{ name, value }] read already.
+  async function hideAll(used = []) {
+    const R = makeRedactor([...used, ...(await secrets()).filter((s) => !used.some((u) => u.name === s.name))]);
+    return (s) => R.redact(String(s)).text;
+  }
   const onSent = (call, fn) => { if (call && call.onSent) call.onSent(fn); else fn(); };
   const sent = (r, call) => onSent(call, (here) => runs.delivered(r, here));
-  const told = (r, tab, call) => onSent(call, (here) => runs.told(r, tab.id, here));
+  const told = (r, tab, call, read) => onSent(call, (here) => runs.told(r, tab.id, here, read));
   const clock = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`; };
   const byWhom = (tab, r) => (r.tabId === tab.id ? 'by an earlier call of yours' : `by session "${r.by}"`);
@@ -460,7 +473,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const wait = Math.max(0, Math.min(300, Number(a.wait_seconds) || 0)) * 1000;
     if (!r.endedAt && wait) { let t; await Promise.race([r.done, new Promise((ok) => { t = setTimeout(ok, wait); })]); clearTimeout(t); }
     if (!r.endedAt) return `${r.id} is still running, since ${clock(r.at)} (${ago(r.at)}). Ask again with wait_seconds; do not send the command again.`;
-    if (r.tabId === tab.id) sent(r, call); else told(r, tab, call);
+    if (r.tabId === tab.id) sent(r, call); else told(r, tab, call, true);
     return `${r.id}, started ${clock(r.at)}, ended ${clock(r.endedAt)}.\n${r.text}`;
   }
 
@@ -468,9 +481,9 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const secrets = [];
     for (const k of keys) secrets.push({ name: k.name, value: await decrypt(k) });
     const R = makeRedactor(secrets);
-    const red = (s) => R.redact(String(s)).text;
+    const red = (s) => R.redact(String(s)).text, redCmd = await hideAll(secrets);
     const why = bareEcho(command, names);
-    if (why) refuse(why, keys, red);
+    if (why) refuse(why, keys, redCmd);
 
     // the environment: the app's own (without its API keys), plus the chosen keys and nothing else
     const env = {};
@@ -502,7 +515,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
       };
       const finish = (code, err) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, err, timedOut, ends: Object.values(ends), head: Buffer.concat(head), tail: Buffer.concat(tail), total }); };
       try { p = spawnJob(cwd, env); } catch (e) { finish(null, e.message); return; }
-      runs.started(rec, { cmd: cmdShort(red), pid: p.pid });
+      runs.started(rec, { cmd: cmdShort(redCmd), pid: p.pid });
       p.stdout.on('data', (d) => take('out', d)); p.stderr.on('data', (d) => take('err', d));
       p.on('error', (e) => finish(null, e.message));
       p.on('close', (code) => {
@@ -536,7 +549,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     if (text.length > OUT_MAX) text = text.slice(0, 12000) + `\n[... ${text.length - OUT_MAX} characters cut ...]\n` + text.slice(-18000);
     const ms = Date.now() - at;
     const exit = res.timedOut ? 'timed out' : res.code;
-    for (const k of keys) { note(k, { at, by: tab.name, cwd, cmd: cmdShort(red), exit, ms, hidden }); k.lastUsed = { at, by: tab.name }; }
+    for (const k of keys) { note(k, { at, by: tab.name, cwd, cmd: cmdShort(redCmd), exit, ms, hidden }); k.lastUsed = { at, by: tab.name }; }
     save();
     log('keys run', tab.name, names.join(','), 'exit', String(exit), ms + 'ms', hidden ? `${hidden} hidden` : '');
     const head = [

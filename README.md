@@ -195,7 +195,8 @@ Notifications never take the focus either; only your click on one brings the win
   working or waiting at a permission prompt (unless it passes `force`, meant only for when you asked), and it can
   never close itself. Since 0.23.0 it can pass `when_done: true` for a busy one: HQ closes it about 15 s after it has finished
   (card on *done*, idle at an empty input box, nothing of its own running). It stays open as long as its card asks you for
-  something, it is at a prompt, you are typing in it, text you typed waits in its bar, or its tab is the one in front. A
+  something, it is at a prompt, you are typing in it, text you typed waits in its bar, or its tab is the one in front. When only
+  your tab or your typing keeps a finished one open for 30 minutes, the lead is told once; `list_sessions` shows the request. A
   restart of HQ drops the request and tells the lead. The unfolded card says *closes by itself when done*.
   `read_session` also reads a closed session HQ still knows, marked CLOSED, and `list_sessions` with `closed: true` lists them
   all. That never reopens one, and nothing can be sent to it.
@@ -346,14 +347,14 @@ Notifications never take the focus either; only your click on one brings the win
     the session, sending the command again gives that result first, and only the next time runs it (`src/key-runs.js`).
     That such a command ran, and when it ended, is remembered for a week, also over a restart of HQ (its output is not):
     every session that sends it again is told once to check first what it did, and so is another session while nobody has seen
-    the result. While a command runs, its session's tab and card say *Command running*, and *Restart Claude* and *Close* ask first;
+    the result, or the result of a later run of it. While a command runs, its session's tab and card say *Command running*, and *Restart Claude* and *Close* ask first;
     each command runs inside a Windows job object that stops every process in it when the command ends or times out
     (after 120 seconds by default, 600 at most), so nothing it started (`start /b`, `Start-Process`, a server) keeps
     running with the keys. Not covered: something it hands to another program to start (a scheduled task, a
     service, WMI). A key limited to
     some project folders is refused unless the **session's own folder** is one of them or inside one; a command that
     would only print a value (a bare `echo %KEY%`, `printenv KEY`, `$env:KEY`…) is refused. Every use goes to the key's
-    usage log. There is no tool that returns a value or writes one to a file, and the Team Lead has no extra powers.
+    usage log, with the command's text; the values of all stored keys are hidden in it. There is no tool that returns a value or writes one to a file, and the Team Lead has no extra powers.
   - Every session's system prompt has this rule (since 0.11.0 a brief only names the keys a task should use):
     *Secrets live in Claude HQ's Keys section. Use keys_list to see which exist and keys_run to use them. Never ask
     for, print, copy or save a secret value; if a needed key is missing, ask the manager to add it in Keys (give the
@@ -494,8 +495,9 @@ waits at a prompt you can answer it there. HQ itself never answers one.
   connected are, amber while one is not yet, red when one failed. A paused worker is not started by it.
 - **No key of HQ's into a prompt**: while HQ types `/remote-control`, Claude Code gets its go-ahead for the next tool only
   after HQ's last key (the `PreToolUse` hook; the answer is always empty, never a decision), and HQ stops before the next key
-  when anything happened in the session. HQ does not start typing while a tool call is open, so a worker whose helpers are
+  when anything happened in the session. HQ does not start typing `/remote-control` while a tool call is open, so a worker whose helpers are
   busy can stay connected, or not connected, until they are through (`src/step-gate.js`). What HQ had typed is taken back.
+  An ordinary message to a session at rest waits while a step of one of its helpers is less than 15 s old, a minute at most.
 - After an answer in the Claude app HQ sees the prompt go within a few seconds, also after a *No*.
 - The steps below (the launch flag, typing only when idle, checks before Enter, owed disconnects) are the same for each worker.
   A worker's tab remembers that its Claude may still be connected, also across a restart of HQ. `hq.log` marks the lines
@@ -742,6 +744,12 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
+- **Not released yet** Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
+  second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
+  conversation either when you switch back to one whose file is gone. A finished worker that your open tab keeps open is
+  reported to the Team Lead once after 30 minutes. `keys_run`: the kept text of a command hides the values of all stored keys, one
+  warning too many is gone, and "https" as the last word of a stopped command stays. A message waits while a helper agent's step
+  may still ask you something.
 - **0.23.2** No more Windows notifications about workers that finish, need input or are blocked. A session that waits at a
   question only you can answer still causes one, once per question; the Team Lead and the Assistant as before. Also three
   small corrections for sessions that do not come up: the Team Lead is told the way out when one hangs with something on its
