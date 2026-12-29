@@ -39,10 +39,12 @@ function makeData() {
   const card = (headline, o = {}) => ({ status: 'working', headline, summary: '', needs: '', next: '', progress: 40, updatedAt: now - 12 * 60e3, history: [], ...o });
   const tab = (id, name, o = {}) => ({ id, name, cwd: nowhere, sessionId: '00000000-0000-4000-8000-0000' + id, ...o });
   fs.mkdirSync(path.join(dir, 'claude', 'projects'), { recursive: true });
+  const shop = path.join(dir, 'Code', 'garden-shop'), LP = 'Bakery website with a long name for the summer season'; fs.mkdirSync(path.join(shop, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'projects.json'), JSON.stringify({ version: 1, next: 3, seen: {}, items: [{ id: 'P1', name: 'Garden shop', aka: [], folders: [shop], lastAt: now - H }, { id: 'P2', name: LP, aka: [], folders: [path.join(dir, 'Code', 'bakery')], lastAt: now - H }] }));
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
     roots: [nowhere], expanded: [], selected: nowhere, activeTabId: 'a0ead001', layout: { section: 'notes', collapsed: false, widths: {}, board: 380 },
     remoteControl: { on: false, owed: false }, remoteAssistant: { on: false, owed: false }, remoteWorkers: { on: false },
-    tabs: [tab('a0ead001', 'Team Lead', { role: 'lead' }), tab('b0000001', LONG, { assignedBy: 'a0ead001' }), tab('b0000002', 'Newsletter', { assignedBy: 'a0ead001' }), tab('b0000003', 'Photo archive', { assignedBy: 'a0ead001' }), tab('b0000004', 'Garden shop', { assignedBy: 'a0ead001' })],
+    tabs: [tab('a0ead001', 'Team Lead', { role: 'lead' }), tab('b0000001', LONG, { assignedBy: 'a0ead001' }), tab('b0000002', 'Newsletter', { assignedBy: 'a0ead001' }), tab('b0000003', 'Photo archive', { assignedBy: 'a0ead001', cwd: path.join(shop, 'gone') }), tab('b0000004', 'Garden shop', { assignedBy: 'a0ead001', cwd: path.join(shop, 'gone') })],
     board: { b0000004: { ...card('The spring catalogue is ready'), ...READY.put({}, READY.make({ on_yes: 'the catalogue replaces the autumn one.', links: [{ url: 'https://github.com/acme/garden/pull/8' }] })) }, a0ead001: card('Coordinating three projects'), b0000001: card('New opening hours are on the test page', { status: 'needs_input', needs: 'Choose the photo for the front page: the oven or the counter?' }),
       b0000002: card('December issue is written ' + XSS, { status: 'done', progress: 100, summary: 'Text and pictures are in.\n' + URL120 }), b0000003: card('Sorting 2,300 pictures by year', { progress: 65 }) } }));
   const item = (i, text, o = {}) => ({ id: 'T' + (0x1000 + i).toString(16), text, project: '', session: null, createdAt: now - i * H, createdBy: 'Team Lead', doneAt: null, doneBy: null, ...o });
@@ -92,18 +94,18 @@ async function layout(name) {
   const bad = [];
   for (const [w, h] of [[360, 740], [390, 844]]) for (const scheme of ['light', 'dark']) {
     await page.setViewportSize({ width: w, height: h }); await page.emulateMedia({ colorScheme: scheme });
-    for (const tab of ['todo', 'board', 'notes', 'lessons', 'running']) {
-      await show(tab); await page.waitForTimeout(tab === 'notes' ? 900 : 60);
+    for (const tab of ['todo', 'board', 'notes', 'lessons', 'running', 'project']) {
+      if (tab === 'project') { await show('board'); await page.click('.chip >> nth=0'); } else await show(tab); await page.waitForTimeout(tab === 'notes' ? 900 : 60);
       for (const d of await page.locator('details').all()) await d.evaluate((e) => { e.open = true; });
       const r = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         cut: [...document.querySelectorAll('nav button, .btn, .pill, #usage span')].filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && getComputedStyle(e).display !== 'inline').map((e) => e.textContent),
-        out: [...document.querySelectorAll('#main *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.right > innerWidth + 0.5 || b.left < -0.5); }).map((e) => e.className || e.tagName).slice(0, 4),
-        small: [...document.querySelectorAll('#main .btn, #main .tick, #main .note-row')].filter((e) => e.getBoundingClientRect().height < 43).map((e) => e.textContent) }));
+        out: [...document.querySelectorAll('#main *')].filter((e) => { const b = e.closest('.chips') ? { width: 0 } : e.getBoundingClientRect(); return b.width && (b.right > innerWidth + 0.5 || b.left < -0.5); }).map((e) => e.className || e.tagName).slice(0, 4),
+        small: [...document.querySelectorAll('#main .btn, #main .tick, #main .note-row, #main .chip, #main .back')].filter((e) => e.getBoundingClientRect().height < 43).map((e) => e.textContent) }));
       if (r.over > 0 || r.cut.length || r.out.length || r.small.length) bad.push([w, scheme, tab, r]);
       await shot(`${name}-${tab}-${w}-${scheme}`);
     }
   }
-  ok(`${name}: nothing sticks out, no label is cut, buttons are big enough (5 tabs, 360 and 390 px, light and dark)`, !bad.length, bad);
+  ok(`${name}: nothing sticks out, no label is cut, buttons are big enough (5 tabs and a project, 360 and 390 px, light and dark)`, !bad.length, bad);
   await page.setViewportSize({ width: 390, height: 844 }); await page.emulateMedia({ colorScheme: 'light' });
 }
 
@@ -128,8 +130,13 @@ async function main() {
   await page.click('#usage'); ok('all limits after a tap', /Opus/.test(await text('#usageMore'))); await shot('usage-open', false); await page.click('#usage');
   await show('lessons'); ok('lessons: the buttons are off', await page.locator('.acts .btn:not([disabled])', { hasText: /Approve|Reject/ }).count() === 0);
   await show('notes'); ok('notes: only the pairing form', await page.locator('#code').count() === 1 && !/Ideas|Shopping/.test(await text()));
+  await show('board'); const chips = await page.locator('.chip').allInnerTexts().then((l) => l.map((x) => x.replace(/\s+/g, ' ')));
+  ok('the Board has the projects, who waits first, "No project" last', chips.length === 3 && /^Bakery .* ?2$/.test(chips[0]) && /^Garden shop ?1$/.test(chips[1]) && /^No project/.test(chips[2]), chips);
+  await page.click('.chip >> nth=1');
+  ok('a tap opens the project: what waits with its yes, who is at rest; nothing to press but Back', /Garden shop[\s\S]*The spring catalogue is ready[\s\S]*With your yes: the catalogue replaces[\s\S]*Open, at rest/.test(await text()) && await page.locator('#main button').count() === 1, await text());
+  await page.click('.back'); ok('Back shows the Board again', await page.locator('.chip').count() === 3, await text()); await page.click('.chip >> nth=0'); await show('board'); ok('so does a tap on Board', await page.locator('.chip').count() === 3);
   const html = await page.evaluate(() => fetch('data.json').then((r) => r.text()));
-  ok('no note, prompt text or archived title in what lies on the server', !/Shopping|Old plans|old and private|bread subscription/.test(html));
+  ok('no note, prompt text or archived title in what lies on the server', !/Shopping|Old plans|old and private|bread subscription|Code.{1,4}garden-shop/.test(html));
   await layout('1-before-pairing');
 
   console.log('pairing');

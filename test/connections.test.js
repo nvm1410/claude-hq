@@ -57,7 +57,7 @@ test('the page is told when a command with keys starts and when it ends, and for
   await assert.rejects(partOf('main.js', 'async function callTool(', stubs)({ id: 'a' }, 'keys_run', {}, {})); assert.deepStrictEqual(seen, [0, 0], 'the first is sent 30 ms later, once it runs');
   const no = () => ({}), none = new Proxy({}, { get: () => no }), sw = { isArmed: no }, snap = { snapshot: no };
   const st = partOf('main.js', 'function publicState(', { state: { tabs: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], board: {}, activeTabId: 'a' }, keys: { running: (id) => (id === 'b' ? [{}, {}] : []), meta: no, flagged: no }, R: no, typeLock: { isWorker: () => false }, runTag: () => '', cardView: no, CATEGORIES: [], COMPACT_EVERY: 0, promoteFile: no,
-    lessons: none, running: none, todos: none, prompting: new Map(), devPrompts: new Map(), remotes: { lead: snap, assistant: snap, workers: snap }, rcSwitch: sw, rcSwitchA: sw, rcSwitchW: sw, phoneActions: snap, phone: { link: no }, devUsage: null, usageState: null, resumeMissed: false })();
+    projectList: () => [], lessons: none, running: none, todos: none, prompting: new Map(), devPrompts: new Map(), remotes: { lead: snap, assistant: snap, workers: snap }, rcSwitch: sw, rcSwitchA: sw, rcSwitchW: sw, phoneActions: snap, phone: { link: no }, devUsage: null, usageState: null, resumeMissed: false })();
   assert.deepStrictEqual(st.tabs.map((t) => t.keysRunning), [undefined, 2]);
 });
 

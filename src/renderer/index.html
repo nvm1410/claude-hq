@@ -29,6 +29,7 @@
   </header>
   <!-- activity bar (like VS Code's): one icon per section; the chosen one opens in the side panel next to it -->
   <nav id="actbar">
+    <button class="act" data-sec="projects"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="7.5" height="7" rx="1.2"/><rect x="13" y="4" width="7.5" height="7" rx="1.2"/><rect x="3.5" y="13" width="7.5" height="7" rx="1.2"/><rect x="13" y="13" width="7.5" height="7" rx="1.2"/></svg><span class="abadge hidden"></span></button>
     <button class="act" data-sec="folders"><svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M3 10h18"/></svg><span class="abadge hidden"></span></button>
     <button class="act" data-sec="notes"><svg viewBox="0 0 24 24"><path d="M14.5 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7.5z"/><path d="M14.5 3v4.5H19"/><path d="M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span class="abadge hidden"></span></button>
     <button class="act" data-sec="playbook"><svg viewBox="0 0 24 24"><path d="M12 6.5C10.3 5 7.8 4.5 4 4.5v13.5c3.8 0 6.3.5 8 2 1.7-1.5 4.2-2 8-2V4.5c-3.8 0-6.3.5-8 2z"/><path d="M12 6.5V20"/></svg><span class="abadge hidden"></span></button>
@@ -38,6 +39,10 @@
   </nav>
   <!-- the side panel: one section at a time -->
   <div id="panel">
+    <section id="prCol" class="sec" data-sec="projects">
+      <div class="pane-head"><span>Projects</span><span class="grow"></span><button class="hide-col panel-hide" title="Hide the side panel (Ctrl+B)">«</button></div>
+      <div id="prView" class="secbody" tabindex="-1"></div>
+    </section>
     <aside id="side" class="sec" data-sec="folders">
       <div class="pane-head">
         <span>Folders</span>
@@ -107,5 +112,6 @@
 <script src="todo.js"></script>
 <script src="search.js"></script>
 <script src="phone.js"></script>
+<script src="projects.js"></script>
 </body>
 </html>

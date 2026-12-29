@@ -290,7 +290,37 @@ function drawUsage() {
   if (u.at) more.append(el('div', 'meta', 'Claude plan usage, read ' + ago(pcNow - u.at)));
 }
 
+let project = null; // the project whose page is open, by its id ('' = no project)
+const projectOf = (snap) => (project === null ? null : (snap.projects || []).find((x) => x.id === project) || null);
+function drawProject(p, main) {
+  const back = el('button', 'back', '‹ Board'); back.onclick = () => { project = null; draw(); scrollTo(0, 0); };
+  main.append(back, el('div', 'ptitle', p.name), el('div', 'meta', [p.folders ? `${p.folders} folder${p.folders > 1 ? 's' : ''}` : '', p.lastAt ? 'last work ' + ago(since(p.lastAt)) : ''].filter(Boolean).join(' · ')));
+  const K = { prompt: 'Answer', question: 'Question', ready: 'Ready', todo: 'To do' };
+  if (p.waits.length) main.append(el('h2', null, `Waits for you (${p.waits.length})`));
+  for (const w of p.waits) {
+    const c = el('div', 'card' + (w.k === 'ready' ? ' ready' : w.k === 'todo' ? '' : ' need'));
+    c.append(el('div', 'head', w.text)); if (w.yes) c.append(el('div', 'readyl', 'With your yes: ' + w.yes));
+    c.append(el('div', 'meta', [w.optional ? 'Optional' : K[w.k], w.who, w.project, ...w.links, w.facts, w.at ? ago(since(w.at)) : ''].filter(Boolean).join(' · '))); main.append(c);
+  }
+  if (p.work.length) main.append(el('h2', null, `At work now (${p.work.length})`));
+  for (const w of p.work) { const c = el('div', 'card'); c.append(el('div', 'head', w.name), el('div', 'meta', [w.text, w.limit ? 'waits for the plan limit' : '', w.also.length ? 'also works in ' + w.also.join(', ') : '', w.progress == null ? '' : w.progress + ' %'].filter(Boolean).join(' · '))); main.append(c); }
+  if (!p.waits.length && !p.work.length) main.append(el('div', 'empty', 'Nothing waits for you, and nobody works here now.'));
+  const more = [['Keeps running', p.running.map((r) => [r.name, [r.status === 'running' ? '' : r.status === 'unknown' ? 'not checked' : r.status, r.text].filter(Boolean).join(' · ')])], ['Open, at rest', p.idle.map((x) => [x.name, x.text])],
+    ['Finished lately', p.finished.map((x) => [x.name, x.at ? ago(since(x.at)) : ''])], ['Lessons', p.lessons.map((l) => [l.title, l.pending ? 'waits for a decision' : ''])]].filter(([, l]) => l.length);
+  if (more.length) main.append(el('h2', null, 'More'));
+  for (const [name, l] of more) {
+    const s = el('summary'), row = el('span', 'row'); row.append(el('span', 'name', name), el('span', 'live', String(l.length))); s.append(row);
+    main.append(expander('p:' + p.id + name, s, l.map(([a, b]) => { const d = el('div', 'pline'); d.append(el('div', null, a)); if (b) d.append(el('div', 'meta', b)); return d; }), 'card'));
+  }
+}
+function chips(snap) {
+  const l = (snap.projects || []).filter((p) => !p.quiet), box = el('div', 'chips');
+  for (const p of l) { const b = el('button', 'chip', p.name); if (p.asks) b.append(el('span', 'q', p.asks)); if (p.ready) b.append(el('span', 'r', p.ready)); b.onclick = () => { project = p.id; draw(); scrollTo(0, 0); }; box.append(b); }
+  return l.length ? [box] : [];
+}
 function drawBoard(snap, main) {
+  const open = projectOf(snap); if (open) { drawProject(open, main); return; }
+  main.append(...chips(snap));
   const cards = (snap.board || []).slice();
   const rank = (c) => (c.ready && !['working', 'starting', 'needs_approval'].includes(c.live) ? 0.5 : c.status === 'needs_input' || c.status === 'blocked' || c.live === 'needs_approval' ? 0 : c.closed ? 3 : c.status === 'done' ? 2 : 1);
   cards.sort((a, b) => rank(a) - rank(b) || (a.role === 'lead' ? -1 : b.role === 'lead' ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -444,7 +474,7 @@ function forget() {
   for (const [k, m] of marks) if (m.state !== 'sent' && !/^(line|pair)/.test(k) && (!has.has(k) || (m.state === 'done' && Date.now() - m.at > 60000))) marks.delete(k);
 }
 function show(name) {
-  tab = name; try { localStorage.setItem('hq-tab', tab); } catch {}
+  project = null; tab = name; try { localStorage.setItem('hq-tab', tab); } catch {}
   if (tab === 'notes') { notes.error = ''; if (data && data.paired && data.pc) loadNotes(); } // always as it is on the PC now
   draw(); window.scrollTo(0, 0);
 }

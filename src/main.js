@@ -13,6 +13,8 @@ const pty = require('@lydell/node-pty');
 const prompts = require('./prompts');
 const transcripts = require('./transcripts');
 const worktree = require('./worktree');
+const { createProjects } = require('./projects');
+const projectView = require('./project-view');
 const { createNotes } = require('./notes');
 const { createLessons, mark: lessonMark, TEXT_MAX: LESSON_MAX, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
 const lessonMemory = require('./lesson-memory');
@@ -233,12 +235,17 @@ function publicState() {
     remoteAssistant: { ...remotes.assistant.snapshot(), armed: rcSwitchA.isArmed() },
     remoteWorkers: { ...remotes.workers.snapshot(), armed: rcSwitchW.isArmed() },
     phone: { ...phoneActions.snapshot(), link: phone.link() }, // paired phones and the code shown while pairing (renderer/phone.js)
+    projects: projectList(), // the project list and pages (renderer/projects.js)
     usage: devUsage || usageState, // the plan usage meter (src/usage.js): percentages and reset times, never a token
   };
 }
 // the card as the manager sees it: an ask that a waiting message may answer is not shown yet (src/note-hold.js), one
 // the manager skipped not any more (src/skipped.js)
 const cardView = (id, c = state.board[id]) => ready.view(skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0)), github.pr);
+// what each project's page shows (src/project-view.js), from the same cards, prompts and lists the page has
+const projectList = () => projectView.build({ projects: projects.snapshot(), folders: projects.foldersOf, main: projects.own, card: cardView, tabs: state.tabs.map((t) => ({ ...t, live: liveNow(t), keys: keys.running(t.id).length })),
+  prompts: [...new Map([...devPrompts, ...prompting])].map(([tabId, x]) => ({ tabId, since: x.since })), todos: todos.snapshot(), running: running.snapshot(), lessons: lessons.snapshot(), keys: keys.meta(),
+  closed: (state.closedWorkers || []).map((c) => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, touched: c.tab.touched, card: ready.view(c.card, github.pr), closedAt: c.closedAt, summary: c.summary, cleared: !!c.cleared })) });
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
 // Never added here: keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task
@@ -260,7 +267,7 @@ function phoneSnapshot() {
     where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
   const waiting = phoneData.lessonsPart(lessons.snapshot(), folderName);
   const todo = phoneData.todoPart({ tabs: state.tabs, card: cardView, prompts: new Map([...devPrompts, ...prompting]), items: todos.snapshot(), recent: todos.recent(), inApp: (t) => remotes.isActive(t) });
-  return { v: 1, app: app.getVersion(), board, running: pieces, lessons: waiting, todo, usage: phoneData.usagePart(devUsage || usageState) };
+  return { v: 1, app: app.getVersion(), board, projects: projectView.forPhone(projectList()), running: pieces, lessons: waiting, todo, usage: phoneData.usagePart(devUsage || usageState) };
 }
 // What the phone may do (src/phone-actions.js has the list and every check): each runs the function behind the same
 // button on the PC, and is recorded as the manager's, made on the phone.
@@ -491,6 +498,28 @@ function recentlyClosed(all = false) {
   if (!list.length) return '';
   const n = state.closedWorkers.length - list.length;
   return `\n\n${all ? 'Closed' : 'Recently closed'} workers (not running; read_session can read them, nothing can be sent to them):\n` + list.map(c => closedLine(c, `, ${runTag(c.tab)}, context ${ctxLabel(c.tab.ctx)}`)).join('\n') + (n ? `\n…and ${n} older ones: closed: true lists them all.` : '');
+}
+// the projects and in which folders the sessions work (src/projects.js)
+const projects = createProjects(DATA, { roots: () => state.roots, mainFolder: (d) => worktree.mainFolder(d), log, onChange: () => push() });
+const forProjects = (t) => t.role !== 'lead' && t.role !== 'assistant'; // these two work for every project
+const EDITS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+function noteWork(tab, ev) {
+  if (!forProjects(tab)) return;
+  const i = ev.tool_input || {}, file = ev.hook_event_name === 'PostToolUse' && EDITS.includes(ev.tool_name) && (i.file_path || i.notebook_path);
+  if (ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'UserPromptSubmit') projects.cwd(tab, Date.now());
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return;
+  projects.file(file, Date.now()).then((f) => {
+    if (!f || f === projects.own(tab.cwd)) return;
+    const news = !(tab.touched || {})[f];
+    tab.touched = { ...tab.touched, [f]: Date.now() };
+    if (news) changed();
+  }).catch((e) => log('projects:', e.message));
+}
+// what there is already: once after a start
+async function findProjects() {
+  for (const c of state.closedWorkers || []) if (forProjects(c.tab)) await projects.cwd(c.tab, c.closedAt);
+  for (const t of state.tabs) if (forProjects(t)) await projects.cwd(t, (state.board[t.id] || {}).updatedAt || Date.now());
+  push();
 }
 // a worktree's main repo, for its lessons (worktree.js): looked up in the background, once per folder; spawn_session
 // waits for it, other starts use it as soon as it is known
@@ -1534,6 +1563,15 @@ const LEAD_T = {
       when_done: { type: 'boolean', description: 'true: if it is still busy, close it by itself once it has finished: card on done, idle, nothing of its own running, no question or request for the manager open. false: take such a request back.' },
     }, required: ['session', 'summary'] },
   },
+  project_update: {
+    description: 'Change a project on the manager\'s project page: its name, or which folders belong to it. Claude HQ makes one project for each main folder by itself (a worktree belongs to its main folder); join two folders only when the manager sees them as one thing, e.g. a website and its server. list_projects shows the projects at its end. Nothing on the disk changes.',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Its id, name or a folder of it.' },
+      name: { type: 'string', description: 'The new name, as the manager calls it.' },
+      add_folder: { type: 'string', description: 'Full path of a folder that belongs to it too. The project the folder had is joined into this one.' },
+      remove_folder: { type: 'string', description: 'Full path of a folder to take out: it becomes a project of its own again.' },
+    }, required: ['project'] },
+  },
   mark_ready: {
     description: 'Put a worker\'s card, open or closed, under "Ready for review" on the manager\'s board, after you checked its work yourself or had it checked: finished work that waits only for the manager\'s yes to go live. It is a request, not an approval: nothing goes live before the manager says yes. The card leaves the group by itself when its pull requests are merged or closed.',
     inputSchema: { type: 'object', properties: {
@@ -1873,7 +1911,12 @@ async function callTool(tab, name, a = {}, call = null) {
     }
     case 'list_projects':
       if (!lead) break;
-      return `Code roots: ${state.roots.join(', ')}\n\n` + listProjects(a.filter);
+      return `Code roots: ${state.roots.join(', ')}\n\n` + listProjects(a.filter) + `\n\nOn the manager's project page (project_update changes them):\n${projects.listText()}`;
+    case 'project_update': {
+      if (!lead) break;
+      const { p, did } = await projects.update(a, tab.name);
+      return `${did}. ${p.name} (${p.id}): ${p.folders.join(', ')}`;
+    }
     case 'spawn_session': {
       if (!lead) break;
       const folder = resolveFolder(a.folder);
@@ -1964,6 +2007,7 @@ function onHook(tab, ev) {
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
+  noteWork(tab, ev);
   if (planLimit.isLimit(ev)) limitHit(tab);
   else if (planLimit.goesOn(tab, ev)) { log('plan limit:', tab.name, 'goes on'); changed(); }
   // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
@@ -2577,6 +2621,7 @@ let tray = null;
 function saveAll() {
   try { saveNow(); } catch {}
   try { notes.flush(); } catch {}
+  try { projects.save(); } catch {}
 }
 // the manager asked for the window (tray, notification, launching HQ again). A dev instance is never shown.
 function bringUp() {
@@ -2641,6 +2686,7 @@ function devControl() {
     // a window behind others stops painting: force a fresh frame first, or the shot can be stale
     if (c.type === 'shot' && win) { win.webContents.invalidate(); await new Promise(r => setTimeout(r, 300)); fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
+    if (c.type === 'live') { const t = findTab(c.tab); if (t) setLive(t, String(c.live)); } // for pictures: a state without a Claude
     if (c.type === 'limit') { const t = findTab(c.tab); if (t) { if (c.until) t.limit = { until: c.until, at: Date.now(), auto: c.auto !== false, dev: true }; else delete t.limit; changed(); } } // for pictures and checks of the page
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
     // {"type":"cdp","calls":[{"method":"Input.imeSetComposition","params":{…}}, …]}: what an input method does (tests)
@@ -2727,8 +2773,8 @@ function devControl() {
     if (c.type === 'click' && wc) { // again: a second press of its own that many ms later (a new command comes seconds later on a busy PC)
       const ev = { x: c.x, y: c.y, button: c.button || 'left', clickCount: 1, modifiers: c.mods || [] };
       wc.sendInputEvent({ ...ev, type: 'mouseMove' }); await pause(30);
-      wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30);
-      wc.sendInputEvent({ ...ev, type: 'mouseUp' });
+      if (c.kind !== 'up') { wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30); } // kind: only that half, to test what a redraw does under a pressed mouse
+      if (c.kind !== 'down') wc.sendInputEvent({ ...ev, type: 'mouseUp' });
       if (c.double) { await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseDown', clickCount: 2 }); wc.sendInputEvent({ ...ev, type: 'mouseUp', clickCount: 2 }); }
       if (c.again) { await pause(c.again); wc.sendInputEvent({ ...ev, type: 'mouseDown' }); await pause(30); wc.sendInputEvent({ ...ev, type: 'mouseUp' }); }
     }
@@ -2765,6 +2811,7 @@ app.whenReady().then(() => {
     for (const t of state.tabs) { updateContext(t, true); resolveLessonFolder(t); loadQueue(t); } // context size; worktree lessons; messages not typed before the restart
     pruneQueues();
     dropCloseRequests();
+    findProjects().catch((e) => log('projects:', e.message));
     if (!state.activeTabId || !tabById(state.activeTabId)) state.activeTabId = state.tabs[0].id; // also an old 'notes' tab id
     pruneTemp();
     saveNow();

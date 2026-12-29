@@ -13,6 +13,7 @@
     "install:hq": "node scripts/install.js",
     "test:ui": "node scripts/ui-check.js",
     "test:todo": "node scripts/todo-check.js",
+    "test:projects": "node scripts/project-check.js",
     "test:top": "node scripts/top-check.js",
     "test:phone": "node scripts/phone-check.mjs",
     "test:lock": "node scripts/lock-check.js",

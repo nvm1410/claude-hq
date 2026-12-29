@@ -12,6 +12,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Install a build over the running HQ | `npm run dist`, then `npm run install:hq` from an HQ session (`--dry-run` first): refuses while others are busy, calls `announce_restart`, relaunches without Claude shell variables, checks grey text and auto-resume in hq.log |
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
+| The project list and a project's page (counts, Esc, held keys, pressed mouse, restart) | `npm run test:projects` (`-- --shots <dir>`), under a minute |
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
 | A worker's tab: strip, bar, keyboard, narrow windows | `npm run test:lock` (`-- --shots <dir>`; `-- --no-lock` must fail), about 1 minute. What reaches a worker: `test/type-lock.test.js` (`HQ_TEST_NO_LOCK=1` must fail) |
@@ -233,6 +234,15 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - `src/github.js` runs `gh` with reading commands only (a test checks it), no shell, addresses only through `parsePr`.
 - The plan limit: HQ types nothing into a session in `tab.limit` before the reset. After a Claude Code update check with a made-up account and a
   stand-in server (`ANTHROPIC_BASE_URL`) that a limit still sends `StopFailure` (`rate_limit`), writes `quotaLimits.resetsAt` and says "continue automatically".
+
+## The project pages
+
+- What a page shows is worked out once, in main (src/project-view.js, no Electron in it), from `cardView` and the lists there are; the window and the phone only draw it.
+  A new part of a page belongs there. `forPhone` picks each field by name: never key names, folder paths or tab ids.
+- Which folders belong together: src/projects.js. Reading the disk or git happens there in the background, never while the page is drawn (`publicState` runs many times a minute).
+- What cannot be put with a project goes under "No project": never drop it, a question would be lost.
+- The page (`#proj`) lies over the terminals inside `#terms` and changes no size. `focusTerm` closes it. It is not redrawn while the mouse is pressed on it.
+- Its buttons are the ones that exist elsewhere (open a tab, tick a to-do). No answering, approving or merging from here.
 
 ## Search
 
