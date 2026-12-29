@@ -458,7 +458,8 @@ The rest:
 
 - **What is sent**: for each Board card the session name, folder name, live state, whether it is in the Claude app, status,
   headline, needs, summary, next steps and progress; the to-do list; for the Running register name, kind, status, where, when,
-  cost, notes and project; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
+  cost, notes and project; for each project (since 0.24.0) its name, what waits, who works there, its pull requests as last read on the PC, decisions
+  and the names of finished work, but no file names; for waiting lessons their title, text, why, scope and what a merge replaces; the plan usage
   (percentages and reset times). **Nothing from Keys** (no values, no key list), and never transcripts, terminal output,
   prompts, task texts, session ids or `hq.log`; notes only as said above. Card and register text is sent as written, so it
   is as private as what sessions write on the Board. Anyone on your tailnet can open the page and read all that without
@@ -784,7 +785,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
-- **Not released yet** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
+- **0.24.0** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
   notice when the plan's usage limit stops sessions, and one note to the Team Lead about those that do not go on by themselves. Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
   second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
   conversation either when you switch back to one whose file is gone. A finished worker that your open tab keeps open is
