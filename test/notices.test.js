@@ -38,6 +38,25 @@ test('the same question still on the screen: once, whatever the hooks say', () =
   notices.look(b.r, NONE); notices.look(b.r, NONE); b.set('working'); b.remind(); // needs_approval and no list of answers HQ can read: still there
   assert.strictEqual(b.said.length, 1);
 });
+test('the same question again right after its answer makes one again: after the manager\'s key, or after its step ran', () => {
+  for (const how of [(b) => notices.answered(b.r), (b) => notices.answered(b.r, { tool_name: 'Bash', tool_input: { command: 'rm x' } })]) {
+    const b = bench(); b.ask('rm x'); notices.look(b.r, question('Run rm x?')); how(b); b.set('working'); b.remind();
+    assert.strictEqual(b.said.length, 1, 'only a reminder: it does not say that it is another one');
+    b.set('working'); b.ask('rm x'); assert.strictEqual(b.said.length, 2);
+    b.set('working'); b.ask('rm x'); assert.strictEqual(b.said.length, 2, 'once for the second one too');
+  }
+  const c = bench(); c.ask('rm x'); notices.answered(c.r, { tool_name: 'Bash', tool_input: { command: 'ls' } }); c.set('working'); c.ask('rm x');
+  assert.strictEqual(c.said.length, 1, 'a helper\'s other step is no answer');
+  notices.answered({}); // nothing asked
+});
+test('main.js: a key that answers, and a step that ran, count as the answer', () => {
+  const seen = [], r = { live: 'needs_approval', startUp: true, proc: { write: () => {} } }, no = () => {};
+  const keys = partOf('main.js', 'function managerKeys(', { R: () => r, notices: { answered: () => seen.push(1) }, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: no });
+  for (const k of ['x', '\x1b[A', '2']) keys({ id: 't' }, k);
+  assert.strictEqual(seen.length, 1);
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../src/main.js'), 'utf8');
+  assert.match(src, /if \(evn === 'PostToolUse' \|\| evn === 'PostToolUseFailure'\) notices\.answered\(r, ev\)/);
+});
 test('the next question makes one again', () => {
   const a = bench(); a.ask('rm x'); a.set('working'); a.ask('rm y'); assert.strictEqual(a.said.length, 2, 'another command, at once');
   const b = bench(); b.ask('rm x'); notices.look(b.r, question('Run rm x?')); b.set('working');

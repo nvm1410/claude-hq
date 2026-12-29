@@ -13,9 +13,14 @@ const askKey = (ev) => (ev && ev.tool_name ? crypto.createHash('sha1').update(JS
 
 // The session needs an approval: is a notification due? r.asked = the question the manager was notified about.
 function due(r, key = '') {
-  if (r.asked && (!key || key === r.asked.key)) return false;
+  if (r.asked && (!key || (key === r.asked.key && !r.asked.answered))) return false;
   r.asked = { key, text: '', gone: 0 };
   return true;
+}
+// That question has its answer: the manager pressed a key that answers, or its step ran (ev, its result). The same one asked
+// again right after it is a new one; look() below needs up to 4 s to see that the first is gone.
+function answered(r, ev = null) {
+  if (r.asked && (!ev || (r.asked.key && askKey(ev) === r.asked.key))) r.asked.answered = true;
 }
 // A question found on the screen, which no hook told about (Claude Code's first run): due too, unless the manager is
 // at work in that tab, going from one step of a question to the next.
@@ -35,4 +40,4 @@ function look(r, snap) {
   else if (++a.gone >= 2) r.asked = null;
 }
 
-module.exports = { forManager, askKey, due, seen, look };
+module.exports = { forManager, askKey, due, answered, seen, look };

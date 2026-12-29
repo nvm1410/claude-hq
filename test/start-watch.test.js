@@ -190,7 +190,7 @@ test('main: the Team Lead is not started when the file of its conversation is go
 });
 test('main: a key in a start that hangs does not make it look at work', () => {
   const r = { proc: { write: () => {} }, live: 'needs_approval' }, set = []; let yes = false;
-  const key = partOf('main.js', 'function managerKeys(', { R: () => r, startPty: () => {}, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: (_t, l) => set.push(l), startWatch: { answered: () => yes } });
+  const key = partOf('main.js', 'function managerKeys(', { R: () => r, startPty: () => {}, notices: { answered: () => {} }, notTyping: () => false, typing: { hold: () => false }, remotes: { hold: () => false }, setLive: (_t, l) => set.push(l), startWatch: { answered: () => yes } });
   key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [[], undefined]);
   yes = true; key({ id: 't' }, 'a'); assert.deepStrictEqual(set, []); key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting'], undefined]);
   r.startUp = true; key({ id: 't' }, '\r'); assert.deepStrictEqual([set, r.ready], [['starting', 'working'], true]);

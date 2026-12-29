@@ -1863,6 +1863,7 @@ function onHook(tab, ev) {
   const evn = ev.hook_event_name;
   // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
   if (evn === 'PostToolUse' || evn === 'UserPromptSubmit' || evn === 'Stop') r.approvalAnswered = false;
+  if (evn === 'PostToolUse' || evn === 'PostToolUseFailure') notices.answered(r, ev);
   if (evn === 'UserPromptSubmit') r.leftToManager = false; // the manager sent what was in their input box
   if (evn === 'Stop' || (evn === 'Notification' && ev.notification_type === 'idle_prompt')) r.quietIdle = false; // really idle
   // /clear (SessionStart source "clear", new session id): the tab now holds a fresh conversation, so its card must
@@ -2009,6 +2010,7 @@ function managerKeys(t, data) {
   // A dialog can stay open after that key (the next step of a question, a multi-select, a "tell Claude" field) and
   // send no hook: keep the tab out of the quiet rule until Claude really moves on (src/typing.js, quietIdle).
   if (r.live !== 'needs_approval' || !/^(\r|\x1b|[1-9yn])$/i.test(data)) return;
+  notices.answered(r);
   // not up yet: "starting" again after an answer, and a start that hangs keeps waiting for the manager (src/start-watch.js)
   if (!r.startUp) { if (startWatch.answered(r)) setLive(t, 'starting'); } else { r.ready = true; r.approvalAnswered = true; setLive(t, 'working'); }
 }
