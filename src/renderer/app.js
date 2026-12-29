@@ -1101,9 +1101,12 @@ function readyLines(card, c, isOpen) {
 const limitTime = (at) => { const d = new Date(Math.ceil(at / 60_000) * 60_000), tm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? tm : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + tm; };
 const limitLine = (t) => (t.limit.auto ? `Waits for the plan limit, goes on at ${limitTime(t.limit.until)}` : `Stopped by the plan limit until ${limitTime(t.limit.until)}`);
 function limitText(tabs) {
-  const part = (l, say) => (l.length ? say(l.length, limitTime(Math.max(...l.map((t) => t.limit.until)))) : '');
-  return [part(tabs.filter((t) => t.limit.auto), (n, at) => (n === 1 ? `1 session waits. It goes on by itself at ${at}.` : `${n} sessions wait. They go on by themselves at ${at}.`)),
-    part(tabs.filter((t) => !t.limit.auto), (n, at) => `${n === 1 ? '1 session is' : n + ' sessions are'} stopped until ${at}. The Team Lead is told then.`)].filter(Boolean).join(' ');
+  // one: "at 13:01"; of several with different times: "between 13:01 and 15:01"
+  const part = (l, say) => { if (!l.length) return ''; const u = l.map((t) => t.limit.until), a = limitTime(Math.min(...u)), b = limitTime(Math.max(...u)); return say(l.length, a === b ? 'at ' + b : `between ${a} and ${b}`, a === b ? 'until ' + b : `until between ${a} and ${b}`); };
+  const off = tabs.filter((t) => !t.limit.auto), own = (t) => t.role === 'assistant'; // your own chat: nobody else looks after it
+  return [part(tabs.filter((t) => t.limit.auto), (n, at) => (n === 1 ? `1 session waits. It goes on by itself ${at}.` : `${n} sessions wait. They go on by themselves ${at}.`)),
+    part(off.filter((t) => !own(t)), (n, at, until) => `${n === 1 ? '1 session is' : n + ' sessions are'} stopped ${until}. The Team Lead is told then.`),
+    part(off.filter(own), (n, at, until) => `The Assistant is stopped ${until}. Write to it then, it does not go on by itself.`)].filter(Boolean).join(' ');
 }
 document.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('.fb') && boardDirty) setTimeout(() => { if (!document.activeElement || !document.activeElement.closest('.fb')) renderBoard(); }, 0); });
 function renderBoard() {

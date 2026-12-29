@@ -197,7 +197,7 @@ function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300);
 // ---------------------------------------------------------------- runtime (not persisted)
 const rt = new Map(); // tabId -> { proc, buf, live, queue[], ready, startedAt }
 function R(tabId) {
-  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId), limited: () => { const t = tabById(tabId); return !!t && planLimit.holds(t); } });
+  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId), limited: () => { const t = tabById(tabId); return !!t && planLimit.waits(t); }, limitHolds: () => { const t = tabById(tabId); return !!t && planLimit.holds(t); } });
   return rt.get(tabId);
 }
 const BUF_MAX = 400_000;
@@ -870,7 +870,7 @@ const delivery = createDelivery({
 function waitReason(tab, forLead = false) {
   const r = R(tab.id);
   if (r.startWait) return r.startWait.why + '; the session starts right after';
-  if (planLimit.holds(tab)) return `the plan's usage limit is reached until ${planLimit.clock(tab.limit.until)}`;
+  if (planLimit.holds(tab)) return `the plan's usage limit stopped it until ${planLimit.clock(tab.limit.until)}`;
   if (r.startFailed) return 'the session did not come up: ' + r.startFailed;
   if (r.proc && !r.ready && prompting.has(tab.id)) return forLead ? 'it asks something at its start that only the manager can answer' : 'it waits for your answer';
   return !r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? (forLead ? 'it is at a prompt only the manager can answer' : 'it waits for your answer') : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '');
@@ -952,10 +952,10 @@ async function lookAtLimits() {
     const x = planLimit.look(t, live && r.screen ? r.screen.snap() : null);
     if (x.changed) changed();
     if (x.rest && r.live === 'working') setLive(t, 'waiting'); // no Stop hook came
-    if (x.over) over.push(t);
+    if (x.over || planLimit.lifted(t, devUsage || usageState)) over.push(t);
   }
   if (!over.length) return;
-  const note = planLimit.note(over.filter((t) => t.role !== 'assistant'));
+  const note = planLimit.note(over.filter((t) => t.role !== 'assistant'), (t) => (rt.has(t.id) ? pending(R(t.id)).length : 0));
   log('plan limit: over, not gone on:', over.map((t) => t.name).join(', '));
   for (const t of over) { delete t.limit; if (rt.has(t.id)) R(t.id).restAt = Date.now(); } // the idle note (10 minutes) counts from here
   changed();
@@ -1350,15 +1350,15 @@ function cardTold(tab) { const c = state.board[tab.id]; tab.lastReported = tab.a
 const github = createGithub({ log, onChange: () => push(), ...(DEV ? { run: devRun(process.env.HQ_DEV_GH || '') } : {}) });
 const readyCards = () => [...state.tabs.map((t) => state.board[t.id]), ...(state.closedWorkers || []).filter((c) => !c.cleared).map((c) => c.card)].filter(ready.isReady);
 async function lookAtReady() {
-  const urls = readyCards().flatMap(ready.prsOf).map((p) => p.url);
-  if (!urls.length) return;
-  await github.refresh(urls);
+  const since = new Map(readyCards().flatMap((c) => ready.prsOf(c).map((p) => [p.url, c.ready.at])));
+  if (!since.size) return;
+  await github.refresh([...since.keys()], (u) => since.get(u)); // an answer from before the card was ready says nothing about it
   let news = false;
+  for (const c of readyCards()) if (ready.sawOpen(c, github)) news = true;
   for (const t of state.tabs) {
     const c = state.board[t.id], o = ready.outcome(c, github.pr); if (!o) continue;
     state.board[t.id] = ready.settled(c, o); cardTold(t); news = true;
-    log('ready:', t.name, '-', o.text);
-    if (o.merged) tickNotes(t, Date.now());
+    log('ready:', t.name, '-', o.text); // the manager's note is not ticked: only the session knows whether the rest of it is done
   }
   for (const x of [...(state.closedWorkers || [])]) {
     const o = x.cleared ? null : ready.outcome(x.card, github.pr); if (!o) continue;
@@ -1656,10 +1656,10 @@ function toolsFor(tab) {
   return Object.entries(all).map(([name, d]) => ({ name, ...d }));
 }
 
-// for list_sessions and read_session: the card may be older than a message on its way
+// for list_sessions and read_session: the card may be older than a message on its way, or than the plan's limit
 function waitingLine(t) {
   const n = rt.has(t.id) ? pending(R(t.id)).length : 0;
-  return n ? `\n  ${n} message${n > 1 ? 's' : ''} for it still on the way: ${waitReason(t, true) || 'going in now'}` : '';
+  return (t.limit ? `\n  ${planLimit.line(t)}` : '') + (n ? `\n  ${n} message${n > 1 ? 's' : ''} for it still on the way: ${waitReason(t, true) || 'going in now'}` : '');
 }
 function liveLabel(l) {
   return { paused: 'paused (not running)', starting: 'starting', working: 'working', waiting: 'idle, waiting for input', needs_approval: 'waiting for the manager to approve an action', exited: 'stopped' }[l] || l;
@@ -1966,7 +1966,7 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!t) throw noSession(a.session);
       if (t.id === tab.id) throw new Error('That is you.');
       const tr = R(t.id);
-      const queued = !canType(tr) || tr.flushing || tr.queue.length > 0, up = !!tr.proc && tr.ready;
+      const queued = !canType(tr) || tr.flushing || tr.queue.length > 0, up = !!tr.proc && tr.ready, before = pending(tr).length;
       const was = liveLabel(tr.live);
       const idle = a.when_idle === true;
       sendText(t, String(a.message), { lead: true, idle });
@@ -1974,10 +1974,12 @@ async function callTool(tab, name, a = {}, call = null) {
         const why = !tr.proc && tr.live === 'exited' ? (tr.startFailed ? tr.startFailed : `its folder was not found: ${t.cwd}`) : '';
         if (why) return `NOT DELIVERED: ${t.name} could not be started (${why}). Claude HQ keeps the message for when it starts.`;
         const kept = "Claude HQ keeps your message and gives it to the session once it is up. Don't send it again.";
+        if (planLimit.holds(t)) return planLimit.answer(t, before);
         if (tr.proc && (tr.startTold || tr.startMayAsk)) return `Not delivered yet: ${t.name} was started and has not reported since. ${kept} Claude HQ does not start it again by itself. ${START_WAY_OUT}`;
         if (tr.proc && prompting.has(t.id)) return `Not delivered yet: ${t.name} asks something at its start that only the manager can answer. ${kept}`;
         return `Not delivered yet: ${t.name} was ${was}. ${tr.startWait ? `${tr.startWait.why}; it starts right after.` : 'It is being started now.'} Your message goes in once it is up. If it does not come up, Claude HQ starts it once more and then tells you with a note. Don't send it again.`;
       }
+      if (t.limit) return planLimit.answer(t, before);
       const way = steps.way(tr);
       if (queued && way) return `On its way to ${t.name} (now ${was}): ${way} No need to send it again.`;
       if (queued && idle) return `Waiting for ${t.name} (now ${was}) to be idle: Claude HQ then types it in, marked as from you. What you send after it waits behind it. No need to send it again.`;

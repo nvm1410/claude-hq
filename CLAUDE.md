@@ -232,8 +232,13 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - It is stored as `needs_input` with a fixed text plus `card.ready` (src/ready.js), so a version before 0.24.0 shows it. Ask `ready.isReady(card)`,
   never `card.ready` alone, in main; the page and the phone get the card through `ready.view`.
 - `src/github.js` runs `gh` with reading commands only (a test checks it), no shell, addresses only through `parsePr`.
-- The plan limit: HQ types nothing into a session in `tab.limit` before the reset. After a Claude Code update check with a made-up account and a
-  stand-in server (`ANTHROPIC_BASE_URL`) that a limit still sends `StopFailure` (`rate_limit`), writes `quotaLimits.resetsAt` and says "continue automatically".
+- A card settles by itself only through a pull request that ended after the card asked (`card.ready.open`, `LATER_MS`), and that never ticks the manager's note:
+  the merge may be only a part of what the yes starts.
+- The plan limit: a session that says "continue automatically" (`tab.limit.auto`) gets HQ's messages during the wait, one that does not say so gets them after the
+  reset. This rests on what Claude Code 2.1.358 does (src/plan-limit.js, top). After a Claude Code update check with a made-up account and a stand-in server
+  (`ANTHROPIC_BASE_URL`) that a limit still sends `StopFailure` (`rate_limit`), writes `quotaLimits.resetsAt` and says "continue automatically", and that a
+  message typed in the wait is refused, leaves the wait on, and is in the request that comes right after the reset.
+- Data files with `items` are read with `loadItems` (src/fsutil.js): one bad entry must never stop HQ.
 
 ## The project pages
 

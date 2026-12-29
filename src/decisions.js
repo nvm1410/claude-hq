@@ -5,7 +5,7 @@
 //     (board_update manager_answer): its words, shown as its words, never as the manager's.
 // Stored in <data folder>/decisions.json; a version before 0.24.0 never reads it. Nothing here approves anything.
 const path = require('path');
-const { atomicWrite, loadJson } = require('./fsutil');
+const { atomicWrite, loadItems, texts } = require('./fsutil');
 const { cleanLine } = require('./safe-text');
 
 const CAP = 500, LATE_MS = 24 * 3600_000; // an answer written this long after the question left still belongs to it
@@ -20,10 +20,12 @@ function reworded(a, b) {
 function createDecisions(dataDir, { log = () => {}, now = Date.now } = {}) {
   const FILE = path.join(dataDir, 'decisions.json');
   let data = { version: 1, next: 1, items: [] };
-  const got = loadJson(FILE, { log, isValid: (o) => !!o && Array.isArray(o.items) });
-  const locked = got.status === 'unreadable' || (got.status === 'damaged' && !got.bad);
-  if (got.status === 'ok') data = { ...data, ...got.data };
+  const got = loadItems(FILE, { log, fix: (x) => (['question', 'ticked', 'removed'].includes(x.kind) && typeof x.id === 'string' && typeof x.text === 'string' && Number.isFinite(x.at) ? { ...x, answer: typeof x.answer === 'string' ? x.answer : undefined, folders: texts(x.folders) } : null) });
+  const { locked } = got;
+  if (got.data) data = { ...data, ...got.data };
+  data.next = Math.max(Number(data.next) || 1, ...data.items.map((x) => (Number(x.id.slice(1)) || 0) + 1));
   const save = () => { if (!locked) atomicWrite(FILE, JSON.stringify(data, null, 1)); };
+  if (got.dropped) save();
   // where: { who: { id, name } or null, folders: [main folders of the session], project: the name a to-do carries }
   function add(kind, text, ref, where) {
     const x = { id: 'D' + data.next++, kind, text: line(text), ref, at: now(), who: null, folders: [], project: '', ...where };

@@ -138,8 +138,9 @@ Notifications never take the focus either; only your click on one brings the win
   Each must say what your yes starts (the line *With your yes: …*) and can add links (a pull request, a test page). **It is a request,
   not an approval**: there is no button for a yes, and nothing in HQ merges, deploys or presses anything because of a card in this group.
   You give the yes in words, to the Team Lead or in the session. It is never guessed from the words on a card, and it causes no Windows notification.
-  - It leaves the group when its pull requests are merged (then it is *Done*) or closed, when the session posts another
-    status, or with **clear**. While the session works on it again, it stands under *Working*. Closing the session keeps the card.
+  - It leaves the group when its pull requests are merged (then it is *Done*) or closed after it asked, when the session posts another
+    status, or with **clear**. One that was merged before stays: a yes can also be for the install after the merge. A merge never ticks
+    the task in your note; only the session's own *Done* does. While the session works on it again, it stands under *Working*. Closing the session keeps the card.
   - HQ asks GitHub about these pull requests with the `gh` program and its login on this PC: only reads, every 5 minutes at most, and
     only while such a card is there. *checks passed* and the like come from there. Without `gh`, offline or refused, HQ shows nothing about
     it and `hq.log` says so once (`github: not read: …`); the card then stays until you clear it.
@@ -167,9 +168,16 @@ Notifications never take the focus either; only your click on one brings the win
     `src/project-view.js` (what a page shows), `src/decisions.js`, `src/project-files.js`, `src/github.js`, `src/renderer/projects.js`. Check: `npm run test:projects`.
 - **Plan limit reached** (since 0.24.0): when your Claude plan's usage limit stops sessions, one notice on the Board says how many wait and until
   when. Claude Code goes on by itself up to about two minutes after the reset, and the notice says so only while the session's own screen
-  does. HQ gets around nothing: it types nothing of its own into such a session before the reset (messages wait), and it
-  never answers what Claude Code asks at a limit more than a day away. The wait ends when Claude ends, for example with a restart of HQ. So
-  after the reset the Team Lead gets one note that names every session that has not gone on. Code: `src/plan-limit.js`; `hq.log`: the
+  does. HQ gets around nothing, and it never answers what Claude Code asks at a limit more than a day away.
+  - *Messages in the wait:* into a session that goes on by itself HQ types them at once. Claude Code refuses them for now, but the session has
+    read them before its next step, so a "stop" comes in time. For a session that does not go on by itself (after Esc, or *Stop and wait*)
+    HQ keeps them until the reset: it takes no step before that, unless you let it go on by hand. The Team Lead's `send_to_session` answer says
+    which of the two it is, and until when.
+  - *A limit that ends early*, for example because you bought more usage: once all figures of the plan meter are below 100 % again, HQ gives the kept
+    messages to the session and tells the Team Lead. It tries that once for each reset time. When the figures stay at 100 %, type anything into the session.
+  - The wait ends when Claude ends, for example with a restart of HQ. So after the reset the Team Lead gets one note that names every session that
+    has not gone on. The Assistant is your own chat: the notice says that you write to it then.
+  Code: `src/plan-limit.js`; `hq.log`: the
   `plan limit:` lines; dev command `{"type":"limit","tab":…,"until":<ms>,"auto":false}` draws one.
 - **Model, effort and advisor per worker** (since 0.11.0): the Team Lead picks them for each worker it starts
   (`spawn_session` with `model`, `effort`, `advisor`), e.g. Sonnet at medium effort for routine tasks and Opus at high

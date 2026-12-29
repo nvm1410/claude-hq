@@ -6,7 +6,7 @@
 // Stored in <data folder>/projects.json; a version before 0.24.0 never reads it.
 const fs = require('fs');
 const path = require('path');
-const { atomicWrite, loadJson } = require('./fsutil');
+const { atomicWrite, loadItems, texts } = require('./fsutil');
 const { cleanLine } = require('./safe-text');
 
 const NAME_MAX = 60, SEEN_CAP = 1000, SAVE_MS = 2000;
@@ -18,14 +18,16 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
   const FILE = path.join(dataDir, 'projects.json');
   // items: { id, name, named: by whom, aka: [names it had], folders: [path], lastAt }. seen: { "<folder, lower case>": its main folder }
   let data = { version: 1, next: 1, items: [], seen: {} };
-  const got = loadJson(FILE, { log, isValid: (o) => !!o && Array.isArray(o.items) });
-  const locked = got.status === 'unreadable' || (got.status === 'damaged' && !got.bad);
-  if (got.status === 'ok') data = { ...data, ...got.data, seen: got.data.seen || {} };
+  const got = loadItems(FILE, { log, fix: (x) => (typeof x.id === 'string' && typeof x.name === 'string' && x.name && texts(x.folders).length ? { ...x, aka: texts(x.aka), folders: texts(x.folders), lastAt: Number(x.lastAt) || 0 } : null) });
+  const { locked } = got;
+  if (got.data) data = { ...data, ...got.data, seen: Object.fromEntries(Object.entries(got.data.seen || {}).filter(([, v]) => typeof v === 'string' && v)) };
+  data.next = Math.max(Number(data.next) || 1, ...data.items.map((x) => (Number(x.id.slice(1)) || 0) + 1));
   let timer = null;
   function save() {
     clearTimeout(timer); timer = null;
     if (!locked) atomicWrite(FILE, JSON.stringify(data, null, 1));
   }
+  if (got.dropped) save();
   const later = () => { if (!timer) { timer = setTimeout(save, SAVE_MS); if (timer.unref) timer.unref(); } };
 
   // the main folder of a path, or null when it is no project of its own: a code root itself, or a place outside

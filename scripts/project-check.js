@@ -84,7 +84,7 @@ async function main() {
     for (const x of ['Pull requests', 'Decisions', 'Files']) await click('#proj .fh', x); v = look();
     ok('pull requests with their checks, a draft, a merged one, and when they were read', ['Pull requests 2', '14 New opening hours for January checks passed', 'draft · checks passed', '12 Christmas banner merged', 'Read from GitHub just now.'].every((x) => v.text.includes(x)), v.text);
     ok('documents that are there and the README, not one that is gone', v.text.includes('Opening hours - plan.md') && v.text.includes('README.md') && !v.text.includes('Gone.pdf'), v.text);
-    ok('the tick is there as the manager\'s own', v.text.includes('You ticked: "Pay the domain renewal." you, today'), v.text);
+    ok('the tick is there as the manager\'s own', v.text.includes('You ticked: "Pay the domain renewal." your own click, today'), v.text);
     const said = (o) => cmd({ type: 'tool', name: 'board_update', tab: 'b0000001', args: { status: 'working', headline: 'Putting the photo in', ...o } });
     ok('a question off the card: the session is asked for the answer', /manager_answer/.test(said({}))); await sleep(300);
     ok('without one the page says so', look().text.includes('Which photo: the oven or the counter? The answer was not written down.'), look().text);

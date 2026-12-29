@@ -92,7 +92,8 @@
     // a session's words are shown as a session's words; "You" only for the manager's own clicks
     if (p.decisions.length) {
       const say = (d) => (d.kind === 'question' ? `${d.text} ${d.answer ? 'The session wrote: ' + d.answer : 'The answer was not written down.'}` : `You ${d.kind === 'ticked' ? 'ticked' : 'removed'}: "${d.text}"`);
-      out.push(foldRow('Decisions', p.decisions.length, first(say(p.decisions[0]), day(p.decisions[0].at)), p.decisions.map((d) => [say(d), (d.kind === 'question' ? '' : 'you, ') + day(d.at), d.kind === 'question' && !d.answer, null, d.who])));
+      const when = (d) => (d.kind === 'question' ? 'a session asked, ' : 'your own click, ') + day(d.at); // a question's text can say anything
+      out.push(foldRow('Decisions', p.decisions.length, first(say(p.decisions[0]), when(p.decisions[0])), p.decisions.map((d) => [say(d), when(d), d.kind === 'question' && !d.answer, null, d.who])));
     }
     if (p.files.length) out.push(foldRow('Files', p.files.length, first(p.files[0].name, day(p.files[0].at)), p.files.map((f) => [f.name, day(f.at), false, () => hq.openPath(f.path), f.path])));
     if (p.idle.length) out.push(foldRow('Open, at rest', p.idle.length, first(p.idle[0].name, p.idle[0].at ? day(p.idle[0].at) : ''), p.idle.map((x) => [x.name + (x.text ? ': ' + x.text : ''), x.at ? day(x.at) : '', false, () => toTab(x.tab), 'Open its tab'])));

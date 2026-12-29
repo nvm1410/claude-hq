@@ -22,6 +22,28 @@ test('the repository comes from the folder\'s own git settings, GitHub only', ()
   assert.strictEqual(G.repoOf(c('https://github.com/acme/x', 'fork')), null); assert.strictEqual(G.repoOf(''), null); assert.strictEqual(G.repoOf('[remote "origin"]\n[remote "b"]\n url = https://github.com/acme/x'), null);
 });
 
+test('one bad entry in a data file: left out, the rest stays, the file is kept aside once', (t) => {
+  const d = dirOf(t), logs = [], log = (...a) => logs.push(a.join(' ')), put = (f, items, o = {}) => fs.writeFileSync(path.join(d, f), JSON.stringify({ version: 1, items, ...o })), aside = (f) => fs.readdirSync(d).filter((x) => x.startsWith(f + '.bad-')).length;
+  const junk = [null, {}, [], 'x', 7], { createProjects } = require('../src/projects'), deps = { roots: () => [d], mainFolder: async () => null, log };
+  put('projects.json', [...junk, { id: 'P4', name: 'Shop', folders: [path.join(d, 'shop')], aka: null }, { id: 'P5', name: 'No folder', folders: [null] }], { seen: { a: 5, b: 'c' }, next: null });
+  const P = () => createProjects(d, deps), p = P();
+  assert.deepStrictEqual(p.snapshot().map((x) => [x.id, x.aka, x.lastAt]), [['P4', [], 0]]); assert.deepStrictEqual(p.seen(), { b: 'c' }); assert.strictEqual(p.find('shop').id, 'P4'); assert.match(p.listText(), /Shop/); assert.deepStrictEqual(p.foldersOf({ cwd: d }), []);
+  P(); P(); assert.strictEqual(aside('projects.json'), 1, 'not again at every start'); assert.strictEqual(p.used(path.join(d, 'new')).id, 'P5', 'no number is given twice'); p.save();
+  put('decisions.json', [...junk, { id: 'D3', kind: 'question', text: 'Which photo?', at: 5, ref: 'a' }, { id: 'D2', kind: 'what', text: 'x', at: 1 }, { id: 'D1', kind: 'ticked', text: 'x' }]);
+  const q = createDecisions(d, { log, now: () => 9 }); assert.strictEqual(JSON.parse(fs.readFileSync(path.join(d, 'decisions.json'), 'utf8')).items.length, 1, 'saved without them at once'); assert.deepStrictEqual(q.list().map((x) => [x.id, x.folders]), [['D3', []]]); assert.strictEqual(q.answer('a', 'The oven.').id, 'D3'); assert.strictEqual(q.left('Next?', 'a', {}).id, 'D4'); assert.strictEqual(aside('decisions.json'), 1);
+  put('project-files.json', [...junk, { path: path.join(d, 'a.md'), folder: d, at: 1 }, { path: 'x' }, { folder: d }]);
+  const f = createFiles(d, { log, roots: () => [d], folderOf: async () => null, temp: path.join(d, 'tmp') }); assert.deepStrictEqual(f.list([d]), []); createFiles(d, { log, roots: () => [d], folderOf: async () => null }); f.save(); assert.strictEqual(aside('project-files.json'), 1);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(d, 'project-files.json'), 'utf8')).items.length, 1); assert.ok(logs.some((l) => /decisions\.json is damaged \(7 bad entries left out\), kept aside/.test(l)));
+  assert.ok(V.build({ projects: p.snapshot(), folders: () => [], main: () => null, tabs: [], card: () => null, prompts: [], todos: [], closed: [], running: [], lessons: [], keys: [], decisions: q.list() }).length);
+});
+
+test('a real click of the manager and a question that reads like one are told apart, on the PC and on the phone', () => {
+  const src = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  for (const [f, at] of [['src/renderer/projects.js', 'const when = '], ['phone-view/app.js', "['Decisions', "]]) {
+    const s = src(f), part = s.slice(s.indexOf(at), s.indexOf(at) + 200); assert.match(part, /d\.kind === 'question' \? 'a session asked, ' : 'your own click, '/, f);
+  }
+});
+
 const pr = (n, state, o = {}) => ({ number: n, url: `https://github.com/acme/site/pull/${n}`, title: 'T' + n, state, isDraft: false, statusCheckRollup: [], updatedAt: new Date(NOW).toISOString(), ...o });
 test('the pull requests of a repository: read only, every 5 minutes at most, and it says when it cannot', async () => {
   const asked = [], logs = []; let t = NOW, fail = false, pushes = 0;

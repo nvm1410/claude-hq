@@ -62,6 +62,12 @@ test('a damaged file is set aside, an unreadable place loses nothing', async (t)
   assert.ok(fs.readdirSync(d.data).some((f) => f.startsWith('projects.json.bad-'))); assert.strictEqual(d.make().snapshot().length, 1);
 });
 
+test('a blocked worker waits for you on its page too, also when it wrote no sentence for you', () => {
+  const b = (card) => V.build({ projects: [{ id: 'P1', name: 'Shop', folders: ['C:\\shop'], aka: [], lastAt: 1 }], folders: () => ['C:\\shop'], main: () => null, tabs: [{ id: 'a', name: 'Prices', role: 'worker', live: 'waiting', keys: 0, cwd: 'C:\\shop' }], card: () => card, prompts: [], todos: [], closed: [], running: [], lessons: [], keys: [] }, Date.now())[0];
+  const g = b({ status: 'blocked', headline: 'The price list is missing', updatedAt: 5 }); assert.deepStrictEqual(g.waits.map((w) => [w.k, w.text, w.tab]), [['question', 'Blocked: The price list is missing', 'a']]); assert.strictEqual(g.asks, 1); assert.deepStrictEqual(g.idle, []);
+  assert.strictEqual(b({ status: 'blocked', needs: 'Which list?' }).waits[0].text, 'Which list?'); assert.strictEqual(b({ status: 'idle' }).waits.length, 0);
+});
+
 // ---- what a page shows
 const NOW = Date.UTC(2026, 11, 29, 12), M = 60_000, D = 86400_000;
 const PROJ = [{ id: 'P1', name: 'Bakery website', aka: ['bakery-site'], folders: ['D:\\Code\\bakery-site', 'D:\\Code\\bakery-orders'], lastAt: NOW - 4 * M }, { id: 'P2', name: 'garden-shop', aka: [], folders: ['D:\\Code\\garden-shop'], lastAt: NOW - 3 * D }, { id: 'P3', name: 'old-one', aka: [], folders: ['D:\\Code\\old-one'], lastAt: NOW - 20 * D }];

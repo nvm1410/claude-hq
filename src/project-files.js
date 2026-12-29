@@ -6,7 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { atomicWrite, loadJson } = require('./fsutil');
+const { atomicWrite, loadItems } = require('./fsutil');
 
 const EXT = 'md|markdown|pdf|csv|png|jpe?g|webp|gif';
 const DOC = new RegExp(`\\.(?:${EXT})$`, 'i');
@@ -31,10 +31,11 @@ function named(ev, cwd) {
 function createFiles(dataDir, { roots, folderOf, log = () => {}, now = Date.now, stat = fs.promises.stat, temp = os.tmpdir() }) {
   const FILE = path.join(dataDir, 'project-files.json');
   let data = { version: 1, items: [] }, timer = null; // { path, folder: its project's main folder, rel: its place in a worktree or '', at }
-  const got = loadJson(FILE, { log, isValid: (o) => !!o && Array.isArray(o.items) });
-  const locked = got.status === 'unreadable' || (got.status === 'damaged' && !got.bad);
-  if (got.status === 'ok') data = { ...data, ...got.data };
+  const got = loadItems(FILE, { log, fix: (x) => (typeof x.path === 'string' && x.path && typeof x.folder === 'string' && x.folder ? { ...x, rel: typeof x.rel === 'string' ? x.rel : '' } : null) });
+  const { locked } = got;
+  if (got.data) data = { ...data, ...got.data };
   const save = () => { clearTimeout(timer); timer = null; if (!locked) atomicWrite(FILE, JSON.stringify(data, null, 1)); };
+  if (got.dropped) save();
   const later = () => { if (!timer) { timer = setTimeout(save, 2000); if (timer.unref) timer.unref(); } };
   const shown = new Map(); // main folder, lower case -> [{ path, name, at }]
 

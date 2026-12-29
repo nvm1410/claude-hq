@@ -48,18 +48,19 @@ function createGithub({ run = gh, log = () => {}, now = Date.now, onChange = () 
   let line = Promise.resolve(), why = '';
   const failed = (e) => { const m = String(e.message || e).slice(0, 80); if (m !== why) { why = m; log('github: not read:', m); } };
   const inLine = (f) => { const p = line.then(f); line = p.catch(() => {}); return p; };
-  // look again at these, those that are due; resolves when the answers are in
-  function refresh(urls) {
-    const due = [...new Set(urls.map(parsePr).filter(Boolean).map((p) => p.url))].filter((u) => { const x = prs.get(u); return !(x && now() - x.triedAt < FRESH_MS); });
+  // look again at these, those that are due; resolves when the answers are in. since(url): an answer from before that is old
+  function refresh(urls, since = () => 0) {
+    const due = [...new Set(urls.map(parsePr).filter(Boolean).map((p) => p.url))].filter((u) => { const x = prs.get(u); return !(x && now() - x.triedAt < FRESH_MS && x.triedAt >= since(u)); });
     return Promise.all(due.map((url) => {
       const x = prs.get(url) || { pr: null, triedAt: 0 };
       x.triedAt = now(); prs.set(url, x);
       return inLine(async () => {
+        const asked = now();
         try {
           const pr = toPr(JSON.parse(await run(['pr', 'view', url, '--json', FIELDS])));
           if (!pr || pr.url.toLowerCase() !== url.toLowerCase()) throw new Error('an answer about something else');
           if (why) { why = ''; log('github: read again'); }
-          const news = JSON.stringify(pr) !== JSON.stringify(x.pr); x.pr = pr;
+          const news = JSON.stringify(pr) !== JSON.stringify(x.pr); x.pr = pr; x.readAt = asked;
           if (news) onChange();
         } catch (e) { failed(e); }
       });
@@ -87,7 +88,8 @@ function createGithub({ run = gh, log = () => {}, now = Date.now, onChange = () 
     return { list: read.flatMap((x) => x.list), at: read.length ? Math.min(...read.map((x) => x.at)) : 0, why: (l.find((x) => x.why) || {}).why || '' };
   }
   const pr = (url) => { const p = parsePr(url), x = p && prs.get(p.url); return x ? x.pr : null; };
-  return { refresh, pr, refreshRepos, ofRepos };
+  const readAt = (url) => { const p = parsePr(url), x = p && prs.get(p.url); return (x && x.readAt) || 0; }; // when that was asked
+  return { refresh, pr, readAt, refreshRepos, ofRepos };
 }
 
 // a dev instance asks GitHub nothing, unless HQ_DEV_GH says "real"; else it names a file: { "<pull request url>" or "<owner/name> open|closed": gh's answer }

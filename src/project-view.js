@@ -48,12 +48,12 @@ function build(s, now = Date.now()) {
       if (at > g.lastAt) g.lastAt = at;
       if (pr) g.waits.push({ k: 'prompt', text: 'Waits for your answer in its terminal', who: t.name, tab: t.id, at: pr.since });
       if (c.ready) g.waits.push({ k: 'ready', text: c.headline || name, yes: c.ready.yes, links: c.ready.links, facts: c.ready.facts || '', who: t.name, tab: t.id, at });
-      else if (c.needs) g.waits.push({ k: 'question', text: c.needs, who: t.name, tab: t.id, at });
+      else if (c.needs || c.status === 'blocked') g.waits.push({ k: 'question', text: c.needs || 'Blocked' + (c.headline ? ': ' + c.headline : ''), who: t.name, tab: t.id, at });
       if (!p) return; // without a project only what waits for the manager is worth a line
       const row = { name, tab: t.id, text: c.headline || '', also, progress: typeof c.progress === 'number' ? c.progress : null, at };
       if (busy || t.limit) g.work.push({ ...row, ...(t.limit ? { limit: { until: t.limit.until, auto: !!t.limit.auto } } : {}) });
       else if (c.status === 'done') g.finished.push({ name, tab: t.id, text: c.headline || '', at });
-      else if (!pr && !c.ready && !c.needs) g.idle.push(row);
+      else if (!pr && !c.ready && !c.needs && c.status !== 'blocked') g.idle.push(row);
     });
   }
   for (const x of s.closed) {
