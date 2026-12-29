@@ -20,14 +20,14 @@ function fakePty() {
       if (k === 'noop') return;
       x++;
       setTimeout(() => subs.forEach((f) => f('\x1b[1;1H')), 3);
-      setTimeout(() => subs.forEach((f) => f(`\x1b[1;${x + 1}H`)), 9);
+      setTimeout(() => subs.forEach((f) => f(`\x1b[1;${x + 1}H`)), 60); // well after the first: a read that does not wait for quiet always meets it
     },
   };
 }
 
 test('createDriver: one write, read after the whole redraw plus quiet; a write that draws nothing says so', async () => {
   // more quiet than the default 15 ms: on a busy PC the two chunks came further apart than that
-  const d = createDriver(fakePty(), { cols: 20, rows: 3, quietMs: 120, timeoutMs: 400 });
+  const d = createDriver(fakePty(), { cols: 20, rows: 3, quietMs: 200, timeoutMs: 400 });
   const a = await d.step('right');
   assert.strictEqual(a.drawn, true);
   assert.strictEqual(a.snap.cursorX, 1); // after the second chunk, not the first (column 0)

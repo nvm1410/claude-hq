@@ -256,3 +256,16 @@ test('where a stopped command breaks off, "https" stays: only what goes on into 
   assert.strictEqual(makeRedactor([{ name: 'P', value: 'https://rpc.example/https-secret-0123456' }]).redact('v https-s', [9]).text, 'v [KEY:P?]', 'a secret part of the address that begins like it');
   assert.strictEqual(makeRedactor([{ name: 'K', value: 'https-like-secret' }]).redact('v https', [7]).text, 'v [KEY:K?]', 'no address: hidden as before');
 });
+test('a result that only just went out stays in the file until its Claude is seen still running', async () => {
+  const file = path.join(tmp(), 'key-runs.json'), X = createKeyRuns({ file, arrivedMs: 60 }), o = { command: 'x', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' };
+  const { run } = X.begin(o); X.started(run, { cmd: 'x', pid: 0 }); X.end(run, 'out'); X.delivered(run); X.save();
+  const inIt = () => JSON.parse(fs.readFileSync(file, 'utf8')).runs.length;
+  assert.strictEqual(inIt(), 1, 'HQ killed now: the next start still knows of it'); await sleep(120); assert.strictEqual(inIt(), 0);
+});
+test('told about the newest run of a command: every earlier one is told with it', () => {
+  const X = createKeyRuns(), o = { command: 'x', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }, b = { ...o, tabId: 'b' };
+  const once = () => { const r = X.begin(o).run; X.end(r, 'out'); return r; };
+  const first = once(); X.delivered(first); const second = once(); first.delivered = false; // both unseen: the first one's Claude ended right after
+  const w = X.begin(b); assert.strictEqual(w.run, second); X.told(w.run, 'b');
+  assert.ok(!X.begin(b).why, 'one warning, not one for each');
+});

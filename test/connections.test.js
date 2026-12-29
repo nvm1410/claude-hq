@@ -25,10 +25,10 @@ test('a session\'s mcp.json tells Claude Code to wait longer for hq than the lon
 });
 
 // a real HTTP call of keys_run through HQ's own handler and tool code
-test('an answer counts as arrived only when it went out to a Claude that still runs, also for keys_run', async (t) => {
+for (const tool of ['keys_run', 'keys_result']) test(`an answer counts as arrived only when it went out to a Claude that still runs, also for ${tool}`, async (t) => {
   const tab = { id: 'aaaa0001', name: 'One', cwd: 'D:\\x' }, rec = { proc: {} }, runs = [];
   const run = async (_t, a, call) => { const x = { cmd: a.command }; runs.push(x); if (call) call.onSent((here) => { x.arrived = true; x.here = here; }); await sleep(a.ms); return 'ok ' + a.command; };
-  const stubs = { log: () => {}, R: () => rec, rt: new Map([[tab.id, rec]]), tabById: () => tab, authOk: () => true, SECRET: 's', push: () => {}, keys: { run }, isLead: () => false, prompts: {}, ...hqCall,
+  const stubs = { log: () => {}, R: () => rec, rt: new Map([[tab.id, rec]]), tabById: () => tab, authOk: () => true, SECRET: 's', push: () => {}, keys: tool === 'keys_run' ? { run } : { result: run }, isLead: () => false, prompts: {}, ...hqCall,
     readBody: (q) => new Promise((ok) => { let s = ''; q.on('data', (d) => { s += d; }); q.on('end', () => ok(s)); }) };
   stubs.callTool = partOf('main.js', 'async function callTool(', stubs);
   stubs.handleRpc = partOf('main.js', 'async function handleRpc(', stubs);
@@ -39,7 +39,7 @@ test('an answer counts as arrived only when it went out to a Claude that still r
   const send = (command, ms, giveUp) => new Promise((ok) => {
     const q = http.request({ port: srv.address().port, host: '127.0.0.1', path: '/mcp/' + tab.id, method: 'POST' }, (r) => { let s = ''; r.on('data', (d) => { s += d; }); r.on('end', () => ok(s)); });
     q.on('error', () => ok('cut off'));
-    q.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'keys_run', arguments: { command, ms } } }));
+    q.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: { command, ms } } }));
     if (giveUp) setTimeout(() => q.destroy(), giveUp);
   });
   assert.match(await send('seen', 1), /ok seen/); await sleep(50);
@@ -50,6 +50,15 @@ test('an answer counts as arrived only when it went out to a Claude that still r
   const end = send('ended', 150); await sleep(50); rec.proc = null; await end; await sleep(50);
   assert.strictEqual(runs[2].arrived, undefined, 'its Claude had ended before the answer');
   assert.strictEqual(runs[0].here(), false);
+});
+
+test('the page is told when a command with keys starts and when it ends, and for which tab', async () => {
+  const seen = [], on = [], stubs = { isLead: () => false, prompts: {}, log: () => {}, push: () => seen.push(on.length), keys: { run: async () => { on.push(1); await sleep(5); on.pop(); throw new Error('x'); } } };
+  await assert.rejects(partOf('main.js', 'async function callTool(', stubs)({ id: 'a' }, 'keys_run', {}, {})); assert.deepStrictEqual(seen, [0, 0], 'the first is sent 30 ms later, once it runs');
+  const no = () => ({}), none = new Proxy({}, { get: () => no }), sw = { isArmed: no }, snap = { snapshot: no };
+  const st = partOf('main.js', 'function publicState(', { state: { tabs: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], board: {}, activeTabId: 'a' }, keys: { running: (id) => (id === 'b' ? [{}, {}] : []), meta: no, flagged: no }, R: no, typeLock: { isWorker: () => false }, runTag: () => '', cardView: no, CATEGORIES: [], COMPACT_EVERY: 0, promoteFile: no,
+    lessons: none, running: none, todos: none, prompting: new Map(), devPrompts: new Map(), remotes: { lead: snap, assistant: snap, workers: snap }, rcSwitch: sw, rcSwitchA: sw, rcSwitchW: sw, phoneActions: snap, phone: { link: no }, devUsage: null, usageState: null, resumeMissed: false })();
+  assert.deepStrictEqual(st.tabs.map((t) => t.keysRunning), [undefined, 2]);
 });
 
 // Node sends no "finish" today for an answer whose connection was closed before; the rule must not rest on that
