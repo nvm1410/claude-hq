@@ -247,3 +247,12 @@ test('a result that another session read is not "seen by nobody" for a third one
   assert.match(await K.run(c, args, cut), /^Exit code 0/);
   assert.strictEqual(count(dir), 2);
 });
+test('where a stopped command breaks off, "https" stays: only what goes on into the address is hidden', () => {
+  const { makeRedactor } = require('../src/keys'), url = 'https://rpc.example/v2/k7secret0123456789', R = makeRedactor([{ name: 'RPC', value: url }]);
+  const cut = (s) => R.redact(s, [s.length]).text;
+  for (const s of ['Fetching http', 'Fetching https', 'Fetching HTTPS', 'Fetching https:', 'Fetching https://', 'to https%3A%2F%2F']) { assert.strictEqual(cut(s), s); assert.strictEqual(R.cutEdge(s, true).text, s); }
+  for (const s of ['https://r', url.slice(0, 30), url.slice(0, -1), encodeURIComponent(url).slice(0, 15), 'k7secr', Buffer.from(url).toString('base64').slice(0, 12)]) { assert.strictEqual(cut('at ' + s), 'at [KEY:RPC?]', s); assert.strictEqual(R.cutEdge('at ' + s, true).text, 'at [KEY:RPC?]', s); }
+  assert.strictEqual(R.redact('at ' + url).text, 'at [KEY:RPC]');
+  assert.strictEqual(makeRedactor([{ name: 'P', value: 'https://rpc.example/https-secret-0123456' }]).redact('v https-s', [9]).text, 'v [KEY:P?]', 'a secret part of the address that begins like it');
+  assert.strictEqual(makeRedactor([{ name: 'K', value: 'https-like-secret' }]).redact('v https', [7]).text, 'v [KEY:K?]', 'no address: hidden as before');
+});

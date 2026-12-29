@@ -102,8 +102,15 @@ function decodeOutput(buf) {
   }
   return text.replace(/\u0000/g, '').replace(/\r\n/g, '\n');
 }
+// How much of the start of a web address says nothing about it: "https://". At a cut that much is not hidden (partAt), or
+// the last word of "Fetching https" would go.
+function openStart(value, s) {
+  const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(value).trim());
+  const sep = m && ['://', '%3a%2f%2f'].find((x) => s.toLowerCase().startsWith(m[1].toLowerCase() + x));
+  return sep ? m[1].length + sep.length : 0;
+}
 function makeRedactor(secrets) { // secrets: [{ name, value }]
-  const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v) })) }));
+  const list = secrets.map(({ name, value }) => ({ name, vs: variants(value).map((v) => ({ ...v, re: rx(v), open: openStart(value, v.s) })) }));
   // replace every occurrence; returns { text, hidden }
   // cuts: places where a stopped command's output breaks off; the first part of a value right before one is hidden too
   function redact(text, cuts = []) {
@@ -139,7 +146,7 @@ function makeRedactor(secrets) { // secrets: [{ name, value }]
     let best = null;
     for (const k of list) for (const v of k.vs) {
       const max = Math.min(v.s.length - 1, 256, text.length);
-      for (let L = max; L >= 4 && L > (best ? best.len : 0); L--) {
+      for (let L = max; L >= 4 && L > (best ? best.len : 0) && !(atEnd && L <= v.open); L--) {
         const part = atEnd ? v.s.slice(0, L) : v.s.slice(v.s.length - L);
         const hit = v.ci ? (atEnd ? text.slice(-L).toLowerCase() === part.toLowerCase() : text.slice(0, L).toLowerCase() === part.toLowerCase())
           : (atEnd ? text.endsWith(part) : text.startsWith(part));
