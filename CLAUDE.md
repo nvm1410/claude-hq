@@ -13,6 +13,7 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 | Text boxes wrap the manager's real text | `npm run test:ui`: copies of the real lessons.json and running.json, a 120-character unbroken URL, narrowest widths |
 | The to-do drawer (focus, Esc, clicks outside, terminal size, remove, restart) | `npm run test:todo` (`-- --shots <dir>` for pictures): made-up data, trusted clicks and keys |
 | The project list and a project's page (counts, Esc, held keys, pressed mouse, restart) | `npm run test:projects` (`-- --shots <dir>`), under a minute |
+| Reminders: adding, due, later, missed, locked, push messages, a broken file | `npm run test:reminders` (`-- --shots <dir>`), about 2 minutes: its own clock, a stand-in for ntfy.sh |
 | The top row and the Board's heading (what shortens at six window sizes, pop-ups, terminals still fit) | `npm run test:top` (`-- --shots <dir>`), about 4 minutes |
 | The phone page the whole way (pairing, buttons, notes while typing, PC off, 360 and 390 px, light and dark) | `npm run test:phone` (`-- --shots <dir>`), about 2 minutes: hidden HQ, real `server.py`, headless browser |
 | A worker's tab: strip, bar, keyboard, narrow windows | `npm run test:lock` (`-- --shots <dir>`; `-- --no-lock` must fail), about 1 minute. What reaches a worker: `test/type-lock.test.js` (`HQ_TEST_NO_LOCK=1` must fail) |
@@ -251,6 +252,21 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - What cannot be put with a project goes under "No project": never drop it, a question would be lost.
 - The page (`#proj`) lies over the terminals inside `#terms` and changes no size. `focusTerm` closes it. It is not redrawn while the mouse is pressed on it.
 - Its buttons are the ones that exist elsewhere (open a tab, tick a to-do). No answering, approving or merging from here.
+
+## Reminders
+
+- A reminder is only a message to the manager. The block between `// ---- reminders` and `// ---- end of reminders` in main.js, and the
+  three modules, never type into a session, tell one, start or approve anything; `test/reminders.test.js` reads the code for that.
+- All date sums are in src/reminder-dates.js, with local day and time as text (`2026-12-30`, `09:00`), never added milliseconds: a day is not
+  always 24 hours. The window, the tools and the push use the same file.
+- Push: tests and dev instances send only to `test/helpers/fake-ntfy.js`; `serverFor` (src/reminder-push.js) refuses every other address there.
+  The topic is a secret: never in a log line, `publicState`, the phone snapshot or a tool's answer. It goes to the window only through `remind:do`.
+- A form in which HQ writes a day, a time or a repeat must be read back by `parseLine`: "every form in which HQ writes" in
+  `test/reminder-dates.test.js` takes each one. A new form goes into that test. What HQ is not sure of gets a `note` and a `field`, never a guess.
+- `st.sent` (src/reminder-push.js) keeps every message that may be the one that rings. Compare it with `wrong()`; a message is only told or
+  replaced for certain after ntfy's own answer.
+- What ntfy holds must be taken back when a reminder changes: every change goes through `remindDo` or `remindTool`, which wake the push. A new way to
+  change a reminder has to do so too.
 
 ## Search
 

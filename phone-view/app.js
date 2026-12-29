@@ -117,7 +117,7 @@ function say(key) {
   e.setAttribute('role', 'status');
   return e;
 }
-// Deciding a lesson and ticking a to-do take a second tap on the same one. The page redraws by itself and new things come
+// Deciding a lesson, ticking a to-do and what one does with a reminder take a second tap on the same one. The page redraws by itself and new things come
 // on top, so a single tap can land on something that slid under the finger. k: the thing, as it reads now, and what to do
 // with it. The first tap is forgotten after a few seconds, and when the thing is gone or changed (disarm).
 const SURE_MS = 5000, SOON_MS = 350;
@@ -136,7 +136,7 @@ function twice(button, k, go) {
   };
 }
 function disarm(s) {
-  const t = s.todo || {}, keys = [...(t.items || []), ...(t.optional || [])].map((x) => ['tick:' + x.id, x.rev].join())
+  const t = s.todo || {}, keys = [...(t.items || []), ...(t.optional || [])].flatMap((x) => (x.remind ? ['tick', 'hour', 'tomorrow'].map((d) => [remindKey(x), d].join()) : [['tick:' + x.id, x.rev].join()]))
     .concat((s.lessons || []).flatMap((l) => ['approve', 'reject'].map((d) => ['lesson:' + l.id, l.rev, d].join())));
   if (armed && !keys.includes(armed)) { armed = ''; clearTimeout(armedTimer); }
 }
@@ -154,6 +154,25 @@ function whyNotBox() {
 // A permission prompt is never answered from this page
 const atPrompt = (inApp) => 'Waits for your answer to a question. ' + (inApp ? 'Open it in the Claude app (Code tab).' : 'It is not in the Claude app right now, so answer it on the PC.');
 const TITLE = { lead: '★ ', assistant: '◆ ' };
+// a due reminder: a message to the manager, so nobody is told of the tick. Its key has the rev: the same one comes again
+const remindKey = (x) => 'rem:' + x.id + ':' + x.rev;
+const dayName = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+function reminderCard(x) {
+  const key = remindKey(x), on = busyKey(key), r = x.remind, c = el('div', 'card todo need' + (on ? ' gone' : '')), sure = (d) => armed === [key, d].join();
+  const b = el('button', 'tick' + (on ? ' on' : sure('tick') ? ' sure' : '')), tx = el('div', 'tx'), acts = el('div', 'acts');
+  b.append(el('i')); b.disabled = on || !canAct(); b.setAttribute('aria-label', (sure('tick') ? 'Tap again, done: ' : 'Done: ') + x.text);
+  twice(b, [key, 'tick'].join(), () => act(key, 'tick', { item: x.id, rev: x.rev }, 'Done.'));
+  tx.append(el('div', 'head', x.text));
+  if (sure('tick') && !on) tx.append(el('div', 'say', 'Tap the box again to tick it as done.')); else if (say(key)) tx.append(say(key));
+  const when = `${dayName(r.day)}, ${r.time}`;
+  tx.append(el('div', 'meta', [r.missed > 1 ? `Missed ${r.missed} times, the last on ${when}` : r.missed ? 'Missed: ' + when : 'Due since ' + when, r.repeat === 'Once' ? '' : r.repeat, r.by ? 'set by ' + r.by : ''].filter(Boolean).join(' · ')));
+  for (const [to, text, done] of [['hour', 'In 1 hour', 'It comes again in 1 hour.'], ['tomorrow', 'Tomorrow', 'It comes again tomorrow at 09:00.']]) {
+    const l = el('button', 'btn' + (sure(to) ? ' sure' : ''), sure(to) ? 'Tap again' : text); l.disabled = on || !canAct();
+    twice(l, [key, to].join(), () => act(key, 'later', { item: x.id, rev: x.rev, to }, done)); acts.append(l);
+  }
+  if (!on) tx.append(acts);
+  c.append(b, tx); return c;
+}
 function drawTodo(snap, main) {
   const t = snap.todo;
   if (!t) { main.append(el('div', 'empty', 'This Claude HQ does not send the to-do list yet. Update it on the PC.')); return; }
@@ -161,6 +180,7 @@ function drawTodo(snap, main) {
   if ((t.items || []).length + (t.optional || []).length) { const w = whyNotBox(); if (w) main.append(w); }
   const from = (x) => (TITLE[x.role] || '') + x.name;
   group('Waiting for your answer', t.prompts, (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', from(x)), el('div', 'needs', atPrompt(x.app)), el('div', 'meta', ago(since(x.since)))); return c; });
+  group('Reminders', (t.items || []).filter((x) => x.remind), reminderCard);
   group('Asked by a session', (t.needs || []).filter((x) => !x.ready), (x) => { const c = el('div', 'card need'); c.append(el('div', 'head', x.text), el('div', 'meta', `from ${from(x)}'s card${x.at ? ' · ' + ago(since(x.at)) : ''}`)); return c; });
   group('Ready for review', (t.needs || []).filter((x) => x.ready), (x) => { const c = el('div', 'card ready'); c.append(el('div', 'head', x.ready.headline), el('div', 'readyl', 'With your yes: ' + x.ready.yes), el('div', 'meta', [x.ready.facts, `from ${from(x)}'s card`, x.at ? ago(since(x.at)) : ''].filter(Boolean).join(' · '))); return c; });
   const item = (x) => {
@@ -174,12 +194,17 @@ function drawTodo(snap, main) {
     tx.append(el('div', 'meta', [x.project, x.session, x.createdAt ? 'added ' + ago(since(x.createdAt)) : ''].filter(Boolean).join(' · ')));
     c.append(b, tx); return c;
   };
-  group('From the Team Lead', t.items, item);
+  group('From the Team Lead', (t.items || []).filter((x) => !x.remind), item);
   group('Optional, no hurry', t.optional, item);
   if (!main.childNodes.length) main.append(el('div', 'empty', 'Nothing for you right now.'));
-  if ((t.later || []).length) {
-    const rows = t.later.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', 'shown again on ' + new Date(x.showOn + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))); return d; });
-    const c = el('div', 'card'); c.append(expander('later', el('summary', null, `Later (${t.later.length})`), rows)); main.append(c);
+  const coming = (t.later || []).filter((x) => x.remind), later = (t.later || []).filter((x) => !x.remind);
+  if (coming.length) {
+    const rows = coming.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.remind.text), el('div', 'meta', [`${dayName(x.showOn)}, ${x.remind.time}`, x.remind.repeat === 'Once' ? '' : x.remind.repeat].filter(Boolean).join(' · '))); return d; });
+    const c = el('div', 'card'); c.append(expander('coming', el('summary', null, `Coming reminders (${coming.length})`), rows)); main.append(c);
+  }
+  if (later.length) {
+    const rows = later.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', 'shown again on ' + new Date(x.showOn + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))); return d; });
+    const c = el('div', 'card'); c.append(expander('later', el('summary', null, `Later (${later.length})`), rows)); main.append(c);
   }
   if ((t.recent || []).length) {
     const rows = t.recent.map((x) => { const d = el('div', 'kv'); d.append(document.createTextNode(x.text), el('div', 'meta', `${x.how} · ${ago(since(x.doneAt))}`)); return d; });
@@ -471,7 +496,7 @@ async function poll() {
 
 // "done" marks go with their line: once the list no longer has it, or it is open again later
 function forget() {
-  const s = data.snapshot || {}, t = s.todo || {}, has = new Set([...(t.items || []), ...(t.optional || [])].map((x) => 'tick:' + x.id).concat((s.lessons || []).map((l) => 'lesson:' + l.id)));
+  const s = data.snapshot || {}, t = s.todo || {}, has = new Set([...(t.items || []), ...(t.optional || [])].map((x) => (x.remind ? remindKey(x) : 'tick:' + x.id)).concat((s.lessons || []).map((l) => 'lesson:' + l.id)));
   for (const [k, m] of marks) if (m.state !== 'sent' && !/^(line|pair)/.test(k) && (!has.has(k) || (m.state === 'done' && Date.now() - m.at > 60000))) marks.delete(k);
 }
 function show(name) {

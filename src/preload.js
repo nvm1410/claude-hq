@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('hq', {
   moveTab: (id, to) => ipcRenderer.send('tab:move', id, to),
   askLead: (text) => ipcRenderer.send('lead:ask', text),
   todoLater: (id, day) => ipcRenderer.invoke('todo:later', id, day), // day: '2027-01-31', or '' for now
+  remind: (what, ...args) => ipcRenderer.invoke('remind:do', what, ...args), // reminders: add, update, finish, later, skip, ... (REMIND in main.js)
+  onShowSection: (cb) => ipcRenderer.on('section:show', (_e, k) => cb(k)),
   todoDo: (what, id, on, text) => ipcRenderer.invoke('todo:do', what, id, on, text), // what: tick, remove, skip
   restoreLead: () => ipcRenderer.send('lead:restore'),
   newLead: () => ipcRenderer.send('lead:new'),

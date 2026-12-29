@@ -16,6 +16,7 @@ const worktree = require('./worktree');
 const { createProjects } = require('./projects');
 const projectView = require('./project-view');
 const { createNotes } = require('./notes');
+const ReminderDates = require('./reminder-dates');
 const { createLessons, mark: lessonMark, TEXT_MAX: LESSON_MAX, COMPACT_EVERY, MERGE_RULE, CATEGORIES } = require('./lessons');
 const lessonMemory = require('./lesson-memory');
 const { createRunning } = require('./running');
@@ -34,6 +35,8 @@ const { createRemotes } = require('./remotes');
 const { endTrees, closeTerminal } = require('./tree-end');
 const idleNote = require('./idle-note');
 const { createTodos, closedNote, reopenedNote, unskippedNote, isLater } = require('./todos');
+const { createReminders, notice: remindNotice } = require('./reminders');
+const { createPush, serverFor } = require('./reminder-push');
 const closeWhenDone = require('./close-when-done');
 const { serverEntry, callOf } = require('./hq-call');
 const skipped = require('./skipped');
@@ -120,6 +123,10 @@ const lessons = createLessons(DATA, log);
 const running = createRunning(DATA, log, path.join(__dirname, 'running-seed.json'));
 // the manager's to-do list, kept by the Team Lead (the To do drawer)
 const todos = createTodos(DATA, log);
+// the manager's reminders (src/reminders.js); a dev instance can move their clock (dev-cmd remclock)
+let remindShift = 0;
+const remindNow = () => Date.now() + remindShift;
+const reminders = createReminders(DATA, log, { now: remindNow });
 // Keys: encrypted secrets that sessions can use (keys_run) but never read; safeStorage is only called after ready
 const keys = createKeys(DATA, log, safeStorage);
 
@@ -231,6 +238,7 @@ function publicState() {
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
     running: running.snapshot(),
+    reminders: { ...reminders.snapshot(), push: remindPush.snapshot(), shift: remindShift }, // never the secret address
     todos: todos.snapshot(), todosRecent: todos.recent(), prompts: state.tabs.filter((t) => prompting.has(t.id) || devPrompts.has(t.id)).map((t) => { const p = prompting.get(t.id) || devPrompts.get(t.id); return { tabId: t.id, since: p.since, text: p.text, options: p.options }; }),
     keys: keys.meta(), keysFlagged: keys.flagged(), // names, descriptions, limits and usage: never a value
     remote: { ...remotes.lead.snapshot(), armed: rcSwitch.isArmed() },
@@ -269,7 +277,7 @@ function phoneSnapshot() {
   const pieces = running.snapshot().map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, short: p.short || '',
     where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
   const waiting = phoneData.lessonsPart(lessons.snapshot(), folderName);
-  const todo = phoneData.todoPart({ tabs: state.tabs, card: cardView, prompts: new Map([...devPrompts, ...prompting]), items: todos.snapshot(), recent: todos.recent(), inApp: (t) => remotes.isActive(t) });
+  const todo = phoneData.todoPart({ tabs: state.tabs, card: cardView, prompts: new Map([...devPrompts, ...prompting]), items: todos.snapshot(), recent: todos.recent(), reminders, now: remindNow(), inApp: (t) => remotes.isActive(t) });
   return { v: 1, app: app.getVersion(), board, projects: projectView.forPhone(projectList()), running: pieces, lessons: waiting, todo, usage: phoneData.usagePart(devUsage || usageState) };
 }
 // What the phone may do (src/phone-actions.js has the list and every check): each runs the function behind the same
@@ -281,11 +289,13 @@ const phoneActions = createPhoneActions({
     notes: () => phoneData.notesList(notes.snapshot()),
     note: (id) => phoneData.oneNote(notes.snapshot(), id),
     tick: (id, rev) => {
+      if (reminders.byId(id)) return remindOnPhone(id, rev, () => remindDo('finish', [id, 'phone'], 'phone'));
       const x = todos.byId(id);
       if (!x || x.doneAt) return { ok: false, error: 'That item is not on the list any more.' };
       if (phoneData.todoRev(x) !== rev) return { ok: false, error: CHANGED };
       return todoDo('tick', x.id, true, '', 'phone');
     },
+    later: (id, rev, to) => remindOnPhone(id, rev, () => remindDo('later', [id, to], 'phone')),
     lesson: (id, rev, decision) => {
       const l = lessons.snapshot().find((x) => x.id === id);
       if (!l || l.status !== 'proposed') return { ok: false, error: 'That lesson is decided already.' };
@@ -303,6 +313,10 @@ const phoneActions = createPhoneActions({
     },
   },
 });
+const remindOnPhone = (id, rev, go) => {
+  const x = reminders.dues().find((y) => y.id === id);
+  return !x ? { ok: false, error: 'That reminder is not due any more.' } : x.rev !== rev ? { ok: false, error: CHANGED } : go();
+};
 ipcMain.handle('phone:pair', (_e, on) => { try { on ? phoneActions.startPairing() : phoneActions.stopPairing(); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
 ipcMain.handle('phone:remove', (_e, id) => { try { return { ok: phoneActions.removePhone(String(id)) }; } catch (e) { return { ok: false, error: e.message }; } });
 const phone = createPhone({
@@ -360,12 +374,12 @@ function setLive(tab, live, ask = '') {
   if (live === 'needs_approval') { if (notices.due(r, ask)) notify(...askNotice(tab)); } else if (notices.forManager(tab) && live === 'waiting' && prev === 'working' && !tab.limit && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
 const askNotice = (tab) => [`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id];
-function notify(title, body, tabId) {
+function notify(title, body, tabId, go) {
   if (DEV) log('notification:', title); // a test instance never pops notifications at the manager
   if (!Notification.isSupported() || DEV) return;
   const n = new Notification({ title, body, silent: false });
   // only the manager's own click on the notification brings the window up
-  n.on('click', () => { if (win) { bringUp(); activate(tabId); } });
+  n.on('click', () => { if (win) { bringUp(); if (go) go(); else activate(tabId); } });
   n.show();
 }
 function activate(tabId) {
@@ -1053,6 +1067,72 @@ ipcMain.handle('todo:later', (_e, id, day) => {
 });
 ipcMain.handle('todo:do', (_e, what, id, on, text) => (['tick', 'remove', 'skip'].includes(what) ? todoDo(what, String(id), !!on, String(text || '')) : { error: 'unknown' }));
 
+// ---- reminders (src/reminders.js): a message to the manager and nothing else. No function that reaches a session, starts
+// work or approves something may be called in this part (test/reminders.test.js).
+const remindPush = createPush(DATA, { server: serverFor(DEV, process.env), reminders, encrypt: keys.encrypt, decrypt: (enc) => keys.decrypt({ name: 'reminders', enc }), log, now: remindNow, onChange: () => push() });
+let pcLocked = false;
+// every 20 s against the wall clock, never one long timer: sleep and a changed clock can't lose a due time
+function remindLook() {
+  try {
+    if (pcLocked) { let s = 'locked'; try { s = powerMonitor.getSystemIdleState(60); } catch {} if (s === 'active' && !DEV) pcLocked = false; } // an unlock that sent no event
+    const { fresh, changed: news } = reminders.look({ announce: !pcLocked });
+    if (fresh.length) { log('reminders:', fresh.length, 'due', fresh.map((x) => x.id).join(' ')); notify(...remindNotice(fresh, remindNow()), null, showReminders); }
+    if (news) push();
+    remindPush.sync();
+  } catch (e) { log('reminders:', e.message); }
+}
+function showReminders() { if (win && !win.isDestroyed()) win.webContents.send('section:show', 'reminders'); }
+function startReminders() {
+  try { pcLocked = powerMonitor.getSystemIdleState(60) === 'locked'; } catch {}
+  remindLook(); setInterval(remindLook, 20_000).unref();
+}
+function remindPower(ev) {
+  if (ev === 'lock-screen') pcLocked = true;
+  if (ev === 'unlock-screen') pcLocked = false;
+  if (ev === 'unlock-screen' || ev === 'resume') setTimeout(remindLook, 1500).unref(); // a moment for the desktop to be there
+}
+// what the manager may press, in the section, the drawer and on the phone (via)
+const REMIND = {
+  add: (p) => { const r = reminders.add(p, 'manager'); return { id: r.id, says: reminders.sentence(r) }; },
+  update: (id, p) => { const r = reminders.update(id, p); return { id: r.id, says: reminders.sentence(r) }; },
+  finish: (id, via) => { reminders.finish(id, via); }, remove: (id) => { reminders.remove(id); }, undo: (key) => { reminders.undo(key); },
+  later: (id, to) => { const r = reminders.later(id, to); return { at: r.later }; }, skip: (id, day) => { reminders.skip(id, day); }, unskip: (id, day) => { reminders.unskip(id, day); },
+  closeNote: () => reminders.closeNote(),
+  pushOn: (on) => remindPush.setOn(on === true), pushMode: (m) => remindPush.setMode(m), pushForget: () => remindPush.forget(), pushAddress: () => remindPush.address(), pushTest: () => remindPush.test(),
+};
+function remindDo(what, args, via = '') {
+  if (!Object.hasOwn(REMIND, what)) return { ok: false, error: 'unknown' };
+  const no = (e) => { push(); return { ok: false, error: e.message }; };
+  try {
+    const r = REMIND[what](...args);
+    if (r && typeof r.then === 'function') return r.then((x) => { push(); return { ok: true, ...x }; }, no);
+    if (!/^push|closeNote/.test(what)) { log('reminder:', (r && r.id) || args[0], what, 'by the manager' + (via ? ', on the ' + via : '')); remindPush.poke(); }
+    push();
+    return { ok: true, ...r };
+  } catch (e) { return no(e); }
+}
+ipcMain.handle('remind:do', (_e, what, ...args) => remindDo(String(what), args));
+// the tools of the Team Lead and the Assistant. -> the text of the answer
+const REMIND_DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+function remindTool(name, a, who) {
+  const p = { text: a.text, date: a.date, time: a.time, repeat: a.repeat, until: a.until };
+  if (a.days != null) { p.days = [].concat(a.days).map((d) => REMIND_DAYS.indexOf(String(d).trim().slice(0, 3).toLowerCase())); if (p.days.includes(-1)) throw new Error('days: use mon, tue, wed, thu, fri, sat, sun.'); }
+  if (name === 'reminder_list') return reminders.listText();
+  // said, not dropped in silence: an end or weekdays on one that does not repeat that way
+  const old = name === 'reminder_update' && reminders.byId(a.id), repeat = a.repeat || (old && old.repeat) || 'once';
+  if (a.until && repeat === 'once') throw new Error('until is the last day of a repeating reminder, and this one comes once. Give repeat too, or leave until out.');
+  if (p.days && p.days.length && repeat !== 'weekly') throw new Error('days goes with repeat "weekly" only.');
+  let r, did;
+  if (name === 'reminder_add') { r = reminders.add(p, who, { lead: true }); did = 'Set'; }
+  if (name === 'reminder_update') { r = reminders.update(a.id, p); did = 'Changed'; }
+  if (name === 'reminder_remove') { r = reminders.remove(a.id); did = 'Removed'; }
+  log('reminder:', r.id, did.toLowerCase(), 'by', who); remindPush.poke(); push();
+  return did === 'Removed' ? `Removed [${r.id}] ${r.text}. The manager can bring it back in the section Reminders.`
+    : `${did} [${r.id}] "${r.text}": ${reminders.sentence(r)} Tell the manager this full date, so a wrong one is noticed now. Now it is ${localStamp()}.`;
+}
+const localStamp = () => { const t = remindNow(); return `${ReminderDates.dayYear(ReminderDates.localDay(t))}, ${ReminderDates.localTime(t)}`; };
+// ---- end of reminders
+
 // Sessions waiting at a prompt only the manager can answer (src/prompt-watch.js): looked at every 2 s, shown in the
 // drawer, and told to the Team Lead once when one has waited a while. HQ never answers one.
 const PROMPT_TELL_MS = DEV && /^\d+$/.test(process.env.HQ_DEV_PROMPT_TELL || '') ? Number(process.env.HQ_DEV_PROMPT_TELL) * 1000 : 20_000;
@@ -1647,8 +1727,30 @@ const LEAD_T = {
     }, required: ['session', 'message'] },
   },
 };
+// for the Team Lead and the Assistant: they set a reminder when the manager says "remind me". Workers have none of these
+const REMIND_WHEN = {
+  date: { type: 'string', description: 'The (first) day, year-month-day, e.g. 2027-01-31. Left out: the next day on which the time is still to come.' },
+  time: { type: 'string', description: 'On the manager\'s clock, 24 hours, e.g. 16:30. Default 09:00.' },
+  repeat: { type: 'string', enum: ['once', 'daily', 'weekly', 'monthly', 'yearly'], description: 'Default once. Monthly and yearly take the day from date; the 31st falls on the last day of a shorter month.' },
+  days: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }, description: 'For weekly: on which days. Weekdays: mon to fri. Default: the weekday of date.' },
+  until: { type: 'string', description: 'For a repeating one: the last day, year-month-day. Default: no end.' },
+};
+const REMIND_T = {
+  reminder_add: {
+    description: 'Set a reminder for the manager, when they ask for one ("remind me to ... tomorrow"). At its time they get a Windows notification, a push message if they switched that on, and a line in their to-do drawer until they tick it. It is only a message to them: it starts no work, reaches no session and approves nothing, and nobody is told when they tick it. Work that waits for the manager is a to-do (todo_add), never both. The answer names the full date: repeat it to them.',
+    inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What to remind them of, short, in their own words.' }, ...REMIND_WHEN }, required: ['text'] },
+  },
+  reminder_list: { description: 'The manager\'s reminders with their ids and full dates, and what time it is on their clock.', inputSchema: { type: 'object', properties: {} } },
+  reminder_update: {
+    description: 'Change a reminder, only when the manager asks. Give only what changes.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'Id from reminder_list.' }, text: { type: 'string' }, ...REMIND_WHEN }, required: ['id'] },
+  },
+  reminder_remove: { description: 'Remove a reminder, only when the manager asks. They can bring it back in the section Reminders.', inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'Id from reminder_list.' } }, required: ['id'] } },
+};
+const mayRemind = (tab) => tab.role === 'lead' || tab.role === 'assistant';
 function toolsFor(tab) {
   const all = { ...T, ...(tab.role === 'lead' ? LEAD_T : {}) };
+  if (mayRemind(tab)) Object.assign(all, REMIND_T);
   if (tab.role === 'assistant') {
     const d = LEAD_T.notes_append;
     all.notes_append = { ...d, description: d.description.replace('a small TL chip', 'a small AS chip') };
@@ -1808,6 +1910,10 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!x) throw new Error('No running piece has id ' + a.id + '. Use running_list.');
       changed();
       return `Removed [${x.id}] ${x.name} from the Running register.`;
+    }
+    case 'reminder_add': case 'reminder_list': case 'reminder_update': case 'reminder_remove': {
+      if (!mayRemind(tab)) break;
+      return remindTool(name, a, lead ? 'the Team Lead' : 'the Assistant');
     }
     case 'todo_add': case 'todo_update': {
       if (!lead) break;
@@ -2752,7 +2858,10 @@ function devControl() {
     if (c.type === 'reopen') { const x = (state.closedWorkers || []).find(w => w.tab.name === c.name || w.tab.id === c.name); if (x) reopenWorker(x.tab.id); }
     // {"type":"rcscreen","who":"assistant"}: what HQ reads for one of the Remote switches (default: the lead's); a worker: "tab"
     if (c.type === 'rcscreen') { const t = c.tab && findTab(c.tab), x = (t && remotes.worker(t.id)) || (c.who === 'assistant' ? remotes.assistant : remotes.lead); fs.writeFileSync(path.join(DATA, 'rcscreen.json'), JSON.stringify({ ...x.snapshot(), workers: remotes.workers.snapshot(), rcUp: !!(t && t.rcUp), live: t && R(t.id).live, screen: x.debugScreen() }, null, 1)); }
-    if (c.type === 'power' && c.name) for (const s of Object.values(rcSwitches)) s.power(String(c.name)); // a fake power event, for the Remote switches' guard
+    if (c.type === 'power' && c.name) for (const s of Object.values(rcSwitches)) s.power(String(c.name)); // a fake power event, for the Remote switches' guard and the reminders
+    if (c.type === 'power' && c.name) remindPower(String(c.name));
+    // {"type":"remclock","at":"2026-12-30T09:00"}: the reminders' clock goes on from there (null = the real one)
+    if (c.type === 'remclock') { remindShift = c.at ? new Date(c.at).getTime() - Date.now() : 0; remindLook(); push(); }
     // {"type":"search","q":"text"}: what the search answers, with timings; {"stats":true}: what it holds; {"stop":true}
     if (c.type === 'search') {
       const t0 = performance.now(), r = c.stop ? search.stop() : await searchAnswer(c.stats ? search.stats() : search.run(c.q, c));
@@ -2825,7 +2934,7 @@ function devControl() {
 // a tick that comes far too late means HQ was frozen).
 function watchPower() {
   for (const ev of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown', 'user-did-become-active', 'user-did-resign-active']) {
-    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); if (ev === 'resume') phone.wake(); });
+    powerMonitor.on(ev, () => { for (const s of Object.values(rcSwitches)) s.power(ev); if (ev === 'resume') phone.wake(); remindPower(ev); });
   }
   const t = setInterval(() => { try { const s = powerMonitor.getSystemIdleTime(); for (const x of Object.values(rcSwitches)) x.sample(s); } catch {} }, 1000);
   if (t.unref) t.unref();
@@ -2863,6 +2972,7 @@ app.whenReady().then(() => {
       const l = leadTab(); if (l && !R(l.id).proc && R(l.id).queue.length) startPty(l); // reports it has not seen
     }, 15000).unref();
     watchPower();
+    startReminders();
     resumeAfterRestart();
     startUsage();
   });
@@ -2889,6 +2999,7 @@ app.on('before-quit', (e) => {
   saveAll();
   log('quitting: saved');
   phone.stop();
+  reminders.saveAgain(); remindPush.stop();
   remotes.stop();
   clipHelper.stop();
   if (tray) { tray.destroy(); tray = null; }

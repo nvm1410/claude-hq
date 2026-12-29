@@ -2,13 +2,14 @@
 // it, over the board, down to the bottom of the window. Groups, in this order:
 // - a session that waits at a Claude Code prompt (src/prompt-watch.js), with the prompt's text and "Go to it". The
 //   manager answers it in that session's own terminal: nothing here answers a prompt. The button is orange meanwhile;
+// - reminders that are due (src/renderer/reminders.js), until they are ticked or put off;
 // - what a board card says it needs from the manager: it goes away when the card no longer does, or with its ✕
 //   ("I don't want to do this") until that card asks for something different (src/skipped.js);
 // - items the Team Lead added (src/todos.js): a checkbox (done) and a ✕ (doesn't want to do it);
 // - the same, marked optional;
 // - "Later", folded: items postponed to a day, by the manager ("Later" on the item) or the Team Lead. They come back on it;
 // - "Recently finished": what was ticked, removed or skipped, to bring it back.
-// The number on the button counts the first three only: optional and postponed items don't press.
+// The number on the button counts the ones above them only: optional and postponed items don't press.
 // The drawer lies on top of everything: it is outside the page's grid, so no terminal changes size. While it is open it
 // has the keyboard: a click outside, Escape or the button closes it and the focus goes back where it was. Such a click
 // only closes it (#todoBack catches it), and Escape never goes on to a terminal, where it would stop Claude's turn. The
@@ -37,6 +38,7 @@
   function data() {
     const tab = (id) => S.tabs.find((t) => t.id === id), card = (t) => S.board[t.id] || {}, all = S.todos || [], items = all.filter((i) => !isLater(i));
     return {
+      remind: Remind.dues(),
       prompts: (S.prompts || []).filter((p) => tab(p.tabId)).map((p) => ({ ...p, tab: tab(p.tabId) })),
       needs: S.tabs.filter((t) => card(t).needs && !card(t).ready).map((t) => ({ tab: t, text: card(t).needs, at: card(t).updatedAt })),
       ready: [...S.tabs.filter((t) => card(t).ready).map((t) => ({ tab: t, c: card(t) })), ...(S.closedWorkers || []).filter((x) => !x.cleared && x.card && x.card.ready).map((x) => ({ tab: x, c: x.card, closed: true }))],
@@ -48,7 +50,7 @@
 
   // ------------------------------------------------------------ the button
   function drawButton(d) {
-    const n = d.prompts.length + d.needs.length + d.ready.length + d.items.length, w = d.prompts.length;
+    const n = d.prompts.length + d.remind.length + d.needs.length + d.ready.length + d.items.length, w = d.prompts.length;
     const more = [d.optional.length && `${d.optional.length} optional`, d.later.length && `${d.later.length} for later`].filter(Boolean).join(', ');
     const num = btn.querySelector('.tn');
     num.textContent = n || ''; num.classList.toggle('hidden', !n);
@@ -138,6 +140,16 @@
     if (choosing && choosing.id === k && !off) r.querySelector('.tt').append(laterRow(i));
     return r;
   }
+  // a reminder: a message to the manager only, so nobody is told of the tick
+  const off = { id: null };
+  function remindRow(r) {
+    const c = h('input'), going = Remind.gone.has(r.id), lb = h('button', 'go', 'Later'); c.type = 'checkbox'; c.id = 'todo-' + r.id; c.dataset.k = 'c' + r.id; c.title = 'Done'; c.checked = c.disabled = going; c.onchange = () => Remind.finish(r, () => { draw(true); renderSection(); });
+    const txt = withLinks(h('label', 'ttext'), r.text); txt.htmlFor = c.id;
+    lb.dataset.k = 'l' + r.id; lb.title = 'Remind me again at another time'; lb.disabled = going; lb.setAttribute('aria-expanded', String(off.id === r.id)); lb.onclick = () => { off.id = off.id === r.id ? null : r.id; off.pick = false; draw(true); };
+    const e = row('need item' + (going ? ' gone' : ''), c, [txt], [Remind.dueText(r), r.repeat === 'once' ? '' : r.repeatText, Remind.madeBy(r)].filter(Boolean).join(' · '), lb);
+    if (off.id === r.id) e.querySelector('.tt').append(Remind.laterBox(r, off, () => draw(true), { box: 'tlater', label: 'tlt', go: 'go' }));
+    return e;
+  }
   let showRecent = false, showLater = false;
   function lines(d) {
     const out = [], group = (name, list, make) => { if (list.length) out.push(h('div', 'tgroup', `${name} · ${list.length}`), ...list.map(make)); };
@@ -146,6 +158,7 @@
       return row('wait', null, [h('div', 'twho', nameOf(p.tab)), h('div', 'tq', p.text), ...(p.options && p.options.length ? [h('div', 'topts', p.options.join('   '))] : [])],
         ago(p.since), goButton('Go to it', 'Open that session at its prompt. You answer it there.', p.tabId, 'gp' + p.tabId));
     });
+    group('Reminders', d.remind, remindRow);
     group('Asked by a session', d.needs, (n) => {
       const k = 'need:' + n.tab.id + n.text;
       return row('need' + (busy.has(k) ? ' gone' : ''), h('span', 'tic', '!'), [withLinks(h('div', 'ttext'), n.text)], `from ${nameOf(n.tab)}'s card · ${ago(n.at)}`,
@@ -158,7 +171,7 @@
     });
     group('From the Team Lead', d.items, itemRow);
     group('Optional, no hurry', d.optional, itemRow);
-    if (!out.length) out.push(h('div', 'tnone', 'Nothing for you right now.'), h('div', 'tmeta tnote', 'What only you can do shows here: items from the Team Lead, what sessions ask on their board cards, and sessions waiting at a prompt.'));
+    if (!out.length) out.push(h('div', 'tnone', 'Nothing for you right now.'), h('div', 'tmeta tnote', 'What only you can do shows here: items from the Team Lead, what sessions ask on their board cards, sessions waiting at a prompt, and your reminders when they are due.'));
     if (d.later.length) {
       const f = h('button', 'tmore', `${showLater ? '▾' : '▸'} Later · ${d.later.length}${showLater ? '' : ', next ' + dayText(d.later[0].showOn)}`); f.dataset.k = 'later'; f.setAttribute('aria-expanded', String(showLater));
       f.title = 'Postponed: each comes back by itself on its day';
@@ -188,9 +201,10 @@
     for (const k of busy.keys()) if (!open.has(k)) busy.delete(k);
     drawButton(d);
     if (!isOpen() || pressed) return;
-    if (!force && document.activeElement && document.activeElement.type === 'date') return; // a date half typed in
+    if (!force && document.activeElement && /^(date|time)$/.test(document.activeElement.type)) return; // a date half typed in
     if (choosing && !d.items.concat(d.optional).some((i) => i.id === choosing.id)) choosing = null;
-    const k = JSON.stringify([d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.ready.map((n) => [n.tab.id, n.tab.name, n.c.headline, n.c.needs, n.c.ready.facts, !!n.closed]), d.items, d.optional, d.later, d.recent, [...busy], showRecent, showLater, choosing, inDays(0), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
+    if (off.id && !d.remind.some((r) => r.id === off.id)) off.id = null;
+    const k = JSON.stringify([d.remind.map((r) => [r, Remind.dueText(r)]), off, [...Remind.gone], d.prompts.map((p) => [p.tabId, p.tab.name, p.text, p.options, p.since]), d.needs.map((n) => [n.tab.id, n.tab.name, n.text]), d.ready.map((n) => [n.tab.id, n.tab.name, n.c.headline, n.c.needs, n.c.ready.facts, !!n.closed]), d.items, d.optional, d.later, d.recent, [...busy], showRecent, showLater, choosing, inDays(0), S.tabs.map((t) => t.id), Math.floor(Date.now() / 60e3)]);
     if (k === key && !force) return;
     key = k;
     const at = body.scrollTop, had = box.contains(document.activeElement) && document.activeElement !== box, was = had ? document.activeElement.dataset.k : null;
@@ -212,7 +226,7 @@
     if (window.Search) Search.close(true);
     giveBack = rememberFocus();
     clearTimeout(backTimer);
-    showRecent = false; showLater = false; choosing = null; pressed = false; down = false;
+    showRecent = false; showLater = false; choosing = null; off.id = null; pressed = false; down = false;
     size();
     box.inert = false; box.classList.add('on'); back.classList.remove('hidden');
     btn.setAttribute('aria-expanded', 'true');
@@ -246,7 +260,7 @@
   // a click on a control leaves the focus on the drawer, so a Space or Enter typed later presses nothing
   box.addEventListener('mousedown', (e) => {
     pressed = true;
-    if (e.target.type === 'date') return; // it takes the focus: one types in it
+    if (/^(date|time)$/.test(e.target.type)) return; // it takes the focus: one types in it
     if (e.target.closest('button, input, label')) { e.preventDefault(); box.focus({ preventScroll: true }); }
   });
   addEventListener('mouseup', () => { if (pressed) setTimeout(() => { pressed = false; draw(); }, 0); }, true);
@@ -280,6 +294,6 @@
   addEventListener('resize', () => { if (isOpen()) size(); });
 
   setInterval(() => draw(), 60e3); // "5m ago"
-  window.renderTodo = () => draw();
+  window.renderTodo = (force) => draw(force === true);
   window.Todo = { open, close, isOpen };
 })();

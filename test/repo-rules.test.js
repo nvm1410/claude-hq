@@ -40,7 +40,7 @@ test('new CSS rules are scoped under their component\'s id (#actbar .act), never
 const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next', '#cards .card .skipd', '#cards .card .readyl', '#cards .card .rlinks', '#cards .card .limitl', '#limit',
   '#pbView .lesson .ltext', '#pbView .lesson .lwhy', '#pbView .lmeta .lfolder', '.rline .rv', '.rhrow .rhy', '#proj h1', '#proj .ph .sub', '#proj .it .b', '#proj .fl .a', '#prView .more',
   '#todo .ttext', '#todo .twho', '#todo .tq', '#todo .topts', '#todo .tmeta', '#keysView .kname', '#keysView .kprojs', '.modal .mbody', '#phoneBox .pname',
-  '#search .sinfo', '#search .sname', '#search .smeta', '#search .ssnip', '#convo .cname', '#convo .cmeta', '#convo .ctext', '#wlock .wtext'];
+  '#search .sinfo', '#search .sname', '#search .smeta', '#search .ssnip', '#remView .rem .tx', '#remView .m', '#remView .rwarn', '#remView .remform .sum', '#remView .steps code', '#convo .cname', '#convo .cmeta', '#convo .ctext', '#wlock .wtext'];
 test('text boxes with the manager\'s text wrap long unbroken strings (overflow-wrap: anywhere)', () => {
   const css = read('src/renderer/style.css');
   for (const sel of WRAPPING) assert.match(declsFor(css, sel), /overflow-wrap:\s*anywhere|word-break:\s*break-(all|word)/, sel);

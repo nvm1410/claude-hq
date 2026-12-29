@@ -66,12 +66,12 @@ addEventListener('load', () => { if (S) render(); });
 // On a smaller window the widths are squeezed for display only (never saved): the panel shrinks first, then the
 // board; when even that leaves the terminal too narrow, the panel folds away and opens over the terminal from the
 // activity bar, closing again on a click outside it.
-const SECTIONS = ['projects', 'folders', 'notes', 'playbook', 'running', 'keys'];
-const SEC_LABEL = { projects: 'Projects', folders: 'Folders', notes: 'Notes', playbook: 'Playbook', running: 'Running', keys: 'Keys' };
-const SEC_KEYS = { projects: 'Ctrl+Shift+7', folders: 'Ctrl+Shift+1 or Ctrl+Shift+E', notes: 'Ctrl+Shift+2', playbook: 'Ctrl+Shift+3', running: 'Ctrl+Shift+4', keys: 'Ctrl+Shift+5' };
-const SEC_MIN = { projects: 160, folders: 160, notes: 260, playbook: 260, running: 260, keys: 260 };
-const SEC_MAX = { projects: 600, folders: 600, notes: 1400, playbook: 1400, running: 1400, keys: 1400 };
-const SEC_DEF = { projects: 230, folders: 270, notes: 380, playbook: 380, running: 380, keys: 380 };
+const SECTIONS = ['projects', 'folders', 'notes', 'reminders', 'playbook', 'running', 'keys'];
+const SEC_LABEL = { projects: 'Projects', folders: 'Folders', notes: 'Notes', reminders: 'Reminders', playbook: 'Playbook', running: 'Running', keys: 'Keys' };
+const SEC_KEYS = { projects: 'Ctrl+Shift+7', folders: 'Ctrl+Shift+1 or Ctrl+Shift+E', notes: 'Ctrl+Shift+2', reminders: 'Ctrl+Shift+R', playbook: 'Ctrl+Shift+3', running: 'Ctrl+Shift+4', keys: 'Ctrl+Shift+5' };
+const SEC_MIN = { projects: 160, folders: 160, notes: 260, reminders: 260, playbook: 260, running: 260, keys: 260 };
+const SEC_MAX = { projects: 600, folders: 600, notes: 1400, reminders: 1400, playbook: 1400, running: 1400, keys: 1400 };
+const SEC_DEF = { projects: 230, folders: 270, notes: 380, reminders: 380, playbook: 380, running: 380, keys: 380 };
 const MIN_BOARD = 260, ACTBAR_W = 48;
 let LAY = null;
 let folded = false;        // the window is too narrow for the panel beside the terminal (display only)
@@ -161,11 +161,12 @@ function focusSection(k) {
     if (!panelShows(k)) return;
     if (k === 'notes') { if (window.Notes) Notes.focus(); }
     else if (k === 'folders') $('#tree').focus({ preventScroll: true });
+    else if (sectionViews[k] && sectionViews[k].focus) sectionViews[k].focus();
     else if (sectionViews[k]) sectionViews[k].box.focus({ preventScroll: true });
   }, 0);
 }
 function closeOverlays() { if (overlay) { overlay = false; applyLayout(); } }
-// badges on the icons, all meaning "something needs a look": Folders = sessions that need you (approval or input),
+// badges on the icons, all meaning "something needs a look": Folders = sessions that need you (approval or input), Reminders = due,
 // Playbook = lessons flagged for you (orange) or else waiting for a decision, Running = pieces nobody has checked
 // (Unknown), Keys = uses whose output had to hide a value, or that were refused, since you last looked; the tooltip
 // has the details
@@ -183,6 +184,8 @@ function actBadges() {
   const pw = (S.projects || []).filter((p) => p.asks || p.ready).length;
   set('projects', 0, '', pw ? `${pw} project${pw > 1 ? 's wait' : ' waits'} for you` : '');
   set('notes', 0, '', 'Ctrl+Shift+N: quick note to Inbox from anywhere');
+  const rd = (S.reminders || {}).due || 0, rm = ((S.reminders || {}).items || []).length;
+  set('reminders', rd, '', rd ? `${rd} reminder${rd > 1 ? 's are' : ' is'} due` : rm ? `${rm} set` : 'none set');
   const lp = (S.lessons || []).filter((l) => l.status === 'proposed'), lf = lp.filter((l) => l.flagged).length;
   set('playbook', lf || lp.length, lf ? 'flag' : '', lf ? `${lf} lesson${lf > 1 ? 's' : ''} flagged for you · ${lp.length} waiting in all` : lp.length ? `${lp.length} lesson${lp.length > 1 ? 's' : ''} waiting for a decision (the Team Lead decides most)` : '');
   const run = S.running || [], rn = run.filter((p) => p.status === 'running').length, un = run.filter((p) => p.status === 'unknown').length;
@@ -710,11 +713,11 @@ function shortcutFor(e) {
   // Ctrl+B shows / hides the side panel with its last section, like VS Code (in a note, Ctrl+B is still bold: the
   // editor handles it first)
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyB') return togglePanel;
-  // Ctrl+Shift+1..5 go to Folders, Notes, Playbook, Running, Keys (the icons top to bottom), Ctrl+Shift+7 to Projects; Ctrl+Shift+E is Folders too,
+  // Ctrl+Shift+1..5 go to Folders, Notes, Playbook, Running, Keys (the icons top to bottom), Ctrl+Shift+7 to Projects, Ctrl+Shift+R to Reminders; Ctrl+Shift+E is Folders too,
   // as VS Code's Explorer. Claude Code binds none of these, and the note editor only uses Ctrl+Shift+8/9/Z.
   // (Ctrl+Shift+6 is the to-do drawer, todo.js; Ctrl+Shift+F the search, search.js)
   if (e.ctrlKey && e.shiftKey && !e.altKey) {
-    const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', Digit5: 'keys', Digit7: 'projects', KeyE: 'folders' }[e.code];
+    const sec = { Digit1: 'folders', Digit2: 'notes', Digit3: 'playbook', Digit4: 'running', Digit5: 'keys', Digit7: 'projects', KeyE: 'folders', KeyR: 'reminders' }[e.code];
     if (sec) return () => jumpSection(sec);
   }
   if (e.ctrlKey && e.key === 'Tab') return () => cycle(e.shiftKey ? -1 : 1);
