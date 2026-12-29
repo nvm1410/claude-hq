@@ -429,7 +429,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
   }
   const onSent = (call, fn) => { if (call && call.onSent) call.onSent(fn); else fn(); };
   const sent = (r, call) => onSent(call, (here) => runs.delivered(r, here));
-  const told = (r, tab, call) => onSent(call, (here) => runs.told(r, tab.id, here));
+  const told = (r, tab, call, read) => onSent(call, (here) => runs.told(r, tab.id, here, read));
   const clock = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`; };
   const byWhom = (tab, r) => (r.tabId === tab.id ? 'by an earlier call of yours' : `by session "${r.by}"`);
@@ -466,7 +466,7 @@ function createKeys(dataDir, log = () => {}, safeStorage, { startedAt = Date.now
     const wait = Math.max(0, Math.min(300, Number(a.wait_seconds) || 0)) * 1000;
     if (!r.endedAt && wait) { let t; await Promise.race([r.done, new Promise((ok) => { t = setTimeout(ok, wait); })]); clearTimeout(t); }
     if (!r.endedAt) return `${r.id} is still running, since ${clock(r.at)} (${ago(r.at)}). Ask again with wait_seconds; do not send the command again.`;
-    if (r.tabId === tab.id) sent(r, call); else told(r, tab, call);
+    if (r.tabId === tab.id) sent(r, call); else told(r, tab, call, true);
     return `${r.id}, started ${clock(r.at)}, ended ${clock(r.endedAt)}.\n${r.text}`;
   }
 

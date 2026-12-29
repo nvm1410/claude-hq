@@ -217,3 +217,33 @@ test('the text of a command that is kept hides the value of every stored key, no
   await assert.rejects(K.run(a, { keys: ['HQ_TEST_KEY'], command: `echo %HQ_TEST_KEY% && set ${OTHER}` }, got)); clean('refused');
   assert.strictEqual(K.meta().find((k) => k.name === 'HQ_OTHER_KEY').lastUsed, null, 'and that is no use of it');
 });
+test('a run is settled for further sessions once somebody who knew of it saw a later result, or read its own', async () => {
+  const file = path.join(tmp(), 'key-runs.json'), o = { command: 'node pay.mjs', cwd: 'D:\\x', names: ['K'], tabId: 'a', by: 'One' }, by = (tabId) => ({ ...o, tabId });
+  const open = () => createKeyRuns({ file, arrivedMs: 1, alive: () => false });
+  const run = (X, w) => { const r = X.begin(w).run; X.started(r, { cmd: 'node pay.mjs', pid: 0 }); X.end(r, 'out'); return r; };
+  const x = open(), first = run(x, o); // ended, its session's call was cut off
+  const y = open(); // HQ restarted: the result is lost
+  assert.strictEqual(y.begin(o).why, 'lost'); y.told(y.begin(o).run, 'a');
+  const second = run(y, o);
+  assert.strictEqual(y.begin(by('b')).why, 'unseen', 'nobody saw either of them yet');
+  y.delivered(second, () => false); await sleep(20);
+  assert.strictEqual(y.begin(by('b')).why, 'unseen', 'its Claude ended right after: it may not have it');
+  y.delivered(second); y.save();
+  assert.ok(!JSON.parse(fs.readFileSync(file, 'utf8')).runs.some((r) => r.settled), 'not in the file before it counts');
+  await sleep(20);
+  for (const z of [y, open()]) { const b = z.begin(by('b')); assert.ok(!b.why, 'also after another restart'); z.drop(b.run); }
+  void first;
+  // a session whose result is lost and that was not told itself still is
+  const x2 = open(); const q = { ...o, command: 'other' }, lost = run(x2, q); void lost;
+  const z = open(); z.told(z.begin({ ...q, tabId: 'b' }).run, 'b'); z.delivered(run(z, { ...q, tabId: 'b' })); await sleep(20);
+  assert.strictEqual(z.begin(q).why, 'lost', 'its own session'); assert.ok(!z.begin({ ...q, tabId: 'c' }).why);
+});
+test('a result that another session read is not "seen by nobody" for a third one; its own session still gets it', { skip: !win, timeout: 60000 }, async () => {
+  const { dir, K, a, b } = await setup(), args = { keys: ['HQ_TEST_KEY'], command: CMD(0) }, c = { id: 'cccc0003', name: 'Three', cwd: dir };
+  await K.run(a, args, cut);
+  const id = idOf(await K.run(b, args, got));
+  assert.match(await K.run(c, args, cut), /^NOT STARTED/, 'told of, but not read yet');
+  await K.result(b, { id }, got);
+  assert.match(await K.run(c, args, cut), /^Exit code 0/);
+  assert.strictEqual(count(dir), 2);
+});

@@ -9,6 +9,8 @@
 // - a command whose result nobody can have any more (HQ stopped meanwhile, or it was kept too long) is not started again
 //   before the session that sends it was told so once: "it ran, check first". So is one of another session whose result
 //   nobody has seen. Each session is told for itself, and it counts only once that answer has really gone out.
+// - a run is settled when a session that knew of it saw the result of a later run of the same command, or when another session
+//   read its result: then no further session is told of it, only the one that started it.
 // "The same command" = the same text, in the same folder, with the same keys (the shell and the time limit don't count).
 //
 // Everything kept here is already redacted (src/keys.js). Results stay in memory. The file (key-runs.json) holds the
@@ -44,8 +46,8 @@ function createKeyRuns({ file = null, log = () => {}, now = Date.now, alive = al
   const fresh = new Set(); // went out a moment ago (settle): a run, or its id + the session told; not in the file yet
   function save() {
     if (!file) return;
-    const runs = list.filter((r) => (!r.delivered || fresh.has(r)) && (r.cmd || r.lost)).map(({ id, sig, tabId, by, cwd, names, cmd, at, pid, endedAt, told }) =>
-      ({ id, sig, tabId, by, cwd, names, cmd, at, pid, endedAt, told: told.filter((x) => !fresh.has(id + x)) }));
+    const runs = list.filter((r) => (!r.delivered || fresh.has(r)) && (r.cmd || r.lost)).map(({ id, sig, tabId, by, cwd, names, cmd, at, pid, endedAt, told, settled }) =>
+      ({ id, sig, tabId, by, cwd, names, cmd, at, pid, endedAt, told: told.filter((x) => !fresh.has(id + x)), ...(settled && !fresh.has(id + '=') ? { settled } : {}) }));
     try { if (runs.length || fs.existsSync(file)) atomicWrite(file, JSON.stringify({ runs }, null, 1)); } catch (e) { log('key-runs save', e.code || e.message); }
   }
   function prune() {
@@ -74,7 +76,7 @@ function createKeyRuns({ file = null, log = () => {}, now = Date.now, alive = al
     if (there) return { why: 'lost', run: there, still: true };
     const kept = same.find((r) => !r.lost && !r.delivered && r.tabId === o.tabId);
     if (kept) return { why: 'kept', run: kept };
-    const news = same.find((r) => !r.delivered && !r.told.includes(o.tabId));
+    const news = same.find((r) => !r.delivered && !r.told.includes(o.tabId) && !(r.settled && r.tabId !== o.tabId));
     if (news) return { why: news.lost ? 'lost' : 'unseen', run: news, still: false };
     const run = { id: 'R' + crypto.randomBytes(3).toString('hex'), sig, tabId: o.tabId, by: o.by, cwd: o.cwd, names: o.names, cmd: '', at: now(), pid: 0, endedAt: 0, text: '', delivered: false, told: [] };
     run.done = new Promise((r) => { run.finished = r; });
@@ -90,9 +92,17 @@ function createKeyRuns({ file = null, log = () => {}, now = Date.now, alive = al
     const t = setTimeout(() => { keys.forEach((k) => fresh.delete(k)); if (!here()) unset(); save(); }, arrivedMs);
     if (t.unref) t.unref();
   }
-  const delivered = (run, here = () => true) => settle([run], () => { run.delivered = true; }, () => { run.delivered = false; }, here);
-  // the session was told about this run, and so about every earlier one of the same command
-  function told(run, tabId, here = () => true) {
+  const delivered = (run, here = () => true) => {
+    settle([run], () => { run.delivered = true; }, () => { run.delivered = false; }, here);
+    settled(list.filter((r) => r !== run && r.sig === run.sig && r.at <= run.at && !r.delivered), here); // it was told of all of them, or it could not have started this one
+  };
+  function settled(l, here) {
+    l = l.filter((r) => !r.settled);
+    if (l.length) settle(l.map((r) => r.id + '='), () => l.forEach((r) => { r.settled = true; }), () => l.forEach((r) => { r.settled = false; }), here);
+  }
+  // the session was told about this run, and so about every earlier one of the same command; read: it got its result
+  function told(run, tabId, here = () => true, read = false) {
+    if (read) settled([run], here);
     const l = list.filter((r) => r.sig === run.sig && r.at <= run.at && !isRunning(r) && !r.told.includes(tabId));
     settle(l.map((r) => r.id + tabId), () => l.forEach((r) => r.told.push(tabId)), () => l.forEach((r) => { r.told = r.told.filter((x) => x !== tabId); }), here);
   }
