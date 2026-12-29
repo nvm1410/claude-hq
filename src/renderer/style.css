@@ -681,3 +681,20 @@ h3.lflagged { color: #f0aa3c; }
 #convo .ctext { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; max-width: 900px; user-select: text; }
 #convo mark.now { background: var(--need); color: #1a1310; }
 #notesView ::highlight(hq-found) { background-color: #6b5518; color: #fff3cf; }
+
+/* ready for review (src/ready.js) and the plan's usage limit (src/plan-limit.js) */
+:root { --ready: #a79bff; }
+#cards .group.rdy { color: var(--ready); }
+#cards .card.s-ready { border-left-color: var(--ready); }
+#cards .card .pill.rdy { color: var(--ready); background: rgba(167,155,255,.13); }
+#cards .card .readyl { margin-top: 5px; padding: 3px 8px; background: rgba(167,155,255,.1); border: 1px solid rgba(167,155,255,.35); color: #cdc6ff; border-radius: 6px; overflow-wrap: anywhere; }
+#cards .card .readyl b { color: var(--ready); }
+#cards .card .rlinks { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
+#cards .card .rlinks a { color: #cdc6ff; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+#cards .card .limitl { margin-top: 4px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+#limit { margin: 10px 10px 0; padding: 8px 10px; border: 1px solid #3c434d; border-left: 3px solid var(--work); border-radius: 8px; background: var(--panel2); font-size: 12.5px; overflow-wrap: anywhere; }
+#limit b { display: block; color: #eef0f2; }
+#limit span { color: var(--dim); }
+#todo .trow.ready { border-left-color: var(--ready); }
+#todo .trow.ready .tic { color: var(--ready); }
+#todo .trow.ready .tyes { color: #cdc6ff; }

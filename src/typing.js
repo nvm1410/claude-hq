@@ -26,6 +26,7 @@
 // between two steps instead (src/step-delivery.js). Until it is known whether that worked (r.handed) nothing is typed.
 // A helper agent of a session at rest can bring up a prompt too: neither the paste nor a held Enter goes in while one of its
 // steps has just begun (helperAsks, src/step-gate.js), a minute at most.
+// r.limited(): the plan's usage limit stopped it (src/plan-limit.js): a message would only fail, so it waits for the reset.
 // r.connectFirst(): a worker gets its Remote Control back before new work is typed, for a moment at most
 // (src/worker-remote.js).
 const { cleanCtl } = require('./safe-text');
@@ -56,7 +57,7 @@ function quietIdle(r, now = Date.now()) {
     now - (r.lastOut || 0) >= QUIET_MS && now - (r.lastHookAt || 0) >= QUIET_MS;
 }
 
-function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager && !r.handed && !(r.connectFirst && r.connectFirst()); }
+function canType(r) { return !!r.proc && !!r.ready && r.live === 'waiting' && !r.rcTyping && !r.enterOwed && !r.leftToManager && !r.handed && !(r.limited && r.limited()) && !(r.connectFirst && r.connectFirst()); }
 function pasteOf(text) { return '\x1b[200~' + cleanCtl(String(text)) + '\x1b[201~'; }
 
 // every message not sent yet, in order: the ones handed over but not confirmed, or the one pasted without its Enter, first
@@ -184,7 +185,7 @@ function createTyping({ log = () => {}, timers = { setTimeout, clearTimeout }, s
         if (no.notIdle && r.quietIdle) onNotIdle(r, label);
         return;
       }
-      const ok = r.enterOwed === o && r.proc === o.proc && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at) && !helperAsks(r);
+      const ok = r.enterOwed === o && r.proc === o.proc && !(r.limited && r.limited()) && r.ready && r.live === 'waiting' && !r.rcTyping && !((r.lastManagerInput || 0) > o.at) && !helperAsks(r);
       if (ok) { r.enterOwed = null; r.waitWhy = ''; o.proc.write('\r'); r.deliveredAt = Date.now(); log('typing: held Enter sent', label); onQueue(r, label); }
       else return; // looked at again at the next try
       if (r.queue.length) timers.setTimeout(() => flush(r, label), NEXT_MS);

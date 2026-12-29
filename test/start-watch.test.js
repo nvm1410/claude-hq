@@ -211,7 +211,7 @@ test('main: what counts as a question, and what the Team Lead is told', async ()
   assert.deepStrictEqual(await see('Paste code here >'), [false, true]);
   assert.strictEqual(o.mayAsk({ id: 't' }), true); assert.deepStrictEqual([set.at(-1), r.startMayAsk], ['needs_approval', true]);
   const rule = '─'.repeat(80); await see(`● Done.\r\n\r\n${rule}\r\n❯ \r\n${rule}\r\n\x1b[4;3H`); assert.strictEqual(o.mayAsk({ id: 't' }), false);
-  const why = partOf('main.js', 'function waitReason(', { R: () => r, prompting: new Map([['t', {}]]) }); r.proc = {}; r.live = 'starting';
+  const why = partOf('main.js', 'function waitReason(', { planLimit: { holds: () => false }, R: () => r, prompting: new Map([['t', {}]]) }); r.proc = {}; r.live = 'starting';
   assert.match(why({ id: 't' }, true), /only the manager can answer/); assert.strictEqual(why({ id: 'u' }, true), 'the session is starting');
   const waits = partOf('main.js', 'function startWaits(', { R: () => r, startOwes: () => 1, START_WAY_OUT: 'WAY OUT' });
   assert.match(waits({ id: 't' }), /once it is up\. Don't send it again\. WAY OUT/); r.startMayAsk = false; assert.match(waits({ id: 't' }), /once that is answered\. Don't send it again\.$/);

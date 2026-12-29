@@ -772,7 +772,7 @@ for (const ev of ['keydown', 'mousedown']) $('#panel').addEventListener(ev, () =
 let tabsKey = '', treeKey = '', boardKey = '';
 const tabsSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, (S.board[t.id] || {}).status, t.run, t.ctx, t.cwd, t.sessionId, t.resumeMissed ? t.resumeMissed.at : 0, t.waitingNotes]), S.activeTabId, S.closedLead, S.prevLeads]);
 const treeSig = () => JSON.stringify([S.roots, [...expanded], selected, S.tabs.map((t) => t.cwd)]);
-const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, t.cwd, !!t.closeWhenDone]), S.board, S.activeTabId, S.closedWorkers,
+const boardSig = () => JSON.stringify([S.tabs.map((t) => [t.id, t.name, t.live, t.keysRunning, t.role, t.cwd, !!t.closeWhenDone, t.limit]), S.board, S.activeTabId, S.closedWorkers,
   (S.lessons || []).filter((l) => l.status === 'proposed').map((l) => [l.id, !!l.flagged]), (S.running || []).filter((x) => x.status === 'running').length]);
 function render() {
   applyLayout();
@@ -1035,22 +1035,24 @@ function liveText(l) {
 }
 // at rest, but a command with keys (keys_run) it started still runs: it is at work, and says with what
 const keysOn = (t) => t.live === 'waiting' && t.keysRunning > 0;
-const dotOf = (t) => (keysOn(t) ? 'working' : t.live);
+const dotOf = (t) => (t.limit && t.live !== 'needs_approval' ? 'paused' : keysOn(t) ? 'working' : t.live);
 const KEYS_TEXT = 'Command running';
 // "Idle" only when its card asks for nothing
 function stateText(t) {
   const c = S.board[t.id] || {};
   if (keysOn(t)) return KEYS_TEXT + ' (with keys)';
-  return t.live === 'waiting' && ['needs_input', 'blocked'].includes(c.status) ? STATUS_TEXT[c.status] : liveText(t.live);
+  return t.live === 'waiting' && ['needs_input', 'blocked'].includes(c.status) ? STATUS_TEXT[c.ready ? 'ready' : c.status] : liveText(t.live);
 }
-const STATUS_TEXT = { working: 'Working', needs_input: 'Needs you', blocked: 'Blocked', done: 'Done', idle: 'Idle' };
+const STATUS_TEXT = { working: 'Working', needs_input: 'Needs you', ready: 'Ready for review', blocked: 'Blocked', done: 'Done', idle: 'Idle' };
 function bucket(t, c) {
-  if (t.live === 'needs_approval' || c.status === 'needs_input' || c.status === 'blocked') return 0;
-  if (t.live === 'working' || t.live === 'starting' || keysOn(t)) return 1;
-  if (c.status === 'done') return 3;
-  return 2;
+  const busy = t.live === 'working' || t.live === 'starting' || keysOn(t);
+  if (t.live === 'needs_approval' || (!c.ready && (c.status === 'needs_input' || c.status === 'blocked'))) return 0;
+  if (c.ready && !busy) return 1; // while it works again it stands under Working
+  if (busy || t.limit) return 2;
+  if (c.status === 'done') return 4;
+  return 3;
 }
-const BUCKETS = ['Needs you', 'Working', 'Idle or paused', 'Done'];
+const BUCKETS = ['Needs you', 'Ready for review', 'Working', 'Idle or paused', 'Done'];
 const openHist = new Set();
 const openCards = new Set(); // cards the manager unfolded (tab ids, or 'closed:<id>'); every card starts folded
 let fbOpen = null; // { id, kind, text } while the manager writes feedback on a card
@@ -1082,6 +1084,24 @@ function feedbackBox(t, c) {
   return box;
 }
 let boardDirty = false;
+// "Ready for review" (src/ready.js): what the manager's yes starts; unfolded also its links and what GitHub says
+function readyLines(card, c, isOpen) {
+  const n = h('div', 'readyl'), tx = h('div', isOpen ? null : 'one'); tx.append(h('b', null, 'With your yes: ')); withLinks(tx, c.ready.yes);
+  if (!isOpen) n.title = c.ready.yes; n.append(tx); card.append(n);
+  if (!isOpen || !(c.ready.links.length || c.ready.facts)) return;
+  const l = h('div', 'rlinks');
+  for (const x of c.ready.links) { const e = h('a', null, x.label); e.title = x.url; e.onclick = (ev) => { ev.stopPropagation(); hq.openUrl(x.url, 'board'); }; l.append(e); }
+  if (c.ready.facts) l.append(h('span', null, c.ready.facts));
+  card.append(l);
+}
+// sessions stopped by the plan's usage limit (src/plan-limit.js). auto: Claude Code says on its screen that it goes on
+const limitTime = (at) => { const d = new Date(Math.ceil(at / 60_000) * 60_000), tm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? tm : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + tm; };
+const limitLine = (t) => (t.limit.auto ? `Waits for the plan limit, goes on at ${limitTime(t.limit.until)}` : `Stopped by the plan limit until ${limitTime(t.limit.until)}`);
+function limitText(tabs) {
+  const part = (l, say) => (l.length ? say(l.length, limitTime(Math.max(...l.map((t) => t.limit.until)))) : '');
+  return [part(tabs.filter((t) => t.limit.auto), (n, at) => (n === 1 ? `1 session waits. It goes on by itself at ${at}.` : `${n} sessions wait. They go on by themselves at ${at}.`)),
+    part(tabs.filter((t) => !t.limit.auto), (n, at) => `${n === 1 ? '1 session is' : n + ' sessions are'} stopped until ${at}. The Team Lead is told then.`)].filter(Boolean).join(' ');
+}
 document.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('.fb') && boardDirty) setTimeout(() => { if (!document.activeElement || !document.activeElement.closest('.fb')) renderBoard(); }, 0); });
 function renderBoard() {
   if (!S) return;
@@ -1104,8 +1124,13 @@ function renderBoard() {
   rl.firstChild.textContent = `⏱ ${rn}`;
   rl.title = `${rn} running\nOpen Running: everything that keeps running on its own`;
   rl.onclick = () => showSection('running');
+  const lim = $('#limit'), limited = S.tabs.filter((t) => t.limit);
+  lim.classList.toggle('hidden', !limited.length);
+  lim.lastElementChild.textContent = limited.length ? limitText(limited) : '';
   const wrap = $('#cards');
+  const closed = (S.closedWorkers || []).filter((x) => !x.cleared);
   const items = S.tabs.map((t) => ({ t, c: S.board[t.id] || {} })).map((o) => ({ ...o, b: bucket(o.t, o.c) }));
+  for (const x of closed) if (x.card && x.card.ready) items.push({ x, t: { role: 'closed' }, c: x.card, b: 1 }); // closed, and still waits for the manager's yes
   items.sort((a, b) => a.b - b.b || (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
   // the Team Lead's card is pinned on top, whatever its state, outside the groups and their counts (the summary
   // at the top of the Board still counts it)
@@ -1113,24 +1138,26 @@ function renderBoard() {
   const asst = items.find((o) => o.t.role === 'assistant'); // and the Assistant's right under it
   const pinned = [lead, asst].filter(Boolean);
   const rest = items.filter((o) => !pinned.includes(o));
-  const all = [0, 0, 0, 0]; items.forEach((o) => all[o.b]++);
-  $('#boardCounts').textContent = all[0] ? `${all[0]} need you` : `${all[1]} working`;
+  const all = [0, 0, 0, 0, 0]; items.forEach((o) => all[o.b]++);
+  $('#boardCounts').textContent = [all[0] && `${all[0]} need you`, all[1] && (!all[0] || LAY.board > 290) && `${all[1]} ready`].filter(Boolean).join(' · ') || `${all[2]} working`;
   if (window.fitBoardHead) fitBoardHead();
-  const counts = [0, 0, 0, 0]; rest.forEach((o) => counts[o.b]++);
+  const counts = [0, 0, 0, 0, 0]; rest.forEach((o) => counts[o.b]++);
   const frag = document.createDocumentFragment();
   let g = -1;
   for (const o of [...pinned, ...rest]) {
     const { t, c, b } = o;
-    if (!pinned.includes(o) && b !== g) { g = b; frag.append(h('div', 'group', `${BUCKETS[b]} · ${counts[b]}`)); }
+    if (!pinned.includes(o) && b !== g) { g = b; frag.append(h('div', 'group' + (b === 1 ? ' rdy' : ''), `${BUCKETS[b]} · ${counts[b]}`)); }
+    if (o.x) { frag.append(closedCard(o.x)); continue; }
+    const isReady = !!c.ready && b === 1;
     const st = t.live === 'needs_approval' ? 'needs' : c.status || 'idle';
     // folded (default): dot, name, one-line headline, thin progress bar, and "Needs you" only when there is something;
     // a click unfolds the rest (summary, next steps, folder, history, 👍/👎). The name opens the session's tab.
     const isOpen = openCards.has(t.id) || (fbOpen && fbOpen.id === t.id);
-    const card = h('div', `card s-${st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
+    const card = h('div', `card s-${isReady ? 'ready' : st}` + (t.id === S.activeTabId ? ' active' : '') + (isOpen ? ' open' : ' folded'));
     const top = h('div', 'top');
     const asks = ['needs_input', 'blocked'].includes(c.status);
-    const pillState = t.live === 'needs_approval' ? 'needs_approval' : (t.live === 'working' || t.live === 'starting' || c.held || (keysOn(t) && !asks)) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
-    const pillText = t.live === 'needs_approval' ? 'Approve in terminal' : c.held ? 'Message on its way' : keysOn(t) && !asks ? KEYS_TEXT : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
+    const pillState = isReady ? 'rdy' : t.live === 'needs_approval' ? 'needs_approval' : t.limit && !asks ? 'working' : (t.live === 'working' || t.live === 'starting' || c.held || (keysOn(t) && !asks)) ? 'working' : c.status === 'done' ? 'done' : (c.status === 'needs_input' || c.status === 'blocked') ? c.status : t.live;
+    const pillText = isReady ? 'Ready for review' : t.live === 'needs_approval' ? 'Approve in terminal' : t.limit && !asks ? 'Plan limit' : c.held ? 'Message on its way' : keysOn(t) && !asks ? KEYS_TEXT : (c.status === 'needs_input' || c.status === 'blocked') ? STATUS_TEXT[c.status] : c.status === 'done' && t.live !== 'working' ? 'Done' : liveText(t.live);
     const dot = h('span', 'dot ' + dotOf(t)); dot.title = keysOn(t) ? stateText(t) : pillText;
     const who = nameInto(h('span', 'who'), t.name, t.role === 'lead' ? '★ ' : t.role === 'assistant' ? '◆ ' : ''); who.title = t.name + '\nOpen its tab';
     who.onclick = (e) => { e.stopPropagation(); hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
@@ -1142,7 +1169,9 @@ function renderBoard() {
     if (isOpen) card.append(h('div', 'where', t.cwd));
     if (c.headline) { const hl = withLinks(h('div', 'hl' + (isOpen ? '' : ' one')), c.headline); if (!isOpen) hl.title = c.headline; card.append(hl); }
     if (typeof c.progress === 'number') { const bar = h('div', 'bar'); const i = h('i'); i.style.width = c.progress + '%'; bar.append(i); card.append(bar); }
-    if (c.needs) { const n = h('div', 'needs'), tx = h('div', isOpen ? null : 'one'); tx.append(h('b', null, 'Needs you: ')); withLinks(tx, c.needs); if (!isOpen) n.title = c.needs; n.append(tx); card.append(n); }
+    if (t.limit) card.append(h('div', 'limitl', limitLine(t)));
+    if (c.ready) readyLines(card, c, isOpen);
+    else if (c.needs) { const n = h('div', 'needs'), tx = h('div', isOpen ? null : 'one'); tx.append(h('b', null, 'Needs you: ')); withLinks(tx, c.needs); if (!isOpen) n.title = c.needs; n.append(tx); card.append(n); }
     card.onclick = () => { if (String(getSelection())) return; if (openCards.has(t.id)) openCards.delete(t.id); else openCards.add(t.id); renderBoard(); };
     card.ondblclick = () => { hq.activate(t.id); setTimeout(() => focusTerm(t.id), 30); };
     if (!isOpen) { frag.append(card); continue; }
@@ -1181,24 +1210,24 @@ function renderBoard() {
   }
   // sessions closed with their card kept (keep_card, or from before 0.6.1): the last card stays, dimmed, with the
   // lead's summary, until it is cleared. Cleared ones are reopened from the folder tree (right-click a folder).
-  const closed = (S.closedWorkers || []).filter((x) => !x.cleared);
-  if (closed.length) {
-    frag.append(h('div', 'group', `Closed · ${closed.length}`));
-    for (const x of closed) {
+  const shut = closed.filter((x) => !(x.card && x.card.ready));
+  if (shut.length) frag.append(h('div', 'group', `Closed · ${shut.length}`), ...shut.map(closedCard));
+  function closedCard(x) {
       const c = x.card || {};
       const key = 'closed:' + x.id, isOpen = openCards.has(key);
-      const card = h('div', 'card closed' + (isOpen ? ' open' : ' folded'));
+      const card = h('div', 'card closed' + (c.ready ? ' s-ready' : '') + (isOpen ? ' open' : ' folded'));
       const top = h('div', 'top');
       const who = nameInto(h('span', 'who'), x.name); who.title = x.name;
       top.append(h('span', 'dot closed'), who, h('span', 'chev', isOpen ? '▾' : '▸'));
       card.append(top);
-      if (isOpen) { const st1 = h('div', 'state'); st1.append(h('span', 'pill closed', 'Closed')); card.append(st1); }
+      if (isOpen) { const st1 = h('div', 'state'); if (c.ready) st1.append(h('span', 'pill rdy', 'Ready for review')); st1.append(h('span', 'pill closed', 'Closed')); card.append(st1); }
       card.onclick = () => { if (String(getSelection())) return; if (openCards.has(key)) openCards.delete(key); else openCards.add(key); renderBoard(); };
-      const line = x.summary || c.headline;
-      if (!isOpen) { if (line) { const hl = h('div', 'hl one', line); hl.title = line; card.append(hl); } frag.append(card); continue; }
+      const line = (!c.ready && x.summary) || c.headline;
+      if (!isOpen) { if (line) { const hl = h('div', 'hl one', line); hl.title = line; card.append(hl); } if (c.ready) readyLines(card, c, false); return card; }
       card.append(h('div', 'where', x.cwd));
       if (x.summary) card.append(h('div', 'hl', x.summary));
       if (c.headline && c.headline !== x.summary) card.append(h('div', 'sum', 'Last card: ' + c.headline));
+      if (c.ready) readyLines(card, c, true);
       const meta = h('div', 'meta');
       meta.append(h('span', null, `closed by ${x.closedBy === 'manager' ? 'you' : x.closedBy || 'Team Lead'} · ${ago(x.closedAt)}`));
       if (x.run) meta.append(h('span', null, `ran on ${x.run}${typeof x.ctx === 'number' ? ` · ${Math.round(x.ctx / 1000)}k context` : ''}`));
@@ -1208,8 +1237,7 @@ function renderBoard() {
       cl.onclick = (e) => { e.stopPropagation(); hq.clearClosed(x.id); };
       meta.append(ro, cl);
       card.append(meta);
-      frag.append(card);
-    }
+      return card;
   }
   const top = wrap.scrollTop; // keep the manager's place in a long board across re-renders
   wrap.replaceChildren(frag);

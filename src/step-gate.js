@@ -30,6 +30,7 @@ function hook(r, ev, now = Date.now()) {
 }
 function started(r) { r.steps = null; } // a new Claude in the tab
 function mayAsk(r, now = Date.now()) {
+  if (r.limited && r.limited()) return true; // it waits for the plan's limit, and a key of HQ's could end that wait (src/plan-limit.js)
   for (const [id, s] of r.steps || []) { if (now - s.at < ASK_MS) return true; r.steps.delete(id); }
   return false;
 }

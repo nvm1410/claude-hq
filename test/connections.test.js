@@ -91,7 +91,7 @@ test('"close when done" sees a prompt, the manager\'s typing, text waiting in th
 });
 
 test('list_sessions says which worker closes by itself, and that its tab in front keeps it open', async () => {
-  const list = (activeTabId, closeWhenDone) => partOf('main.js', 'async function callTool(', { isLead: () => true, state: { tabs: [{ id: 'a', name: 'W', cwd: 'D:\\x', closeWhenDone }], board: {}, activeTabId }, runTag: () => '', ctxLabel: () => '', liveLabel: String, liveNow: () => 'idle', skippedMark: () => '', waitingLine: () => '', recentlyClosed: () => '', prompts: {}, log: () => {} })({ id: 'l', role: 'lead' }, 'list_sessions', {});
+  const list = (activeTabId, closeWhenDone) => partOf('main.js', 'async function callTool(', { ready: require('../src/ready'), isLead: () => true, state: { tabs: [{ id: 'a', name: 'W', cwd: 'D:\\x', closeWhenDone }], board: {}, activeTabId }, runTag: () => '', ctxLabel: () => '', liveLabel: String, liveNow: () => 'idle', skippedMark: () => '', waitingLine: () => '', recentlyClosed: () => '', prompts: {}, log: () => {} })({ id: 'l', role: 'lead' }, 'list_sessions', {});
   assert.doesNotMatch(await list('a'), /closes by itself/);
   assert.match(await list('b', { at: 1 }), /closes by itself when it has finished \(close_session\)$/);
   assert.match(await list('a', { at: 1 }), /closes by itself .*its tab is the one in front, as now$/);

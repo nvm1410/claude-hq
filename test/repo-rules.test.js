@@ -37,7 +37,7 @@ test('new CSS rules are scoped under their component\'s id (#actbar .act), never
 // text boxes that show the manager's own text (board cards, needs box, Playbook rows, Running rows, Keys): a long
 // unbroken string (a 120-character URL) must wrap, never widen the panel. npm run test:ui checks it on screen with
 // copies of the real lessons.json and running.json at the narrowest width.
-const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next', '#cards .card .skipd',
+const WRAPPING = ['#cards .card .hl', '#cards .card .sum', '#cards .card .needs', '#cards .card .next', '#cards .card .skipd', '#cards .card .readyl', '#cards .card .rlinks', '#cards .card .limitl', '#limit',
   '#pbView .lesson .ltext', '#pbView .lesson .lwhy', '#pbView .lmeta .lfolder', '.rline .rv', '.rhrow .rhy',
   '#todo .ttext', '#todo .twho', '#todo .tq', '#todo .topts', '#todo .tmeta', '#keysView .kname', '#keysView .kprojs', '.modal .mbody', '#phoneBox .pname',
   '#search .sinfo', '#search .sname', '#search .smeta', '#search .ssnip', '#convo .cname', '#convo .cmeta', '#convo .ctext', '#wlock .wtext'];

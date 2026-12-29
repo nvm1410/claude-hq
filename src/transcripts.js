@@ -117,4 +117,7 @@ function lastContext(sessionId, hint) {
   return null;
 }
 
-module.exports = { find, read, lastContext };
+// the end of the conversation file as it stands there; '' when there is none
+function lastText(sessionId, hint, bytes = 200_000) { const file = find(sessionId, hint); try { return file ? tail(file, bytes) : ''; } catch { return ''; } }
+
+module.exports = { find, read, lastContext, lastText };

@@ -2,6 +2,7 @@
 const test = require('node:test'), assert = require('node:assert');
 const { partOf } = require('./helpers/part-of');
 const notices = require('../src/notices');
+const ready = require('../src/ready');
 
 // the real setLive with a pretend window; said = the notifications
 function bench(role = 'worker', o = {}) {
@@ -21,11 +22,12 @@ test('a worker that finished makes no notification; the Team Lead and the Assist
   }
 });
 test('a worker that needs input or is blocked makes no notification, the Assistant does, unless skipped', () => {
-  const said = [], opts = (skip) => partOf('main.js', 'const delivery = createDelivery(', { createDelivery: (x) => x, notices, skipped: { isSkipped: () => skip }, notify: (...a) => said.push(a[0]), R: 0, log: 0, queueChanged: 0, flushQueue: 0 }, { end: '\n});', wrap: (s) => s.replace('const delivery = ', '').replace(/;$/, '') });
+  const said = [], opts = (skip) => partOf('main.js', 'const delivery = createDelivery(', { createDelivery: (x) => x, notices, ready, skipped: { isSkipped: () => skip }, notify: (...a) => said.push(a[0]), R: 0, log: 0, queueChanged: 0, flushQueue: 0 }, { end: '\n});', wrap: (s) => s.replace('const delivery = ', '').replace(/;$/, '') });
   for (const status of ['needs_input', 'blocked']) for (const role of ['worker', undefined]) opts(false).notify({ name: 'W', role }, { status, needs: 'x' });
   assert.deepStrictEqual(said, []);
   opts(false).notify({ name: 'A', role: 'assistant' }, { status: 'needs_input', needs: 'x' }); opts(false).notify({ name: 'A', role: 'assistant' }, { status: 'blocked', needs: 'x' });
   opts(true).notify({ name: 'A', role: 'assistant' }, { status: 'blocked', needs: 'x' });
+  opts(false).notify({ name: 'A', role: 'assistant' }, ready.put({}, ready.make({ on_yes: 'x' }))); // ready for review waits on the Board, without a notification
   assert.deepStrictEqual(said, ['A: needs you', 'A: blocked']);
 });
 test('a question only the manager can answer makes one for any session', () => {

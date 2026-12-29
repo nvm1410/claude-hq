@@ -21,6 +21,9 @@ const { createPasteTrace, createClipHelper } = require('./paste');
 const { createKeys } = require('./keys');
 const { createPhone } = require('./phone');
 const stepGate = require('./step-gate');
+const ready = require('./ready');
+const planLimit = require('./plan-limit');
+const { createGithub, devRun } = require('./github');
 const { createPhoneActions } = require('./phone-actions');
 const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
@@ -190,7 +193,7 @@ function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300);
 // ---------------------------------------------------------------- runtime (not persisted)
 const rt = new Map(); // tabId -> { proc, buf, live, queue[], ready, startedAt }
 function R(tabId) {
-  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId) });
+  if (!rt.has(tabId)) rt.set(tabId, { proc: null, buf: '', live: 'paused', queue: [], ready: false, connectFirst: () => remotes.connectFirst(tabId), limited: () => { const t = tabById(tabId); return !!t && planLimit.holds(t); } });
   return rt.get(tabId);
 }
 const BUF_MAX = 400_000;
@@ -219,7 +222,7 @@ function publicState() {
     activeTabId: state.activeTabId, layout: state.layout, board: Object.fromEntries(Object.entries(state.board).map(([id, c]) => [id, cardView(id, c)])),
     closedLead: state.closedLead ? { name: state.closedLead.tab.name, closedAt: state.closedLead.closedAt, pending: (state.closedLead.pending || []).length } : null,
     prevLeads: (state.prevLeadSessions || []).length,
-    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: c.card, closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
+    closedWorkers: (state.closedWorkers || []).map(c => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, card: ready.view(c.card, github.pr), closedAt: c.closedAt, closedBy: c.closedBy, summary: c.summary, cleared: !!c.cleared, run: runTag(c.tab), ctx: c.tab.ctx ?? null })),
     tabs: state.tabs.map(({ lessonsHad, ...t }) => ({ ...t, live: R(t.id).live, ...(keys.running(t.id).length ? { keysRunning: keys.running(t.id).length } : {}), ...(typeLock.isWorker(t) ? { typing: typeLock.locked(t) ? 'locked' : 'open' } : {}), run: runTag(t), ...(R(t.id).hint ? { waitingNotes: R(t.id).hint } : {}), ...(t.role === 'lead' && resumeMissed ? { resumeMissed } : {}) })),
     autoResumeLead: state.autoResumeLead !== false,
     lessons: lessons.snapshot(), lessonCategories: CATEGORIES, lessonsSinceCompact: lessons.sinceCompact(), compactEvery: COMPACT_EVERY, promoteFile: promoteFile(),
@@ -235,7 +238,7 @@ function publicState() {
 }
 // the card as the manager sees it: an ask that a waiting message may answer is not shown yet (src/note-hold.js), one
 // the manager skipped not any more (src/skipped.js)
-const cardView = (id, c = state.board[id]) => skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0));
+const cardView = (id, c = state.board[id]) => ready.view(skipped.view(tabById(id), hold.view(tabById(id), c, rt.has(id) ? pending(R(id)).length : 0)), github.pr);
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
 // Never added here: keys or key names, notes, transcripts, terminal output (also not what a prompt asks), hq.log, task
@@ -243,15 +246,15 @@ const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the m
 // them, and such a text can name a file, an address or a key.
 const folderName = (p) => (p ? path.basename(String(p).replace(/[\\/]+$/, '')) || String(p) : '');
 function phoneSnapshot() {
-  const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '',
+  const card = (c) => ({ status: c.status || '', headline: c.headline || '', needs: c.needs || '', summary: c.summary || '', ...(c.ready ? { ready: { yes: c.ready.yes, links: c.ready.links.map((l) => l.label), facts: c.ready.facts || '' } } : {}),
     next: c.next || '', progress: typeof c.progress === 'number' ? c.progress : null, updatedAt: c.updatedAt || null });
   const board = state.tabs.map((t) => ({ id: t.id, name: t.name, role: t.role === 'lead' ? 'lead' : 'worker', folder: folderName(t.cwd),
     live: liveNow(t), app: remotes.isActive(t), closed: false, ...card(cardView(t.id) || {}) }));
   for (const x of state.closedWorkers || []) {
     if (x.cleared) continue;
-    const c = card(x.card || {});
+    const c = card(ready.view(x.card, github.pr) || {});
     board.push({ id: x.tab.id, name: x.tab.name, role: 'worker', folder: folderName(x.tab.cwd), live: 'closed', closed: true, ...c,
-      headline: x.summary || c.headline, needs: '', closedAt: x.closedAt || null });
+      headline: (!c.ready && x.summary) || c.headline, needs: c.ready ? c.needs : '', closedAt: x.closedAt || null });
   }
   const pieces = running.snapshot().map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, short: p.short || '',
     where: p.where || '', schedule: p.schedule || '', cost: p.cost || '', notes: p.notes || '', project: folderName(p.project), updatedAt: p.updatedAt || null }));
@@ -344,7 +347,7 @@ function setLive(tab, live, ask = '') {
   push();
   if (live === 'needs_approval') r.permSeq = (r.permSeq || 0) + 1; // an Enter typed by HQ must not land on it
   if ((r.queue.length || r.enterOwed) && live === 'waiting') setTimeout(() => flushQueue(tab), 1200);
-  if (live === 'needs_approval') { if (notices.due(r, ask)) notify(...askNotice(tab)); } else if (notices.forManager(tab) && live === 'waiting' && prev === 'working' && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
+  if (live === 'needs_approval') { if (notices.due(r, ask)) notify(...askNotice(tab)); } else if (notices.forManager(tab) && live === 'waiting' && prev === 'working' && !tab.limit && win && !win.isFocused() && !r.queue.length && !r.enterOwed) notify(`${tab.name} finished`, (state.board[tab.id] || {}).headline || 'Waiting for you.', tab.id);
 }
 const askNotice = (tab) => [`${tab.name} needs your approval`, 'A session is waiting for you to allow an action.', tab.id];
 function notify(title, body, tabId) {
@@ -543,6 +546,7 @@ function writeSessionFiles(tab) {
       PreToolUse: hook(), PostToolUseFailure: hook(), SubagentStop: hook(), // may a prompt come up now? (src/step-gate.js)
       PostToolBatch: hook(), // between two steps: HQ's answer may carry a message of the Team Lead (src/step-delivery.js)
       PermissionRequest: hook(), Notification: hook(), Stop: hook(), SessionEnd: hook(),
+      StopFailure: hook(), // the plan's usage limit ended the turn (src/plan-limit.js)
     },
   };
   const mcpPath = path.join(dir, 'mcp.json');
@@ -807,12 +811,13 @@ const delivery = createDelivery({
   R, log, changed: () => changed(), queueChanged, waitReason: (t) => waitReason(t, true), flush: flushQueue,
   card: (t) => state.board[t.id], alive: (t) => tabById(t.id) === t,
   report: (t, why) => reportToLead(t, why),
-  notify: (t, c) => !notices.forManager(t) || skipped.isSkipped(t, c.needs) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
+  notify: (t, c) => !notices.forManager(t) || skipped.isSkipped(t, c.needs) || ready.isReady(c) || notify(`${t.name}: ${c.status === 'blocked' ? 'blocked' : 'needs you'}`, c.needs || c.headline, t.id),
 });
 // why its messages wait, for the hint on the tab and the note to the Team Lead
 function waitReason(tab, forLead = false) {
   const r = R(tab.id);
   if (r.startWait) return r.startWait.why + '; the session starts right after';
+  if (planLimit.holds(tab)) return `the plan's usage limit is reached until ${planLimit.clock(tab.limit.until)}`;
   if (r.startFailed) return 'the session did not come up: ' + r.startFailed;
   if (r.proc && !r.ready && prompting.has(tab.id)) return forLead ? 'it asks something at its start that only the manager can answer' : 'it waits for your answer';
   return !r.proc ? 'the session is not running' : !r.ready || r.live === 'starting' ? 'the session is starting' : r.live === 'working' ? 'it is working' : r.live === 'needs_approval' ? (forLead ? 'it is at a prompt only the manager can answer' : 'it waits for your answer') : r.waitWhy || (r.leftToManager ? 'there is unsent text in its input box' : '');
@@ -874,11 +879,41 @@ function dropCloseRequests() {
   log('close when done: requests dropped at the restart');
   R(l.id).queue.push(cleanCtl(note)); queueChanged(l);
 }
+// A session stopped by the plan's usage limit (src/plan-limit.js). Its conversation file has the reset time a moment later.
+async function limitHit(tab, tries = 12) {
+  for (let i = 0; i < tries; i++) {
+    const until = planLimit.resetOf(transcripts.lastText(tab.sessionId, tab.transcriptPath));
+    if (until) { planLimit.hit(tab, until); log('plan limit:', tab.name, 'stopped until', new Date(until).toISOString()); changed(); return; }
+    await new Promise((ok) => setTimeout(ok, 250));
+    if (tabById(tab.id) !== tab) return;
+  }
+  log('plan limit:', tab.name, 'was refused, but no reset time is in its conversation');
+}
+async function lookAtLimits() {
+  const over = [];
+  for (const t of state.tabs.slice()) {
+    if (!t.limit || t.limit.dev) continue; // dev: drawn by the dev command "limit"
+    const r = rt.get(t.id), live = r && r.proc && r.screen;
+    if (live) await r.screen.settle();
+    if (!t.limit) continue;
+    const x = planLimit.look(t, live && r.screen ? r.screen.snap() : null);
+    if (x.changed) changed();
+    if (x.rest && r.live === 'working') setLive(t, 'waiting'); // no Stop hook came
+    if (x.over) over.push(t);
+  }
+  if (!over.length) return;
+  const note = planLimit.note(over.filter((t) => t.role !== 'assistant'));
+  log('plan limit: over, not gone on:', over.map((t) => t.name).join(', '));
+  for (const t of over) { delete t.limit; if (rt.has(t.id)) R(t.id).restAt = Date.now(); } // the idle note (10 minutes) counts from here
+  changed();
+  if (note) tellLead(note);
+}
 let quietBusy = false;
 setInterval(async () => {
   if (quietBusy) return;
   quietBusy = true;
   try {
+    await lookAtLimits();
     for (const t of state.tabs) {
       const r = rt.get(t.id);
       if (!r) continue;
@@ -886,10 +921,10 @@ setInterval(async () => {
       waitingHint(t);
       if (t.held || pending(r).length) delivery.ask(t, 'tick', t.held ? await idleInFact(r) : false);
       r.quietRest = await idleInFact(r); // also for src/worker-remote.js
-      const note = idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
+      const note = !t.limit && idleNote.look(t, r, { card: state.board[t.id], pending: pending(r).length, prompt: prompting.has(t.id), quiet: r.quietRest, run: runTag(t) });
       if (note) { log('idle note:', t.name, '- background:', r.background ?? 'not known'); save(); toItsLead(t, note); }
       if (rt.get(t.id) !== r || !r.screen) continue;
-      if (t.closeWhenDone && await closeIfDone(t, r)) break; // the list of tabs changed: go on in 2 s
+      if (t.closeWhenDone && !t.limit && await closeIfDone(t, r)) break; // the list of tabs changed: go on in 2 s
       if (r.live === 'waiting' && (r.queue.length || r.enterOwed) && !r.flushing) flushQueue(t); // it waited for an empty input box: try again
       const quiet = quietIdle(r);
       if (!quiet && !r.leftToManager) continue;
@@ -1085,6 +1120,7 @@ function closeTab(tabId, by = 'manager') {
   // a note still held (src/note-hold.js) is not lost with the tab; a tab the Team Lead closes itself needs none
   if (closing && closing.held && by !== 'lead') reportToLead(closing, unsent.length ? 'its tab was closed' : '');
   if (closing) delete closing.held;
+  if (closing) delete closing.limit;
   killPty(tabId);
   disposeScreen(tabId);
   rt.delete(tabId);
@@ -1111,11 +1147,13 @@ function capClosed(list) {
   return keep;
 }
 function closeWorker(tab, by, summary, { keepCard = false } = {}) {
+  const forReady = !keepCard && ready.isReady(state.board[tab.id]); // still waits for the manager's yes: it stays on the board (src/ready.js)
+  if (forReady) keepCard = true;
   // initialTask is dropped: a reopen whose conversation is gone must open an empty session, never re-run the old brief
-  const entry = { tab: { ...tab, initialTask: null, held: undefined, closeWhenDone: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600) };
+  const entry = { tab: { ...tab, initialTask: null, held: undefined, closeWhenDone: undefined, limit: undefined }, card: state.board[tab.id] || null, closedAt: Date.now(), closedBy: by, summary: String(summary || '').trim().slice(0, 600), ...(forReady ? { forReady } : {}) };
   if (!keepCard) { entry.cleared = true; entry.clearedAt = entry.closedAt; }
   state.closedWorkers = capClosed([entry, ...(state.closedWorkers || []).filter(c => c.tab.id !== tab.id)]);
-  closeTab(tab.id, 'lead');
+  closeTab(tab.id, by === 'manager' ? 'manager' : 'lead');
   log('worker closed', tab.name, tab.sessionId, 'by', by, keepCard ? '(card kept)' : '(card cleared)');
   return entry;
 }
@@ -1218,13 +1256,15 @@ function newLeadConversation(swapBack) {
 }
 
 // ---------------------------------------------------------------- board
-function boardUpdate(tab, a) {
+// told: the Team Lead does it itself (mark_ready), so it gets no note about it
+function boardUpdate(tab, a, { by = '', told = false } = {}) {
   const prev = state.board[tab.id] || { history: [] };
   a = { ...a };
   for (const k of ['summary', 'needs_from_manager', 'next_steps']) if (a[k] != null) a[k] = cleanCtl(String(a[k])).slice(0, 4000);
   if (a.headline != null) a.headline = cleanLine(String(a.headline)).slice(0, 400);
-  const card = {
-    ...prev,
+  const asks = a.status === 'ready' ? ready.make(a, { prev: ready.isReady(prev) ? prev.ready : null, by: by || tab.name }) : null;
+  let card = {
+    ...ready.strip(prev),
     status: a.status || prev.status || 'working',
     headline: a.headline ?? prev.headline ?? '',
     summary: a.summary ?? prev.summary ?? '',
@@ -1234,13 +1274,42 @@ function boardUpdate(tab, a) {
     updatedAt: Date.now(),
   };
   card.history = [{ at: card.updatedAt, status: card.status, headline: card.headline }, ...(prev.history || [])].slice(0, 30);
+  if (asks) { card = ready.put(card, asks); setTimeout(lookAtReady, 0); }
   if (skipped.isOver(tab, card.needs)) { if (!tab.skipped.told) tellTicks(); skipped.unskip(tab); } // it asks for something different
   state.board[tab.id] = card;
   changed();
   if (card.status === 'done') tickNotes(tab, card.updatedAt);
   delivery.settleHanded(tab);
+  if (told) return cardTold(tab);
   delivery.ask(tab, 'card'); // shows it to the manager and tells the Team Lead, unless a message for this session still waits
 }
+
+// nobody hears of this card any more: it was changed by the one who would, or by GitHub's answer
+function cardTold(tab) { const c = state.board[tab.id]; tab.lastReported = tab.announced = c.status + '|' + c.updatedAt; delete tab.held; save(); }
+// Pull requests of the cards that are ready for review: merged or closed ones leave the group by themselves (src/ready.js).
+// GitHub is asked only while there is such a card, and nothing but its state is read (src/github.js).
+const github = createGithub({ log, onChange: () => push(), ...(DEV ? { run: devRun(process.env.HQ_DEV_GH || '') } : {}) });
+const readyCards = () => [...state.tabs.map((t) => state.board[t.id]), ...(state.closedWorkers || []).filter((c) => !c.cleared).map((c) => c.card)].filter(ready.isReady);
+async function lookAtReady() {
+  const urls = readyCards().flatMap(ready.prsOf).map((p) => p.url);
+  if (!urls.length) return;
+  await github.refresh(urls);
+  let news = false;
+  for (const t of state.tabs) {
+    const c = state.board[t.id], o = ready.outcome(c, github.pr); if (!o) continue;
+    state.board[t.id] = ready.settled(c, o); cardTold(t); news = true;
+    log('ready:', t.name, '-', o.text);
+    if (o.merged) tickNotes(t, Date.now());
+  }
+  for (const x of [...(state.closedWorkers || [])]) {
+    const o = x.cleared ? null : ready.outcome(x.card, github.pr); if (!o) continue;
+    x.card = ready.settled(x.card, o); news = true;
+    log('ready:', x.tab.name, '(closed) -', o.text);
+    if (x.forReady) clearClosedCard(x);
+  }
+  if (news) changed();
+}
+setInterval(() => { lookAtReady().catch((e) => log('ready:', e.message)); }, 30_000).unref();
 
 // A task line sent to this session (with a → chip, from a version that had the per-line ▶) ticks itself when the session's card turns done.
 function tickNotes(tab, at) {
@@ -1281,11 +1350,13 @@ function reportToLead(tab, waits = '') {
 }
 
 // ---------------------------------------------------------------- MCP tools
-const STATUS = ['working', 'needs_input', 'blocked', 'done'];
+const STATUS = ['working', 'needs_input', 'ready', 'blocked', 'done'];
+const ON_YES = { type: 'string', description: 'For status ready: one short sentence, what the manager\'s yes starts, e.g. "The new opening hours go live."' };
+const READY_LINKS = { type: 'array', description: 'For status ready: what the manager can look at, 5 at most: the pull request, a test page.', items: { type: 'object', properties: { url: { type: 'string' }, label: { type: 'string', description: 'Two or three words, e.g. "Test page". Not needed for a pull request.' } }, required: ['url'] } };
 const { KINDS: RUN_KINDS, STATUSES: RUN_STATUSES } = require('./running');
 const T = {
   board_update: {
-    description: 'Post your status card for a busy manager who does not read code: plain words, no jargon, no file dumps. Only the headline (one line, longer is cut off) and needs_from_manager show; the rest is folded. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish.',
+    description: 'Post your status card for a busy manager who does not read code: plain words, no jargon, no file dumps. Only the headline (one line, longer is cut off) and needs_from_manager show; the rest is folded. Call it when you start a task, at real milestones, whenever you need the manager, and when you finish. Status ready = "Ready for review": the work is finished and checked, and only the manager\'s yes is missing for it to go live (merge, deploy, install, send). It is a request, not an approval: wait for the yes. A question or a choice is needs_input.',
     inputSchema: { type: 'object', properties: {
       status: { type: 'string', enum: STATUS },
       headline: { type: 'string', description: 'Max ~10 words: what you are doing, or the result. Details go in summary.' },
@@ -1293,6 +1364,7 @@ const T = {
       needs_from_manager: { type: 'string', description: 'One short sentence: exactly what you need (decision, access, approval). Empty if nothing.' },
       next_steps: { type: 'string', description: 'One or two sentences.' },
       progress: { type: 'number', description: 'Rough percent, 0-100.' },
+      on_yes: ON_YES, links: READY_LINKS,
     }, required: ['status', 'headline'] },
   },
   announce_restart: {
@@ -1462,6 +1534,14 @@ const LEAD_T = {
       when_done: { type: 'boolean', description: 'true: if it is still busy, close it by itself once it has finished: card on done, idle, nothing of its own running, no question or request for the manager open. false: take such a request back.' },
     }, required: ['session', 'summary'] },
   },
+  mark_ready: {
+    description: 'Put a worker\'s card, open or closed, under "Ready for review" on the manager\'s board, after you checked its work yourself or had it checked: finished work that waits only for the manager\'s yes to go live. It is a request, not an approval: nothing goes live before the manager says yes. The card leaves the group by itself when its pull requests are merged or closed.',
+    inputSchema: { type: 'object', properties: {
+      session: { type: 'string', description: 'Session name or id.' },
+      on_yes: ON_YES, links: READY_LINKS,
+      headline: { type: 'string', description: 'A new headline for the card, max ~10 words. Left out, the old one stays.' },
+    }, required: ['session', 'on_yes'] },
+  },
   clear_card: {
     description: 'Clear the card of an already closed worker session from the board (the cards under Closed). The conversation is kept and can still be reopened from the folder tree. Give session (name or id of the closed card), or all: true to clear every closed card. Only closed sessions\' cards; it never touches open sessions.',
     inputSchema: { type: 'object', properties: {
@@ -1572,7 +1652,7 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'board_update':
       if (!STATUS.includes(a.status)) throw new Error('status must be one of ' + STATUS.join(', '));
       boardUpdate(tab, a);
-      return 'Board updated.';
+      return a.status === 'ready' ? 'Board updated: the card stands under "Ready for review". This is a request, not an approval: wait for the manager\'s yes.' : 'Board updated.';
     case 'announce_restart': {
       const m = restartNote.makeMarker({ reason: a.reason, version: a.version, current: app.getVersion(), by: tab.name, busy: busyNow(), pid: process.pid });
       restartNote.writeMarker(DATA, m);
@@ -1587,7 +1667,7 @@ async function callTool(tab, name, a = {}, call = null) {
     case 'list_sessions':
       return state.tabs.map(t => {
         const c = state.board[t.id] || {};
-        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}${t.closeWhenDone ? `\n  closes by itself when it has finished (close_session)${state.activeTabId === t.id ? '; not while its tab is the one in front, as now' : ''}` : ''}`;
+        return `- ${t.name} [id ${t.id}]${t.id === tab.id ? ' (you)' : ''}${t.role === 'lead' ? ' (team lead)' : t.role === 'assistant' ? ' (the manager\'s assistant)' : ''}\n  folder: ${t.cwd}\n  runs on: ${runTag(t)} | context: ${ctxLabel(t.ctx)}\n  live: ${liveLabel(liveNow(t))} | board: ${ready.isReady(c) ? 'ready for review' : c.status || '-'} — ${c.headline || ''}${c.needs ? `\n  needs from manager: ${c.needs}${skippedMark(t, c)}` : ''}${waitingLine(t)}${t.closeWhenDone ? `\n  closes by itself when it has finished (close_session)${state.activeTabId === t.id ? '; not while its tab is the one in front, as now' : ''}` : ''}`;
       }).join('\n') + recentlyClosed(a.closed === true) || 'No sessions.';
     case 'read_session': {
       const n = Math.max(1, Math.min(200, a.last_messages || 10));
@@ -1707,8 +1787,10 @@ async function callTool(tab, name, a = {}, call = null) {
         return `"${t.name}" is ${liveLabel(live)}. It is closed by itself about 15 seconds after it has finished (card on done, idle, nothing of its own running), and stays open as long as it waits for the manager, its tab is the one in front, or the manager may be typing in it. If only the manager's tab or typing keeps a finished one open for 30 minutes, you are told once. You need not look again; when_done: false takes this back.`;
       }
       if (!a.force && (busy || keysOn)) throw new Error(`"${t.name}" is ${busy ? liveLabel(live) : 'still running a keys_run command'}, so it was not closed. Pass when_done: true to have it closed by itself once it has finished, or force: true only if the manager asked for it.`);
+      const waits = ready.isReady(card);
       updateContext(t, true);
       closeWorker(t, 'Team Lead', summary, { keepCard });
+      if (waits) return `Closed "${t.name}". Its card stays on the board under "Ready for review" until the manager has decided, or its pull requests are merged or closed. The conversation is kept.`;
       return `It ran on ${runTag(t)} (context ${ctxLabel(t.ctx)}). ` + (keepCard
         ? `Closed "${t.name}". Its card stays on the board under Closed with your summary (clear it later with clear_card); the conversation is kept and can be reopened. Now give the manager the summary in your own session.`
         : `Closed "${t.name}" and cleared its card from the board. The conversation is kept: the manager can reopen it from the folder tree (right-click its folder > Reopen closed session). Now give the manager the summary in your own session.`);
@@ -1727,6 +1809,21 @@ async function callTool(tab, name, a = {}, call = null) {
       if (!r || !r.ok) throw new Error((r && r.error) || 'The note could not be changed.');
       log('notes append by', tab.name, 'to', r.id, r.count, 'lines');
       return `Added ${r.count} line${r.count === 1 ? '' : 's'} to the end of the note "${r.title}", marked with ${mark === 'AS' ? 'an' : 'a'} ${mark} chip. Nothing else in the note changed.`;
+    }
+    case 'mark_ready': {
+      if (!lead) break;
+      const t = findSessionStrict(a.session), x = t ? null : findClosed(state.closedWorkers || [], a.session);
+      if (!t && !x) throw noSession(a.session);
+      if (t && t.role !== 'worker' && t.role) throw new Error('mark_ready is for workers. For your own card use board_update with status ready.');
+      const headline = a.headline || undefined;
+      if (t) boardUpdate(t, { status: 'ready', on_yes: a.on_yes, links: a.links, headline }, { by: tab.name, told: true });
+      else {
+        const asks = ready.make(a, { prev: ready.isReady(x.card) ? x.card.ready : null, by: tab.name }), old = ready.strip(x.card) || { history: [] }, at = Date.now();
+        x.card = ready.put({ ...old, headline: headline ? cleanLine(headline).slice(0, 400) : old.headline || x.summary || '', updatedAt: at, history: [{ at, status: 'ready', headline: headline || old.headline || '' }, ...(old.history || [])].slice(0, 30) }, asks);
+        if (x.cleared) { x.cleared = false; delete x.clearedAt; x.forReady = true; }
+        changed(); lookAtReady();
+      }
+      return `"${(t || x.tab).name}" stands under "Ready for review" on the board. This is a request, not an approval: wait for the manager's yes before anything goes live.`;
     }
     case 'clear_card': {
       if (!lead) break;
@@ -1867,6 +1964,8 @@ function onHook(tab, ev) {
   r.lastHookAt = Date.now();
   idleNote.hook(tab, r, ev);
   const evn = ev.hook_event_name;
+  if (planLimit.isLimit(ev)) limitHit(tab);
+  else if (planLimit.goesOn(tab, ev)) { log('plan limit:', tab.name, 'goes on'); changed(); }
   // Claude moved on after an approval the manager answered with a key: the quiet rule may apply again
   if (evn === 'PostToolUse' || evn === 'UserPromptSubmit' || evn === 'Stop') r.approvalAnswered = false;
   if (evn === 'PostToolUse' || evn === 'PostToolUseFailure') notices.answered(r, ev);
@@ -2033,7 +2132,7 @@ ipcMain.handle('tab:new', (_e, cwd, opts = {}) => {
   state.activeTabId = t.id; changed();
   return t.id;
 });
-ipcMain.on('tab:close', (_e, id) => closeTab(id));
+ipcMain.on('tab:close', (_e, id) => { const t = tabById(id); if (t && t.role !== 'lead' && ready.isReady(state.board[id])) { closeWorker(t, 'manager', ''); changed(); } else closeTab(id); });
 ipcMain.on('closed:reopen', (_e, id) => reopenWorker(id));
 // the manager's "clear" on a closed card: off the board, still reopenable from the folder tree
 ipcMain.on('closed:clear', (_e, id) => { if (clearClosedCard((state.closedWorkers || []).find(c => c.tab.id === id))) changed(); });
@@ -2076,7 +2175,7 @@ ipcMain.handle('roots:add', async () => {
 });
 ipcMain.on('roots:remove', (_e, p) => { if (state.roots.length > 1) { state.roots = state.roots.filter(x => x !== p); changed(); } });
 ipcMain.on('resume:dismiss', () => { if (resumeMissed) { resumeMissed = null; log('auto-resume: the manager dismissed the "not sent" hint'); push(); } });
-ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; changed(); } });
+ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; delete c.ready; changed(); } });
 // opening files never runs a program or script: only folders and harmless kinds open, the rest is revealed in
 // Explorer (src/open-path.js)
 ipcMain.on('open:path', (_e, p) => {
@@ -2542,6 +2641,7 @@ function devControl() {
     // a window behind others stops painting: force a fresh frame first, or the shot can be stale
     if (c.type === 'shot' && win) { win.webContents.invalidate(); await new Promise(r => setTimeout(r, 300)); fs.writeFileSync(path.join(DATA, 'shot.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
     if (c.type === 'ask') { ensureLead(); sendText(leadTab(), c.text); }
+    if (c.type === 'limit') { const t = findTab(c.tab); if (t) { if (c.until) t.limit = { until: c.until, at: Date.now(), auto: c.auto !== false, dev: true }; else delete t.limit; changed(); } } // for pictures and checks of the page
     if (c.type === 'send') { const t = findTab(c.tab); if (t) sendText(t, c.text); }
     // {"type":"cdp","calls":[{"method":"Input.imeSetComposition","params":{…}}, …]}: what an input method does (tests)
     if (c.type === 'cdp' && win) {

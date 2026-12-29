@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const D = require('./dev-lib');
+const READY = require('../src/ready');
 const { startServer } = require('../test/helpers/phone-server');
 const here = import.meta.dirname, kit = await import(pathToFileURL(`${process.env.DEV_KIT_DIR ?? 'D:/Code/dev-kit'}/test-kit/index.mjs`).href);
 const { chromium } = await kit.loadPlaywright();
@@ -41,8 +42,8 @@ function makeData() {
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
     roots: [nowhere], expanded: [], selected: nowhere, activeTabId: 'a0ead001', layout: { section: 'notes', collapsed: false, widths: {}, board: 380 },
     remoteControl: { on: false, owed: false }, remoteAssistant: { on: false, owed: false }, remoteWorkers: { on: false },
-    tabs: [tab('a0ead001', 'Team Lead', { role: 'lead' }), tab('b0000001', LONG, { assignedBy: 'a0ead001' }), tab('b0000002', 'Newsletter', { assignedBy: 'a0ead001' }), tab('b0000003', 'Photo archive', { assignedBy: 'a0ead001' })],
-    board: { a0ead001: card('Coordinating three projects'), b0000001: card('New opening hours are on the test page', { status: 'needs_input', needs: 'Choose the photo for the front page: the oven or the counter?' }),
+    tabs: [tab('a0ead001', 'Team Lead', { role: 'lead' }), tab('b0000001', LONG, { assignedBy: 'a0ead001' }), tab('b0000002', 'Newsletter', { assignedBy: 'a0ead001' }), tab('b0000003', 'Photo archive', { assignedBy: 'a0ead001' }), tab('b0000004', 'Garden shop', { assignedBy: 'a0ead001' })],
+    board: { b0000004: { ...card('The spring catalogue is ready'), ...READY.put({}, READY.make({ on_yes: 'the catalogue replaces the autumn one.', links: [{ url: 'https://github.com/acme/garden/pull/8' }] })) }, a0ead001: card('Coordinating three projects'), b0000001: card('New opening hours are on the test page', { status: 'needs_input', needs: 'Choose the photo for the front page: the oven or the counter?' }),
       b0000002: card('December issue is written ' + XSS, { status: 'done', progress: 100, summary: 'Text and pictures are in.\n' + URL120 }), b0000003: card('Sorting 2,300 pictures by year', { progress: 65 }) } }));
   const item = (i, text, o = {}) => ({ id: 'T' + (0x1000 + i).toString(16), text, project: '', session: null, createdAt: now - i * H, createdBy: 'Team Lead', doneAt: null, doneBy: null, ...o });
   fs.writeFileSync(path.join(dir, 'todos.json'), JSON.stringify({ version: 1, items: [
@@ -120,9 +121,10 @@ async function main() {
 
   console.log('not paired');
   ok('the to-do list has the drawer\'s groups', /ASKED BY A SESSION \(1\)[\s\S]*FROM THE TEAM LEAD \(3\)[\s\S]*OPTIONAL, NO HURRY \(1\)/i.test(await text()), await text());
-  ok('a postponed item only under Later, and not counted: 3 items and 1 request', /Later \(1\)/.test(await text()) && !/OPTIONAL[\s\S]*Renew the parking permit[\s\S]*Later/.test(await text()) && await text('#n-todo') === '4', [await text('#n-todo'), await text()]);
+  ok('a postponed item only under Later, and not counted: 3 items and 2 requests', /Later \(1\)/.test(await text()) && !/OPTIONAL[\s\S]*Renew the parking permit[\s\S]*Later/.test(await text()) && await text('#n-todo') === '5', [await text('#n-todo'), await text()]);
   ok('the boxes are off, and it says what to do', await page.locator('.tick:not([disabled])').count() === 0 && /pair this phone first/.test(await text()));
   ok('usage: both limits, the weekly one marked', /5h 42%.*Week 83%/s.test(await text('#usage')) && await page.locator('#usage .warn').count() === 1, await text('#usage'));
+  for (const tab of ['todo', 'board']) { await show(tab); ok(`${tab}: ready for review, with what the yes starts and no button`, (await page.locator('.card.ready').count()) === 1 && /With your yes: the catalogue replaces the autumn one/.test(await text('.card.ready')) && !(await page.locator('.card.ready button').count()) && /ready for review \(1\)/i.test(await text()), await text('.card.ready')); }
   await page.click('#usage'); ok('all limits after a tap', /Opus/.test(await text('#usageMore'))); await shot('usage-open', false); await page.click('#usage');
   await show('lessons'); ok('lessons: the buttons are off', await page.locator('.acts .btn:not([disabled])', { hasText: /Approve|Reject/ }).count() === 0);
   await show('notes'); ok('notes: only the pairing form', await page.locator('#code').count() === 1 && !/Ideas|Shopping/.test(await text()));

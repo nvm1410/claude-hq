@@ -225,6 +225,15 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 - Hiding something a card asks: do it in `cardView` (main.js) only, or the drawer, badges and phone view disagree.
 - `todos.json` must stay readable by the version before: there only `doneAt` decides what is open.
 
+## Ready for review, GitHub and the plan limit
+
+- A card in "Ready for review" is a request: no code may merge, deploy, press or type anything because of it, and there is no button for a yes.
+- It is stored as `needs_input` with a fixed text plus `card.ready` (src/ready.js), so a version before 0.24.0 shows it. Ask `ready.isReady(card)`,
+  never `card.ready` alone, in main; the page and the phone get the card through `ready.view`.
+- `src/github.js` runs `gh` with reading commands only (a test checks it), no shell, addresses only through `parsePr`.
+- The plan limit: HQ types nothing into a session in `tab.limit` before the reset. After a Claude Code update check with a made-up account and a
+  stand-in server (`ANTHROPIC_BASE_URL`) that a limit still sends `StopFailure` (`rate_limit`), writes `quotaLimits.resetsAt` and says "continue automatically".
+
 ## Search
 
 - All reading is in the worker thread (src/search-worker.js); main only passes the list of conversations. Never read whole

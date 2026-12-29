@@ -123,7 +123,7 @@ Notifications never take the focus either; only your click on one brings the win
   terminal, click outside it to close it. This squeezing is for display only: your chosen widths
   come back when the window is bigger. The board and folder tree scroll; the terminal refits and Claude redraws at the new size.
   Smallest window: 640 x 420.
-- **Board**: one card per session, grouped *Needs you / Working / Idle or paused / Done*. Sessions write their own cards
+- **Board**: one card per session, grouped *Needs you / Ready for review / Working / Idle or paused / Done*. Sessions write their own cards
   in plain language through the `hq` MCP tools, and hooks keep the live state accurate. Since 0.7.0 a card is **folded**
   to the least: status dot, session name, headline (two lines at most since 0.23.0), a thin progress bar and, only when a session
   needs something from you, one *Needs you: …* line. **Click a card to unfold it** (folder, summary, next steps,
@@ -132,6 +132,24 @@ Notifications never take the focus either; only your click on one brings the win
   sentence; the full text is always stored, and `read_session` returns all of it.
   The state of an unfolded card (*Working*, *Paused — open to resume*, *Idle*) has a line of its own, so the name keeps its room.
   Since 0.8.0 long links and other long unbroken text wrap inside an unfolded card, and links on cards are clickable.
+- **Ready for review** (since 0.24.0): a group on the Board for work that is finished and checked and waits only for your yes to go live. A
+  session puts itself there with `board_update` status `ready`; the Team Lead can do it for a worker, open or closed, with `mark_ready`.
+  Each must say what your yes starts (the line *With your yes: …*) and can add links (a pull request, a test page). **It is a request,
+  not an approval**: there is no button for a yes, and nothing in HQ merges, deploys or presses anything because of a card in this group.
+  You give the yes in words, to the Team Lead or in the session. It is never guessed from the words on a card, and it causes no Windows notification.
+  - It leaves the group when its pull requests are merged (then it is *Done*) or closed, when the session posts another
+    status, or with **clear**. While the session works on it again, it stands under *Working*. Closing the session keeps the card.
+  - HQ asks GitHub about these pull requests with the `gh` program and its login on this PC: only reads, every 5 minutes at most, and
+    only while such a card is there. *checks passed* and the like come from there. Without `gh`, offline or refused, HQ shows nothing about
+    it and `hq.log` says so once (`github: not read: …`); the card then stays until you clear it.
+  - The same group is in the to-do list and on the phone. A version before 0.24.0 shows these cards under *Needs you*.
+  - Code: `src/ready.js`, `src/github.js`. A dev instance asks GitHub nothing unless `HQ_DEV_GH=real` or names a file with made-up answers.
+- **Plan limit reached** (since 0.24.0): when your Claude plan's usage limit stops sessions, one notice on the Board says how many wait and until
+  when. Claude Code goes on by itself up to about two minutes after the reset, and the notice says so only while the session's own screen
+  does. HQ gets around nothing: it types nothing of its own into such a session before the reset (messages wait), and it
+  never answers what Claude Code asks at a limit more than a day away. The wait ends when Claude ends, for example with a restart of HQ. So
+  after the reset the Team Lead gets one note that names every session that has not gone on. Code: `src/plan-limit.js`; `hq.log`: the
+  `plan limit:` lines; dev command `{"type":"limit","tab":…,"until":<ms>,"auto":false}` draws one.
 - **Model, effort and advisor per worker** (since 0.11.0): the Team Lead picks them for each worker it starts
   (`spawn_session` with `model`, `effort`, `advisor`), e.g. Sonnet at medium effort for routine tasks and Opus at high
   effort for hard ones; the advisor is off unless the lead turns it on. The Team Lead itself always runs on Opus at
@@ -576,6 +594,7 @@ The button is **orange** while a session waits for your answer. In this order:
   prompt's text as read from its screen, the answers, and **Go to it**, which opens that tab at the prompt. This includes
   the Assistant. If it still waits after 20 s the Team Lead gets one note about it. **HQ never answers, pre-accepts or skips a
   prompt**, and changes no permission setting: you answer in the session's own terminal. It goes away once answered.
+- **Ready for review** (since 0.24.0): finished work that waits only for your yes, with what the yes starts (see *Ready for review* above).
 - **Asked by a session**: what a board card says it needs from you (its *Needs you* line). It goes away when the card no
   longer needs anything. Since 0.17.0 the Team Lead is told once about each such text of a worker it started, also while
   the worker goes on working.
@@ -744,7 +763,8 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
-- **Not released yet** Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
+- **Not released yet** *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
+  notice when the plan's usage limit stops sessions, and one note to the Team Lead about those that do not go on by themselves. Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
   second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
   conversation either when you switch back to one whose file is gone. A finished worker that your open tab keeps open is
   reported to the Team Lead once after 30 minutes. `keys_run`: the kept text of a command hides the values of all stored keys, one
@@ -823,6 +843,8 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 | What a conversation has of the lessons already | `src/lesson-memory.js` |
 | Finding a session by name or id, open or closed | `src/session-find.js` |
 | Closing a worker once it has finished | `src/close-when-done.js` |
+| Ready for review; reading pull requests from GitHub | `src/ready.js`, `src/github.js` |
+| Sessions stopped by the plan's usage limit | `src/plan-limit.js` |
 | A session that does not come up; waiting for an update of Claude Code | `src/start-watch.js`; is `claude.exe` a program: `src/claude-bin.js` |
 | `hq.log`: what goes in, how large it gets | `src/log.js` |
 | Running register (pieces, status history, first-start seed `running-seed.json`) | `src/running.js` |
