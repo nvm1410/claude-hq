@@ -93,6 +93,10 @@
   footer { color:var(--mute); font-size:12px; text-align:center; margin-top:24px; }
   :root { --rdy:#5b4bd1; --rdybg:#ebe8fd; } @media (prefers-color-scheme: dark) { :root { --rdy:#b3a9ff; --rdybg:#2b2748; } }
   h2.rdy { color:var(--rdy); } .card.ready { border-color:var(--rdy); } .pill.rdy { background:var(--rdybg); color:var(--rdy); }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }
+  .chip { flex:none; max-width:260px; min-height:44px; font:inherit; font-size:14px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:22px; padding:0 14px; }
+  .chip span { margin-left:6px; font-size:12px; font-weight:600; border-radius:9px; padding:1px 6px; background:var(--warn); color:var(--bg); } .chip .r { background:var(--rdy); }
+  .ptitle { font-size:20px; font-weight:600; margin-top:8px; overflow-wrap:anywhere; } .pline { padding:6px 0; overflow-wrap:anywhere; }
   .readyl { margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--rdybg); color:var(--rdy); font-size:14px; overflow-wrap:anywhere; }
 </style>
 </head>

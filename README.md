@@ -1,7 +1,7 @@
 # Claude HQ
 
 A desktop home for a team of Claude Code sessions, laid out like VS Code: an **activity bar** of icons on the far
-left (Folders, Notes, Playbook, Running, Keys), **one side panel** showing the section you picked, the **Claude sessions**
+left (Projects, Folders, Notes, Playbook, Running, Keys), **one side panel** showing the section you picked, the **Claude sessions**
 as tabs (real terminals, like VS Code's) and the manager's **Board**. At most three parts are on screen:
 side panel | Claude sessions | Board. Every session is the real `claude`
 CLI on this PC, so it runs on your Claude subscription (no API key: `ANTHROPIC_API_KEY` is stripped from the
@@ -63,6 +63,7 @@ Notifications never take the focus either; only your click on one brings the win
 
   | Icon | Section | Shortcut | Badge (all mean "needs a look") |
   |---|---|---|---|
+  | four squares | **Projects** (since 0.24.0) | Ctrl+Shift+7 | none (each project shows its own counts) |
   | folder | **Folders** | Ctrl+Shift+1 or Ctrl+Shift+E (as VS Code's Explorer) | sessions that need you (approval or input), as *n need you* on the board |
   | page | **Notes** | Ctrl+Shift+2 | none |
   | book | **Playbook** | Ctrl+Shift+3 | lessons flagged for you (orange), or else lessons waiting for a decision |
@@ -144,6 +145,19 @@ Notifications never take the focus either; only your click on one brings the win
     it and `hq.log` says so once (`github: not read: …`); the card then stays until you clear it.
   - The same group is in the to-do list and on the phone. A version before 0.24.0 shows these cards under *Needs you*.
   - Code: `src/ready.js`, `src/github.js`. A dev instance asks GitHub nothing unless `HQ_DEV_GH=real` or names a file with made-up answers.
+- **Projects** (since 0.24.0): the first icon on the left lists your projects. The orange number is what waits for you there, the lilac one what
+  is ready for review; those come first, then the ones with somebody at work, then the newest. What was quiet for two weeks is folded at the end. Click a
+  project for its page. It opens over the terminal; ✕, Esc or opening any tab closes it, and no session notices anything.
+  - The page shows, from top to bottom: what waits for you (questions, *Ready for review* with what your yes starts, to-dos with a **Done** button), who
+    works there now, and then folded rows: what keeps running, sessions at rest, what was finished in the last 30 days, the project's lessons, and the *names* of
+    the keys used there. A row with nothing in it is not there. Nothing on the page answers a session: **Open tab** takes you to it, **Ask the Team Lead** starts a message.
+  - HQ makes one project for each main folder a session works in; a git worktree belongs to its main folder. A session that changes files in two repositories shows
+    on both pages. The project has its folder's name until the Team Lead gives it a better one; the Team Lead can also join folders into one
+    project or take one out (`project_update`; just tell the Team Lead). Nothing on your disk changes.
+  - A to-do belongs to the project whose name or folder it names, or to the project of the session it is about. Everything else, also the work of a session in no project, is under *No project* at
+    the end, so nothing is lost. The Team Lead and the Assistant belong to no project.
+  - Kept in `projects.json` in HQ's data folder; an older version does not read it. Code: `src/projects.js` (which folders belong together),
+    `src/project-view.js` (what a page shows), `src/renderer/projects.js`. Check: `npm run test:projects`.
 - **Plan limit reached** (since 0.24.0): when your Claude plan's usage limit stops sessions, one notice on the Board says how many wait and until
   when. Claude Code goes on by itself up to about two minutes after the reset, and the notice says so only while the session's own screen
   does. HQ gets around nothing: it types nothing of its own into such a session before the reset (messages wait), and it
@@ -763,7 +777,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 
 ## Changes
 
-- **Not released yet** *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
+- **Not released yet** *Projects*: a list on the left and a page for each project, on the phone too. *Ready for review* on the Board, in the to-do list and on the phone: finished work that waits only for your yes. A
   notice when the plan's usage limit stops sessions, and one note to the Team Lead about those that do not go on by themselves. Small corrections. Notifications: the same question asked again right after your answer causes its own, and a
   second question at a session's start causes one a minute after your last key if it is still open. The Team Lead: no empty
   conversation either when you switch back to one whose file is gone. A finished worker that your open tab keeps open is
@@ -843,6 +857,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 | What a conversation has of the lessons already | `src/lesson-memory.js` |
 | Finding a session by name or id, open or closed | `src/session-find.js` |
 | Closing a worker once it has finished | `src/close-when-done.js` |
+| Projects: which folders belong together; what a page shows; the list and the page | `src/projects.js`, `src/project-view.js`, `src/renderer/projects.js` |
 | Ready for review; reading pull requests from GitHub | `src/ready.js`, `src/github.js` |
 | Sessions stopped by the plan's usage limit | `src/plan-limit.js` |
 | A session that does not come up; waiting for an update of Claude Code | `src/start-watch.js`; is `claude.exe` a program: `src/claude-bin.js` |
@@ -892,7 +907,7 @@ testing Claude's terminal, clipboard, transcripts, installing) and points to the
 `npm run dev:hidden` / `npm run dev:cmd` (hidden dev instance, screenshots, stop with leftover check), `npm run
 install:hq` (install a build over the running HQ: busy check, `announce_restart`, clean relaunch, grey-text and
 auto-resume check), `npm run test:ui` (text wraps at the narrowest width with copies of the real data), `npm run test:todo` (the to-do drawer
-with real clicks and keys), `npm run test:top` (the top row at many window sizes), `npm run test:phone` (the phone page the whole way),
+with real clicks and keys), `npm run test:projects` (the project list and page), `npm run test:top` (the top row at many window sizes), `npm run test:phone` (the phone page the whole way),
 `scripts/capture-walk.js` (Claude's real cursor walk) and the test helpers in `test/helpers/`.
 
 Dev: set `HQ_DEV=1` to run a separate dev instance with its **own data folder** (`%APPDATA%\Claude HQ Dev`, or
