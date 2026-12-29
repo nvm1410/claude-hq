@@ -305,11 +305,12 @@ function drawProject(p, main) {
   if (p.work.length) main.append(el('h2', null, `At work now (${p.work.length})`));
   for (const w of p.work) { const c = el('div', 'card'); c.append(el('div', 'head', w.name), el('div', 'meta', [w.text, w.limit ? 'waits for the plan limit' : '', w.also.length ? 'also works in ' + w.also.join(', ') : '', w.progress == null ? '' : w.progress + ' %'].filter(Boolean).join(' · '))); main.append(c); }
   if (!p.waits.length && !p.work.length) main.append(el('div', 'empty', 'Nothing waits for you, and nobody works here now.'));
-  const more = [['Keeps running', p.running.map((r) => [r.name, [r.status === 'running' ? '' : r.status === 'unknown' ? 'not checked' : r.status, r.text].filter(Boolean).join(' · ')])], ['Open, at rest', p.idle.map((x) => [x.name, x.text])],
+  const D = (d) => (d.kind === 'question' ? `${d.text} ${d.answer ? 'The session wrote: ' + d.answer : 'The answer was not written down.'}` : `You ${d.kind}: "${d.text}"`);
+  const more = [['Pull requests', !p.prs ? [] : [...p.prs.rows.map((r) => [`${r.number}  ${r.title}`, r.text + (r.at ? ' ' + ago(since(r.at)) : '')]), ['', 'Read from GitHub ' + ago(since(p.prs.at))]], p.prs && p.prs.open + ' open'], ['Keeps running', p.running.map((r) => [r.name, [r.status === 'running' ? '' : r.status === 'unknown' ? 'not checked' : r.status, r.text].filter(Boolean).join(' · ')])], ['Decisions', (p.decisions || []).map((d) => [D(d), ago(since(d.at))])], ['Open, at rest', p.idle.map((x) => [x.name, x.text])],
     ['Finished lately', p.finished.map((x) => [x.name, x.at ? ago(since(x.at)) : ''])], ['Lessons', p.lessons.map((l) => [l.title, l.pending ? 'waits for a decision' : ''])]].filter(([, l]) => l.length);
   if (more.length) main.append(el('h2', null, 'More'));
-  for (const [name, l] of more) {
-    const s = el('summary'), row = el('span', 'row'); row.append(el('span', 'name', name), el('span', 'live', String(l.length))); s.append(row);
+  for (const [name, l, n] of more) {
+    const s = el('summary'), row = el('span', 'row'); row.append(el('span', 'name', name), el('span', 'live', n || String(l.length))); s.append(row);
     main.append(expander('p:' + p.id + name, s, l.map(([a, b]) => { const d = el('div', 'pline'); d.append(el('div', null, a)); if (b) d.append(el('div', 'meta', b)); return d; }), 'card'));
   }
 }

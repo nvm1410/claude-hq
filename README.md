@@ -149,15 +149,22 @@ Notifications never take the focus either; only your click on one brings the win
   is ready for review; those come first, then the ones with somebody at work, then the newest. What was quiet for two weeks is folded at the end. Click a
   project for its page. It opens over the terminal; ✕, Esc or opening any tab closes it, and no session notices anything.
   - The page shows, from top to bottom: what waits for you (questions, *Ready for review* with what your yes starts, to-dos with a **Done** button), who
-    works there now, and then folded rows: what keeps running, sessions at rest, what was finished in the last 30 days, the project's lessons, and the *names* of
-    the keys used there. A row with nothing in it is not there. Nothing on the page answers a session: **Open tab** takes you to it, **Ask the Team Lead** starts a message.
+    works there now, and then folded rows: pull requests, what keeps running, decisions, files, sessions at rest, what was finished in the last 30 days, the
+    project's lessons, and the *names* of the keys used there. A row with nothing in it is not there. Nothing on the page answers a session: **Open tab** takes you to it, **Ask the Team Lead** starts a message.
+  - **Pull requests** are read from GitHub while the page is open, at most every 5 minutes, with the `gh` program and its login on this PC. HQ only reads. The row says when it
+    was read, and says so when GitHub can't be read. It shows the open ones and the last few that were merged or closed in the last 30 days.
+  - **Decisions**: when a question goes off a card, HQ keeps the question and the date and asks the session once to write down the answer. That line is the session's
+    own wording, so the page says *The session wrote: …*, or *The answer was not written down*. Only what you ticked or removed yourself stands there as *You ticked* and
+    *You removed*. Nothing from before 0.24.0 is there.
+  - **Files**: documents that sessions wrote (md, pdf, csv, pictures) and the README. A click opens one. HQ learns of them from the steps it sees, so a file that a script writes
+    without its name in the command is missing. Deleted files go away. The phone page gets no file names and no key names.
   - HQ makes one project for each main folder a session works in; a git worktree belongs to its main folder. A session that changes files in two repositories shows
     on both pages. The project has its folder's name until the Team Lead gives it a better one; the Team Lead can also join folders into one
     project or take one out (`project_update`; just tell the Team Lead). Nothing on your disk changes.
   - A to-do belongs to the project whose name or folder it names, or to the project of the session it is about. Everything else, also the work of a session in no project, is under *No project* at
     the end, so nothing is lost. The Team Lead and the Assistant belong to no project.
-  - Kept in `projects.json` in HQ's data folder; an older version does not read it. Code: `src/projects.js` (which folders belong together),
-    `src/project-view.js` (what a page shows), `src/renderer/projects.js`. Check: `npm run test:projects`.
+  - Kept in `projects.json`, `decisions.json` and `project-files.json` (only paths) in HQ's data folder; an older version does not read them. Code: `src/projects.js` (which folders belong together),
+    `src/project-view.js` (what a page shows), `src/decisions.js`, `src/project-files.js`, `src/github.js`, `src/renderer/projects.js`. Check: `npm run test:projects`.
 - **Plan limit reached** (since 0.24.0): when your Claude plan's usage limit stops sessions, one notice on the Board says how many wait and until
   when. Claude Code goes on by itself up to about two minutes after the reset, and the notice says so only while the session's own screen
   does. HQ gets around nothing: it types nothing of its own into such a session before the reset (messages wait), and it
@@ -858,6 +865,7 @@ delivered yet* while the session is not up. `hq.log`: the `start:` lines. Code: 
 | Finding a session by name or id, open or closed | `src/session-find.js` |
 | Closing a worker once it has finished | `src/close-when-done.js` |
 | Projects: which folders belong together; what a page shows; the list and the page | `src/projects.js`, `src/project-view.js`, `src/renderer/projects.js` |
+| Decisions and documents on a project's page | `src/decisions.js`, `src/project-files.js` |
 | Ready for review; reading pull requests from GitHub | `src/ready.js`, `src/github.js` |
 | Sessions stopped by the plan's usage limit | `src/plan-limit.js` |
 | A session that does not come up; waiting for an update of Claude Code | `src/start-watch.js`; is `claude.exe` a program: `src/claude-bin.js` |

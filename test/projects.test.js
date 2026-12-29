@@ -117,7 +117,7 @@ test('the phone gets no folder path, no key name and no tab id', () => {
 // ---- main.js
 const until = async (f) => { for (let i = 0; i < 50 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
 test('main.js: the hooks say where a session works; the Team Lead and the Assistant belong to no project', async () => {
-  const cwds = [], tabs = {}, s = { projects: { cwd: async (t) => { cwds.push(t.name); }, file: async (f) => (/garden/.test(f) ? 'D:\\Code\\garden-shop' : /bakery/.test(f) ? 'D:\\Code\\bakery-site' : null), own: () => 'D:\\Code\\bakery-site' }, path, EDITS: ['Write', 'Edit'], changed: () => { s.n++; }, log: () => {}, n: 0 };
+  const cwds = [], tabs = {}, s = { projects: { cwd: async (t) => { cwds.push(t.name); }, file: async (f) => (/garden/.test(f) ? 'D:\\Code\\garden-shop' : /bakery/.test(f) ? 'D:\\Code\\bakery-site' : null), own: () => 'D:\\Code\\bakery-site', foldersOf: () => [] }, path, files: { step: async () => {} }, EDITS: ['Write', 'Edit'], changed: () => { s.n++; }, log: () => {}, n: 0 };
   s.forProjects = partOf('main.js', 'const forProjects = ', s, { end: ';', wrap: (x) => x.replace('const forProjects = ', '').replace(/;.*$/, '') });
   const note = partOf('main.js', 'function noteWork(', s), w = tabs.w = { name: 'W', cwd: 'x' }, ev = (tool_name, file_path, hook_event_name = 'PostToolUse') => ({ hook_event_name, tool_name, tool_input: { file_path } });
   note(w, { hook_event_name: 'UserPromptSubmit' }); note({ name: 'L', role: 'lead' }, { hook_event_name: 'UserPromptSubmit' }); assert.deepStrictEqual(cwds, ['W']);

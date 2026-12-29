@@ -238,8 +238,11 @@ Use them instead of doing the steps by hand. What can't be code is below them, g
 ## The project pages
 
 - What a page shows is worked out once, in main (src/project-view.js, no Electron in it), from `cardView` and the lists there are; the window and the phone only draw it.
-  A new part of a page belongs there. `forPhone` picks each field by name: never key names, folder paths or tab ids.
+  A new part of a page belongs there. `forPhone` picks each field by name: never key names, file names, folder paths or tab ids.
+- Decisions (src/decisions.js): the answer to a question is what a session wrote (`manager_answer`). Show it as the session's words everywhere; "You" only for the manager's
+  own clicks (`ticked`, `removed`). Nothing may act on a decision: it is a note, not an approval.
 - Which folders belong together: src/projects.js. Reading the disk or git happens there in the background, never while the page is drawn (`publicState` runs many times a minute).
+  GitHub and the documents are read only while a page is open (`project:look`, src/renderer/projects.js).
 - What cannot be put with a project goes under "No project": never drop it, a question would be lost.
 - The page (`#proj`) lies over the terminals inside `#terms` and changes no size. `focusTerm` closes it. It is not redrawn while the mouse is pressed on it.
 - Its buttons are the ones that exist elsewhere (open a tab, tick a to-do). No answering, approving or merging from here.

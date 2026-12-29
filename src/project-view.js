@@ -27,10 +27,13 @@ function taskName(name, p) {
   return mine.includes(norm(m[1])) ? m[2][0].toUpperCase() + m[2].slice(1) : name;
 }
 
+const PR_DONE_MS = 30 * 86400_000, DEC_MAX = 20;
+const prState = (p) => (p.state === 'open' ? [p.draft ? 'draft' : '', p.checks || (p.draft ? '' : 'open')].filter(Boolean).join(' · ') : p.state);
+// prs(folders) -> what GitHub said (github.js ofRepos), decisions: the list of decisions.js, files(folders) -> project-files.js
 // s: { projects, folders(tab) -> its main folders, main(dir) -> main folder or null, tabs [{ id, name, role, live, keys, limit, cwd }],
 //   card(id) -> the card as shown, prompts [{ tabId, since }], todos, closed [{ id, name, cwd, card, closedAt, summary, cleared, folders }], running, lessons, keys }
 function build(s, now = Date.now()) {
-  const of = matcher(s.projects), empty = () => ({ waits: [], work: [], idle: [], finished: [], running: [], lessons: [], keys: [] });
+  const of = matcher(s.projects), empty = () => ({ waits: [], work: [], idle: [], finished: [], running: [], lessons: [], keys: [], prs: null, decisions: [], files: [] });
   const pages = new Map(s.projects.map((p) => [p, { id: p.id, name: p.name, folders: p.folders, lastAt: p.lastAt || 0, ...empty() }]));
   const none = { id: '', name: 'No project', folders: [], lastAt: 0, ...empty() };
   const placesOf = (x) => { const l = [...new Set(s.folders(x).map((f) => of(f)).filter(Boolean))]; return l.length ? l : []; };
@@ -73,6 +76,20 @@ function build(s, now = Date.now()) {
   for (const l of s.lessons) if (l.scope === 'project' && ['approved', 'proposed'].includes(l.status)) put(of(l.folder), 'lessons', { id: l.id, title: l.title || cut(l.text, 80), pending: l.status === 'proposed' });
   for (const k of s.keys) for (const p of new Set((k.usage || []).filter((u) => u.cwd && !u.refused).map((u) => of(s.main(u.cwd) || u.cwd)).filter(Boolean))) put(p, 'keys', { name: k.name });
 
+  // a decision belongs to the session's projects at that time, or to the one its to-do names
+  for (const d of s.decisions || []) {
+    const p = of(d.project), ps = p ? [p] : [...new Set((d.folders || []).map(of).filter(Boolean))];
+    for (const x of ps) { const g = pages.get(x); if (g.decisions.length < DEC_MAX) g.decisions.push({ kind: d.kind, text: d.text, answer: d.answer || '', who: (d.who && d.who.name) || '', at: d.at }); }
+  }
+  for (const p of s.projects) {
+    const g = pages.get(p), r = s.prs && s.prs(p.folders);
+    if (s.files) g.files = s.files(p.folders);
+    if (!r) continue;
+    const rows = r.list.filter((x) => x.state === 'open' || now - (x.endedAt || 0) < PR_DONE_MS).map((x) => ({ number: x.number, title: x.title, url: x.url, open: x.state === 'open', text: prState(x), at: x.state === 'open' ? null : x.endedAt }));
+    rows.sort((a, b) => b.open - a.open || (b.at || 0) - (a.at || 0) || b.number - a.number);
+    if (rows.length || r.why) g.prs = { open: rows.filter((x) => x.open).length, rows, at: r.at, why: r.why };
+  }
+
   const RANK = { prompt: 0, question: 0, ready: 1, todo: 2 }, newest = (a, b) => (b.at || 0) - (a.at || 0);
   const all = [...pages.values(), none];
   for (const g of all) {
@@ -87,12 +104,13 @@ function build(s, now = Date.now()) {
   return none.waits.length ? [...list, none] : list;
 }
 
-// For the phone page: no key names, no folders' paths, no texts of prompts (its snapshot can be read without pairing)
+// For the phone page: no key names, no file names, no folders' paths, no texts of prompts (its snapshot can be read without pairing)
 function forPhone(list) {
   return list.map((g) => ({ id: g.id, name: g.name, folders: g.folders.length, lastAt: g.lastAt, asks: g.asks, ready: g.ready, quiet: g.quiet,
     waits: g.waits.map((w) => ({ k: w.k, text: w.text, yes: w.yes || '', facts: w.facts || '', links: (w.links || []).map((l) => l.label), who: w.who || '', optional: !!w.optional, project: w.project || '', at: w.at || null })),
     work: g.work.map((w) => ({ name: w.name, text: w.text, also: w.also, progress: w.progress, limit: !!w.limit })), idle: g.idle.map((w) => ({ name: w.name, text: w.text })),
-    finished: g.finished.map((w) => ({ name: w.name, at: w.at })), running: g.running.map((r) => ({ name: r.name, status: r.status, text: r.text })), lessons: g.lessons.map((l) => ({ title: l.title, pending: l.pending })) }));
+    finished: g.finished.map((w) => ({ name: w.name, at: w.at })), running: g.running.map((r) => ({ name: r.name, status: r.status, text: r.text })), lessons: g.lessons.map((l) => ({ title: l.title, pending: l.pending })),
+    prs: g.prs && g.prs.at ? { open: g.prs.open, at: g.prs.at, rows: g.prs.rows.map((r) => ({ number: r.number, title: r.title, text: r.text, at: r.at })) } : null, decisions: g.decisions.map((d) => ({ kind: d.kind, text: d.text, answer: d.answer, at: d.at })) }));
 }
 
 module.exports = { build, forPhone, matcher, taskName, QUIET_MS };

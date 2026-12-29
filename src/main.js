@@ -25,7 +25,9 @@ const { createPhone } = require('./phone');
 const stepGate = require('./step-gate');
 const ready = require('./ready');
 const planLimit = require('./plan-limit');
-const { createGithub, devRun } = require('./github');
+const { createDecisions, reworded } = require('./decisions');
+const { createFiles } = require('./project-files');
+const { createGithub, repoOf, devRun } = require('./github');
 const { createPhoneActions } = require('./phone-actions');
 const phoneData = require('./phone-data');
 const { createRemotes } = require('./remotes');
@@ -245,6 +247,7 @@ const cardView = (id, c = state.board[id]) => ready.view(skipped.view(tabById(id
 // what each project's page shows (src/project-view.js), from the same cards, prompts and lists the page has
 const projectList = () => projectView.build({ projects: projects.snapshot(), folders: projects.foldersOf, main: projects.own, card: cardView, tabs: state.tabs.map((t) => ({ ...t, live: liveNow(t), keys: keys.running(t.id).length })),
   prompts: [...new Map([...devPrompts, ...prompting])].map(([tabId, x]) => ({ tabId, since: x.since })), todos: todos.snapshot(), running: running.snapshot(), lessons: lessons.snapshot(), keys: keys.meta(),
+  prs: prsOf, decisions: decisions.list(), files: files.list,
   closed: (state.closedWorkers || []).map((c) => ({ id: c.tab.id, name: c.tab.name, cwd: c.tab.cwd, touched: c.tab.touched, card: ready.view(c.card, github.pr), closedAt: c.closedAt, summary: c.summary, cleared: !!c.cleared })) });
 const skippedMark = (t, c) => (skipped.isSkipped(t, c.needs) ? ' (skipped: the manager does not want to do this)' : '');
 // The phone view's snapshot (src/phone.js): an explicit list of fields, built here and nowhere else.
@@ -501,12 +504,33 @@ function recentlyClosed(all = false) {
 }
 // the projects and in which folders the sessions work (src/projects.js)
 const projects = createProjects(DATA, { roots: () => state.roots, mainFolder: (d) => worktree.mainFolder(d), log, onChange: () => push() });
+const decisions = createDecisions(DATA, { log });
+const files = createFiles(DATA, { roots: () => state.roots, folderOf: (p) => projects.repo(p), log });
+const repos = new Map(); // main folder -> its GitHub repository or null, from its git settings
+const prsOf = (folders) => github.ofRepos(folders.map((f) => repos.get(f)).filter(Boolean));
+// a project's page is open: its pull requests and documents, at most as often as each allows
+async function lookAtProject(id) {
+  const p = projects.snapshot().find((x) => x.id === id); if (!p) return;
+  for (const f of p.folders) repos.set(f, repoOf(await fs.promises.readFile(path.join(f, '.git', 'config'), 'utf8').catch(() => '')));
+  const read = github.refreshRepos(p.folders.map((f) => repos.get(f)).filter(Boolean));
+  if (await files.check(p.folders)) push();
+  await read;
+}
+ipcMain.on('project:look', (_e, id) => { lookAtProject(String(id)).catch((e) => log('projects:', e.message)); });
+const whereOf = (t) => ({ who: { id: t.id, name: t.name }, folders: projects.foldersOf(t) });
+// the question that was on a card and is not on it any more: kept for the project page. Returns it, or null
+function questionGone(tab, was, card, answer) {
+  if (!forProjects(tab) || !was || !was.needs || ready.isReady(was) || skipped.isSkipped(tab, was.needs)) return null; // skipped: the manager's own click is kept already
+  if (card && card.needs && !ready.isReady(card) && reworded(was.needs, card.needs)) return null;
+  return decisions.left(was.needs, tab.id, whereOf(tab), answer);
+}
 const forProjects = (t) => t.role !== 'lead' && t.role !== 'assistant'; // these two work for every project
 const EDITS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 function noteWork(tab, ev) {
   if (!forProjects(tab)) return;
   const i = ev.tool_input || {}, file = ev.hook_event_name === 'PostToolUse' && EDITS.includes(ev.tool_name) && (i.file_path || i.notebook_path);
   if (ev.hook_event_name === 'SessionStart' || ev.hook_event_name === 'UserPromptSubmit') projects.cwd(tab, Date.now());
+  if (ev.hook_event_name === 'PostToolUse') files.step(ev, ev.cwd || tab.cwd, projects.foldersOf(tab)).catch((e) => log('projects:', e.message));
   if (typeof file !== 'string' || !path.isAbsolute(file)) return;
   projects.file(file, Date.now()).then((f) => {
     if (!f || f === projects.own(tab.cwd)) return;
@@ -989,20 +1013,23 @@ let tickTimer = null;
 const skipInfo = (t) => ({ name: t.name, lead: t.role === 'lead', text: t.skipped.text });
 function todoDo(what, id, on, text, via = '') {
   try {
+    const item = what === 'skip' ? null : todos.byId(id);
     if (what === 'skip') {
       const t = tabById(id); if (!t) throw new Error('That session is closed.');
       if (on) {
         if (!skipped.sameAsk(text, (state.board[id] || {}).needs)) throw new Error('That card asks for something else now.');
-        if (!skipped.isSkipped(t, text)) skipped.skip(t, text);
+        if (!skipped.isSkipped(t, text)) { skipped.skip(t, text); if (forProjects(t)) decisions.click('removed', text, t.id, whereOf(t)); }
       } else if (t.skipped) {
-        const info = skipInfo(t);
+        const info = skipInfo(t); decisions.undo('removed', id);
         if (skipped.unskip(t)) tellLead(unskippedNote(info));
       }
       changed();
     } else if (on) {
       if ((what === 'remove' ? todos.remove(id) : todos.finish(id, 'manager', { told: false, via })).already) return { ok: true };
+      if (item) { const t = item.session && tabById(item.session.id); decisions.click(what === 'remove' ? 'removed' : 'ticked', item.text, id, { who: item.session || null, folders: t ? projects.foldersOf(t) : [], project: item.project || '' }); }
     } else {
       const x = todos.byId(id), was = x && { ...x };
+      decisions.undo('ticked', id); decisions.undo('removed', id);
       if (todos.reopen(id)) tellLead(reopenedNote(was));
     }
     log('todo:', id, on ? { tick: 'ticked', remove: 'removed', skip: 'card request skipped' }[what] : 'brought back', 'by the manager' + (via ? ', on the ' + via : ''));
@@ -1138,6 +1165,7 @@ function closeTab(tabId, by = 'manager') {
   // Closing the Team Lead keeps it, conversation and all: it comes back (same tab, same session) the next time
   // it is needed. Worker reports that arrive meanwhile wait for it, and so do those not typed yet.
   if (closing && closing.skipped && !closing.skipped.told) tellTicks(); // skipped just now, not told yet
+  if (closing) questionGone(closing, state.board[tabId], null, '');
   const unsent = closing && rt.has(tabId) ? pending(R(tabId)) : [];
   if (unsent.length) log('typing:', closing.name, 'closed with', unsent.length, 'waiting (kept for when it is reopened)');
   if (closing && closing.role === 'lead') {
@@ -1304,13 +1332,15 @@ function boardUpdate(tab, a, { by = '', told = false } = {}) {
   };
   card.history = [{ at: card.updatedAt, status: card.status, headline: card.headline }, ...(prev.history || [])].slice(0, 30);
   if (asks) { card = ready.put(card, asks); setTimeout(lookAtReady, 0); }
+  const answer = a.manager_answer, gone = questionGone(tab, prev, card, answer), late = !gone && answer ? decisions.answer(tab.id, answer) : null;
   if (skipped.isOver(tab, card.needs)) { if (!tab.skipped.told) tellTicks(); skipped.unskip(tab); } // it asks for something different
   state.board[tab.id] = card;
   changed();
   if (card.status === 'done') tickNotes(tab, card.updatedAt);
   delivery.settleHanded(tab);
-  if (told) return cardTold(tab);
-  delivery.ask(tab, 'card'); // shows it to the manager and tells the Team Lead, unless a message for this session still waits
+  if (told) cardTold(tab);
+  else delivery.ask(tab, 'card'); // shows it to the manager and tells the Team Lead, unless a message for this session still waits
+  return { gone, late };
 }
 
 // nobody hears of this card any more: it was changed by the one who would, or by GitHub's answer
@@ -1393,6 +1423,7 @@ const T = {
       needs_from_manager: { type: 'string', description: 'One short sentence: exactly what you need (decision, access, approval). Empty if nothing.' },
       next_steps: { type: 'string', description: 'One or two sentences.' },
       progress: { type: 'number', description: 'Rough percent, 0-100.' },
+      manager_answer: { type: 'string', description: 'Only when a question of yours goes off the card because the manager answered it: what they decided, in one short sentence. Kept on the project page, marked as written by you. Never guess it, and no secrets.' },
       on_yes: ON_YES, links: READY_LINKS,
     }, required: ['status', 'headline'] },
   },
@@ -1689,8 +1720,10 @@ async function callTool(tab, name, a = {}, call = null) {
   switch (name) {
     case 'board_update':
       if (!STATUS.includes(a.status)) throw new Error('status must be one of ' + STATUS.join(', '));
-      boardUpdate(tab, a);
-      return a.status === 'ready' ? 'Board updated: the card stands under "Ready for review". This is a request, not an approval: wait for the manager\'s yes.' : 'Board updated.';
+      const { gone, late } = boardUpdate(tab, a);
+      return (a.status === 'ready' ? 'Board updated: the card stands under "Ready for review". This is a request, not an approval: wait for the manager\'s yes.' : 'Board updated.')
+        + (gone && !gone.answer ? ` Your question "${gone.text}" is off the card. If the manager answered it, call board_update once more with manager_answer: what they decided, in one short sentence. It is kept on the project page as your words. If nobody answered, leave it out.` : '')
+        + (a.manager_answer && !late && !(gone && gone.answer) ? ' manager_answer was not kept: no question of yours is without an answer.' : '');
     case 'announce_restart': {
       const m = restartNote.makeMarker({ reason: a.reason, version: a.version, current: app.getVersion(), by: tab.name, busy: busyNow(), pid: process.pid });
       restartNote.writeMarker(DATA, m);
@@ -2219,7 +2252,7 @@ ipcMain.handle('roots:add', async () => {
 });
 ipcMain.on('roots:remove', (_e, p) => { if (state.roots.length > 1) { state.roots = state.roots.filter(x => x !== p); changed(); } });
 ipcMain.on('resume:dismiss', () => { if (resumeMissed) { resumeMissed = null; log('auto-resume: the manager dismissed the "not sent" hint'); push(); } });
-ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { c.status = 'idle'; c.needs = ''; delete c.ready; changed(); } });
+ipcMain.on('board:clear', (_e, id) => { const c = state.board[id]; if (c) { const t = tabById(id); if (t && forProjects(t) && c.needs && !ready.isReady(c) && !skipped.isSkipped(t, c.needs)) decisions.click('removed', c.needs, id, whereOf(t)); c.status = 'idle'; c.needs = ''; delete c.ready; changed(); } });
 // opening files never runs a program or script: only folders and harmless kinds open, the rest is revealed in
 // Explorer (src/open-path.js)
 ipcMain.on('open:path', (_e, p) => {
@@ -2621,7 +2654,7 @@ let tray = null;
 function saveAll() {
   try { saveNow(); } catch {}
   try { notes.flush(); } catch {}
-  try { projects.save(); } catch {}
+  try { projects.save(); files.save(); } catch {}
 }
 // the manager asked for the window (tray, notification, launching HQ again). A dev instance is never shown.
 function bringUp() {

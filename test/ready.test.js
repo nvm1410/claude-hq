@@ -92,7 +92,7 @@ const no = () => {};
 function hq({ prOf = () => null, board = {}, tabs = [{ id: 'w', name: 'Worker', role: 'worker', assignedBy: 'l' }, { id: 'l', name: 'Team Lead', role: 'lead' }], closedWorkers = [] } = {}) {
   const did = { looks: 0, asks: [], ticks: [], logs: [], saves: 0 }, state = { tabs, board, closedWorkers };
   const s = { state, ready, lead, github: { pr: prOf, refresh: async (u) => { did.urls = u; } }, tabById: (id) => state.tabs.find((t) => t.id === id), log: (...a) => did.logs.push(a.join(' ')), changed: no, save: () => did.saves++, setTimeout: no, cleanLine, cleanCtl, skipped,
-    tickNotes: (t) => did.ticks.push(t.name), delivery: { settleHanded: no, ask: (t, why) => did.asks.push([t.name, why]) }, tellTicks: no, capClosed: (l) => l, findClosed, isLead: (t) => t.role === 'lead', STATUS: ['working', 'needs_input', 'ready', 'blocked', 'done'],
+    tickNotes: (t) => did.ticks.push(t.name), delivery: { settleHanded: no, ask: (t, why) => did.asks.push([t.name, why]) }, tellTicks: no, capClosed: (l) => l, questionGone: (t, was, c, a) => (was.needs && !c.needs ? { text: was.needs, answer: a } : null), decisions: { answer: () => null }, findClosed, isLead: (t) => t.role === 'lead', STATUS: ['working', 'needs_input', 'ready', 'blocked', 'done'],
     findSessionStrict: (r) => state.tabs.find((t) => t.name === r), noSession: (r) => new Error('No session matches ' + r), closeTab: (id) => { state.tabs = state.tabs.filter((t) => t.id !== id); delete state.board[id]; }, updateContext: no, notices: { forManager: () => true }, notify: no };
   s.cardTold = partOf('main.js', 'function cardTold(', s, { end: ' }' }); s.clearClosedCard = partOf('main.js', 'function clearClosedCard(', s);
   s.readyCards = partOf('main.js', 'const readyCards = ', s, { end: ';\n', wrap: (x) => x.replace(/^const readyCards = /, '').replace(/;\n$/, '') });
@@ -108,6 +108,12 @@ test('board_update "ready": kept with what the yes starts; another status takes 
   assert.ok(ready.isReady(h.state.board.w)); assert.deepStrictEqual(h.did.asks, [['Worker', 'card']]); assert.strictEqual(h.state.board.w.ready.by, 'Worker');
   await h.callTool(w, 'board_update', { status: 'needs_input', headline: 'Ready', needs_from_manager: 'Which photo?' });
   assert.strictEqual(h.state.board.w.ready, undefined); assert.strictEqual(h.state.board.w.needs, 'Which photo?');
+});
+
+test('board_update: a question that is off the card: the session is asked once for the answer, in its own words', async () => {
+  const h = hq({ board: { w: { status: 'needs_input', headline: 'x', needs: 'Which photo?', history: [] } } }), w = h.state.tabs[0], up = (o) => h.callTool(w, 'board_update', { status: 'working', headline: 'Goes on', ...o });
+  assert.match(await up({}), /"Which photo\?" is off the card.*manager_answer/); assert.strictEqual(await up({}), 'Board updated.'); assert.match(await up({ manager_answer: 'The oven.' }), /was not kept/);
+  h.state.board.w.needs = 'Which photo?'; assert.strictEqual(await up({ manager_answer: 'The oven.' }), 'Board updated.');
 });
 
 test('mark_ready: the Team Lead only, for open and closed workers, and it gets no note about it', async () => {

@@ -62,8 +62,9 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
   }
   // a session's folder; a file it changed. Resolves to the main folder or null
   async function cwd(tab, at) { const f = await resolve(tab.cwd, true); if (f) used(f, at); return f; }
+  const repo = async (p) => { const f = await resolve(path.dirname(p)); return f && exists(path.join(f, '.git')) ? f : null; };
   // a file it changed: only a repository counts, or a folder with documents would show every session
-  async function file(p, at) { const f = await resolve(path.dirname(p)); if (!f || !exists(path.join(f, '.git'))) return null; used(f, at); return f; }
+  async function file(p, at) { const f = await repo(p); if (f) used(f, at); return f; }
   // what is known already, without waiting: the main folders of a session (its own first, then where it changed files)
   const own = (dir) => data.seen[low(dir)] || null;
   const foldersOf = (tab) => [...new Set([own(tab.cwd), ...Object.keys(tab.touched || {})].filter(Boolean))];
@@ -105,7 +106,7 @@ function createProjects(dataDir, { roots, mainFolder, log = () => {}, onChange =
     return { p, did: did.join('; ') || 'nothing was different' };
   }
   const listText = () => data.items.slice().sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0)).map((p) => `${p.id} ${p.name}: ${p.folders.join(', ')}`).join('\n') || 'No projects yet.';
-  return { cwd, file, own, foldersOf, used, find, update, listText, snapshot: () => data.items, seen: () => data.seen, save: () => { if (timer) save(); } };
+  return { cwd, file, repo, own, foldersOf, used, find, update, listText, snapshot: () => data.items, seen: () => data.seen, save: () => { if (timer) save(); } };
 }
 
 module.exports = { createProjects };

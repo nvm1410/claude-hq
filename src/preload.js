@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('hq', {
   dismissResume: () => ipcRenderer.send('resume:dismiss'),
   reopenClosed: (id) => ipcRenderer.send('closed:reopen', id),
   clearClosed: (id) => ipcRenderer.send('closed:clear', id),
+  projectLook: (id) => ipcRenderer.send('project:look', id), // its page is open: read GitHub and the disk for it
   openPath: (p) => ipcRenderer.send('open:path', p),
   reveal: (p) => ipcRenderer.send('open:reveal', p),
   openUrl: (u, from) => ipcRenderer.send('open:url', u, from),
